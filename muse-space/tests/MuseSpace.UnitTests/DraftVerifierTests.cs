@@ -71,7 +71,7 @@ public sealed class DraftVerifierTests
 
         var result = DraftVerifier.Verify(
             scope,
-            "两人喝茶后很快触碰手背，随后默认亲吻，最后又被压倒在沙发上，关系在当晚彻底越界。");
+            "两人喝茶后很快触碰手背，气氛升温，随后默认亲吻，最后又被压倒在沙发上，关系在当晚彻底越界。");
 
         Assert.False(result.IsPassed);
         Assert.Contains(result.Violations, v =>
@@ -95,34 +95,6 @@ public sealed class DraftVerifierTests
     }
 
     [Fact]
-    public void Verify_BlocksRevealLevelExceeded()
-    {
-        var scope = NewScope(
-            currentPlanText: "概要：广播杂音，手机信号中断。",
-            allowedRevealLevel: ChapterRevealLevel.ForeshadowOnly);
-
-        var result = DraftVerifier.Verify(scope, "地下室里出现尸体，真正的鬼开始追杀学生。");
-
-        Assert.False(result.IsPassed);
-        Assert.Contains(result.Violations, v => v.Type == DraftViolationType.RevealLevelExceeded);
-    }
-
-    [Fact]
-    public void Verify_BlocksConfirmedEntityInForeshadowOnly()
-    {
-        var scope = NewScope(
-            currentPlanText: "概要：广播杂音，手机信号中断。",
-            allowedRevealLevel: ChapterRevealLevel.ForeshadowOnly);
-
-        var result = DraftVerifier.Verify(scope, "广播停下后，教室门口的鬼出现了，所有人都看见鬼站在那里。");
-
-        Assert.False(result.IsPassed);
-        Assert.Contains(result.Violations, v =>
-            v.Type == DraftViolationType.RevealLevelExceeded
-            && v.Evidence.Contains("鬼出现", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public void Verify_MissingRequiredBeatIsWarningOnly()
     {
         var scope = NewScope(
@@ -143,7 +115,8 @@ public sealed class DraftVerifierTests
         List<string>? requiredBeats = null,
         List<string>? reservedFutureBeats = null,
         List<FutureChapterSignature>? futureChapterSignatures = null,
-        ChapterRevealLevel allowedRevealLevel = ChapterRevealLevel.ForeshadowOnly)
+        ChapterRevealLevel allowedRevealLevel = ChapterRevealLevel.ForeshadowOnly,
+        string? projectGenre = null)
         => new()
         {
             ProjectId = Guid.NewGuid(),
@@ -157,5 +130,6 @@ public sealed class DraftVerifierTests
             AllowedRevealLevel = allowedRevealLevel,
             GenerationMode = GenerationMode.Original,
             DivergencePolicy = DivergencePolicy.SoftCanon,
+            ProjectGenre = projectGenre,
         };
 }

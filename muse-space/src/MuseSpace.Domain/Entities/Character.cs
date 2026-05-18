@@ -29,4 +29,9 @@ public class Character
     public string? PrivateSecrets { get; set; }
     public string? CurrentState { get; set; }
     public string? Tags { get; set; }
+    /// <summary>
+    /// 从原著中提取的代表性对话示例（2-3 句），格式：「...」「...」。
+    /// 用于在生成草稿时为 LLM 提供角色声音参考。仅对原著提取角色有效。
+    /// </summary>
+    public string? DialogueExamples { get; set; }
 }

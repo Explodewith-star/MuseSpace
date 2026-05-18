@@ -491,6 +491,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("CurrentState")
                         .HasColumnType("text");
 
+                    b.Property<string>("DialogueExamples")
+                        .HasColumnType("text");
+
                     b.Property<string>("ForbiddenBehaviors")
                         .HasColumnType("text");
 

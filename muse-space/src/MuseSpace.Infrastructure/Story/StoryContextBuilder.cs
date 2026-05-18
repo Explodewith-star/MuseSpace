@@ -471,6 +471,7 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         if (!string.IsNullOrWhiteSpace(c.PersonalitySummary)) parts.Add($"性格：{c.PersonalitySummary}");
         if (!string.IsNullOrWhiteSpace(c.SpeakingStyle)) parts.Add($"说话方式：{c.SpeakingStyle}");
         if (!string.IsNullOrWhiteSpace(c.ForbiddenBehaviors)) parts.Add($"禁止行为：{c.ForbiddenBehaviors}");
+        if (!string.IsNullOrWhiteSpace(c.DialogueExamples)) parts.Add($"原著对话示例：{c.DialogueExamples}");
         // 注意：Motivation / CurrentState 故意不注入。
         // 这两个字段从原著抽取时通常代表「结局态/最终动机」（如 "已被鬼附身"、"为某人复仇"），
         // 注入后会让 LLM 写早期章节时直接演绎结局剧情，造成驴头不对马嘴。

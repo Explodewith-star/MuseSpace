@@ -32,6 +32,8 @@ public sealed class ChapterDraftScope
     public List<Chapter> FutureChapters { get; init; } = [];
     public List<FutureChapterSignature> FutureChapterSignatures { get; init; } = [];
     public string BoundaryInstruction { get; init; } = string.Empty;
+    /// <summary>项目体裁，用于决定是否启用特定体裁的关键词守卫（如恐怖灵异）。</summary>
+    public string? ProjectGenre { get; init; }
 
     public string ToLogSummary()
         => $"outline={OutlineId}, chapter={ChapterNumber}, mode={GenerationMode}, reveal={AllowedRevealLevel}, " +

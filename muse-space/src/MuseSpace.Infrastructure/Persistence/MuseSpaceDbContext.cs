@@ -162,6 +162,7 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.PublicSecrets).HasColumnType("text");
             entity.Property(e => e.PrivateSecrets).HasColumnType("text");
             entity.Property(e => e.CurrentState).HasColumnType("text");
+            entity.Property(e => e.DialogueExamples).HasColumnType("text");
             entity.Property(e => e.SourceNovelId).IsRequired(false);
             // StoryOutlineId 可为 null：null 表示「原著角色池」（项目级只读参考）
             entity.Property(e => e.StoryOutlineId).IsRequired(false);

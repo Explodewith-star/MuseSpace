@@ -28,6 +28,7 @@ public sealed class ChapterDraftJob
     private readonly IAgentProgressNotifier _progressNotifier;
     private readonly ITaskProgressService _taskProgress;
     private readonly IGenerationRecordRepository _generationRepo;
+    private readonly IChapterEventRepository _eventRepo;
     private readonly LlmProviderSelector _selector;
     private readonly MuseSpaceDbContext _db;
     private readonly ILogger<ChapterDraftJob> _logger;
@@ -39,6 +40,7 @@ public sealed class ChapterDraftJob
         IAgentProgressNotifier progressNotifier,
         ITaskProgressService taskProgress,
         IGenerationRecordRepository generationRepo,
+        IChapterEventRepository eventRepo,
         LlmProviderSelector selector,
         MuseSpaceDbContext db,
         ILogger<ChapterDraftJob> logger)
@@ -49,6 +51,7 @@ public sealed class ChapterDraftJob
         _progressNotifier = progressNotifier;
         _taskProgress = taskProgress;
         _generationRepo = generationRepo;
+        _eventRepo = eventRepo;
         _selector = selector;
         _db = db;
         _logger = logger;
@@ -102,7 +105,31 @@ public sealed class ChapterDraftJob
             }
 
             var outlineChapters = await _chapterRepo.GetByOutlineAsync(projectId, outline.Id);
-            var scope = ChapterDraftScopeBuilder.Build(projectId, chapter, outline, outlineChapters, options);
+
+            // Problem 1 fix：检查上一章节事件是否已提取完成
+            if (chapter.Number > 1)
+            {
+                var prevChapter = outlineChapters.FirstOrDefault(c => c.Number == chapter.Number - 1);
+                if (prevChapter is not null && !string.IsNullOrWhiteSpace(prevChapter.DraftText))
+                {
+                    var prevEvents = await _eventRepo.GetByChapterAsync(projectId, prevChapter.Id);
+                    if (prevEvents.Count == 0)
+                    {
+                        _logger.LogWarning("[ChapterDraft] Prev chapter {PrevId} has no events yet, continuity may be incomplete", prevChapter.Id);
+                        await _taskProgress.ReportProgressAsync(bgTaskId, 20,
+                            $"⚠ 第 {prevChapter.Number} 章事件尚未提取完成，连贯性上下文可能不完整，建议等事件提取后再生成");
+                    }
+                }
+            }
+
+            // Problem 3 fix：加载项目体裁，传入 ScopeBuilder
+            var projectGenre = await _db.StoryProjects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => p.Genre)
+                .FirstOrDefaultAsync();
+
+            var scope = ChapterDraftScopeBuilder.Build(projectId, chapter, outline, outlineChapters, options, projectGenre);
             var includeNovelContext = ShouldIncludeNovelContext(scope, options);
 
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);

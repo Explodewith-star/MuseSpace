@@ -580,6 +580,7 @@ public sealed class ExtractNovelAssetsJob
         public string? SpeakingStyle { get; set; }
         public string? ForbiddenBehaviors { get; set; }
         public string? CurrentState { get; set; }
+        public string? DialogueExamples { get; set; }
     }
 
     private sealed class WorldRulePayload

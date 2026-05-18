@@ -39,6 +39,7 @@ public sealed class CharacterSuggestionApplier : ISuggestionApplier
             ForbiddenBehaviors = data.ForbiddenBehaviors,
             CurrentState = data.CurrentState,
             Tags = data.Tags,
+            DialogueExamples = data.DialogueExamples,
         };
 
         await _characterRepository.SaveAsync(suggestion.StoryProjectId, character, cancellationToken);
@@ -63,5 +64,6 @@ public sealed class CharacterSuggestionApplier : ISuggestionApplier
         public string? ForbiddenBehaviors { get; set; }
         public string? CurrentState { get; set; }
         public string? Tags { get; set; }
+        public string? DialogueExamples { get; set; }
     }
 }

@@ -59,7 +59,7 @@ public sealed class DraftVerificationResult
             if (blockers.Any(v => v.Type == DraftViolationType.FutureBeatLeak))
                 lines.Add("- 发现提前使用后续章节保留内容；本次重写只能保留为模糊前兆，不得展开后续桥段。");
             if (blockers.Any(v => v.Type == DraftViolationType.RevealLevelExceeded))
-                lines.Add("- 发现揭示等级超限；本次重写必须降低信息量，只写错觉、异响、气氛变化和人物警觉。");
+                lines.Add("- 发现揭示等级超限；本次重写只能写本章计划允许的信息量，不得推进到超出本章范围的情节高潮或核心揭示。");
             if (blockers.Any(v => v.Type == DraftViolationType.SourcePolicyViolation))
                 lines.Add("- 发现来源策略违规；本次重写不得把原著或参考文本当作剧情来源。");
 
@@ -74,25 +74,6 @@ public static class DraftVerifier
     [
         "一个", "一种", "自己", "他们", "我们", "已经", "开始", "突然", "声音",
         "时候", "地方", "事情", "感觉", "没有", "不是", "出现", "发现"
-    ];
-
-    private static readonly string[] AbnormalTerms =
-    [
-        "异常", "诡异", "灵异", "鬼", "怪物", "实体", "异空间", "鬼域", "门后世界"
-    ];
-
-    private static readonly string[] DirectRevealTerms =
-    [
-        "实体鬼", "真正的鬼", "鬼出现", "鬼登场", "鬼现身", "看见鬼", "看到鬼",
-        "鬼域", "异空间", "门后世界", "地下室", "地窖",
-        "完整规则", "规则解释", "生存规则", "杀人规则", "杀人规律", "真相", "祭坛", "尸体", "遗体", "死亡", "死了", "追杀", "追逐",
-        "实体出现", "实体登场", "怪物出现", "怪物登场", "战斗", "搏斗", "袭击", "攻击", "伤亡"
-    ];
-
-    private static readonly string[] EscalationTerms =
-    [
-        "死亡", "死了", "尸体", "伤亡", "追杀", "追逐", "战斗", "搏斗", "袭击", "攻击",
-        "完整规则", "真相", "终局", "结局"
     ];
 
     private static readonly string[] ConcreteFutureTerms =
@@ -120,7 +101,7 @@ public static class DraftVerifier
             return new DraftVerificationResult { Violations = violations };
         }
 
-        AddRevealViolations(scope, draftText, violations);
+        AddNextChapterBeatSaturation(scope, draftText, violations);
         AddFutureBeatViolations(scope, draftText, violations);
         AddSourcePolicyViolations(scope, draftText, violations);
         AddMissingBeatWarnings(scope, draftText, violations);
@@ -134,34 +115,49 @@ public static class DraftVerifier
         };
     }
 
-    private static void AddRevealViolations(
+    /// <summary>
+    /// 通用下一章必中要点饱和度检查：如果当前章揭示等级较低，
+    /// 且草稿中已包含下一章 ≥ 2 个必中要点关键词，则认为粗略讲完了后章内容。
+    /// 该检查不依赖体裁关键词，适用于任意体裁。
+    /// </summary>
+    private static void AddNextChapterBeatSaturation(
         ChapterDraftScope scope,
         string draftText,
         List<DraftViolation> violations)
     {
-        var currentPlan = scope.CurrentPlanText;
-        var terms = scope.AllowedRevealLevel switch
-        {
-            ChapterRevealLevel.DailyOnly => AbnormalTerms.Concat(DirectRevealTerms),
-            ChapterRevealLevel.ForeshadowOnly => DirectRevealTerms,
-            ChapterRevealLevel.DirectAnomaly => EscalationTerms,
-            _ => []
-        };
+        // 只对低揭示等级（纯日常 / 铺垫）开启；高揭示等级允许写得更展开
+        if (scope.AllowedRevealLevel > ChapterRevealLevel.ForeshadowOnly) return;
 
-        var hits = terms
-            .Where(term => draftText.Contains(term, StringComparison.Ordinal)
-                && !currentPlan.Contains(term, StringComparison.Ordinal))
+        var nextChapter = scope.FutureChapters.FirstOrDefault();
+        if (nextChapter is null) return;
+
+        // 提取下一章必中要点 + 标题 + 目标中的关键词
+        var nextBeatSources = new List<string>(nextChapter.MustIncludePoints);
+        if (!string.IsNullOrWhiteSpace(nextChapter.Title)) nextBeatSources.Add(nextChapter.Title);
+        if (!string.IsNullOrWhiteSpace(nextChapter.Goal)) nextBeatSources.Add(nextChapter.Goal);
+
+        var nextKeyTerms = nextBeatSources
+            .SelectMany(s => ExtractReservedTerms(s, scope.CurrentPlanText, includeConcreteFutureTerms: false))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (nextKeyTerms.Count == 0) return;
+
+        var hits = nextKeyTerms
+            .Where(term => draftText.Contains(term, StringComparison.Ordinal))
             .Distinct()
             .Take(6)
             .ToList();
 
-        if (hits.Count == 0) return;
-
-        violations.Add(new DraftViolation(
-            DraftViolationType.RevealLevelExceeded,
-            DraftViolationSeverity.Blocker,
-            string.Join("、", hits),
-            $"本章揭示等级为 {scope.AllowedRevealLevel}，只能写到当前章节计划允许的信息量"));
+        // 命中≥ 2 个下一章关键词 → Blocker：过早写完了后章内容
+        if (hits.Count >= 2)
+        {
+            violations.Add(new DraftViolation(
+                DraftViolationType.FutureBeatLeak,
+                DraftViolationSeverity.Blocker,
+                string.Join("、", hits),
+                $"本章揭示等级为 {scope.AllowedRevealLevel}，不应提前展开第 {nextChapter.Number} 章的内容"));
+        }
     }
 
     private static void AddFutureBeatViolations(

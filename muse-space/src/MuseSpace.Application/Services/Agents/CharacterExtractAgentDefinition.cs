@@ -36,6 +36,7 @@ public static class CharacterExtractAgentDefinition
             - speakingStyle (string|null): 说话方式特点
             - forbiddenBehaviors (string|null): 该角色绝不会做的事
             - currentState (string|null): 故事中的当前状态
+            - dialogueExamples (string|null): 原文中该角色最具代表性的 2-3 句完整对话原文，体现其说话风格和性格特点。格式：「引用1」「引用2」。找不到典型对话则填 null
 
             如果原文中无法识别出任何角色，返回：[]
             """,

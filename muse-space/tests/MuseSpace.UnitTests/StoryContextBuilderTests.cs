@@ -472,6 +472,7 @@ public sealed class StoryContextBuilderTests
             new EfNovelChunkRepository(db),
             new EfNovelRepository(db),
             new EfNovelCharacterSnapshotRepository(db),
+            new EfPlotThreadRepository(db),
             NullLogger<StoryContextBuilder>.Instance);
 
     private sealed class RecordingNovelMemorySearchService : INovelMemorySearchService

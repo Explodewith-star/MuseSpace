@@ -24,7 +24,8 @@ public static partial class ChapterDraftScopeBuilder
         Chapter chapter,
         StoryOutline outline,
         IReadOnlyList<Chapter> outlineChapters,
-        GenerateChapterDraftRequest? options)
+        GenerateChapterDraftRequest? options,
+        string? projectGenre = null)
     {
         var currentPlanText = BuildPlanText(chapter);
         var futureChapters = outlineChapters
@@ -68,6 +69,7 @@ public static partial class ChapterDraftScopeBuilder
             FutureChapters = futureChapters,
             FutureChapterSignatures = futureChapterSignatures,
             BoundaryInstruction = boundaryInstruction,
+            ProjectGenre = projectGenre,
         };
     }
 
@@ -88,17 +90,26 @@ public static partial class ChapterDraftScopeBuilder
     {
         var text = BuildPlanText(chapter);
 
-        if (ContainsAny(text, "真相", "揭示", "规则解释", "破解", "收束", "结局", "反转"))
+        // 通用高揭示等级关键词（适用于任意体裁）
+        if (ContainsAny(text, "真相", "揭示", "规则解释", "破解", "收束", "结局", "反转", "真相大白", "设定揭示"))
             return ChapterRevealLevel.ResolutionOrReveal;
-        if (ContainsAny(text, "战斗", "搏斗", "追逐", "追杀", "袭击", "攻击", "正面冲突", "伤亡", "死亡", "死者"))
+        if (ContainsAny(text, "战斗", "搏斗", "追逐", "追杀", "袭击", "攻击", "正面冲突", "伤亡", "死亡", "死者",
+                "决战", "对决", "激战", "大冲突"))
             return ChapterRevealLevel.Confrontation;
         if (ContainsAny(
                 text,
+                // 通用直接冲突词
+                "第一次遇到", "首次直面", "正面遇到", "高潮来临", "首次冲突",
+                // 恐怖/灵异层
                 "直面", "正面遭遇", "短暂接触", "亲眼看见", "实体鬼", "真正的鬼", "实体", "怪物",
                 "看到鬼", "看见鬼", "鬼出现", "鬼登场", "鬼现身", "实体出现", "实体登场",
                 "怪物出现", "怪物登场", "直接异常", "确认灵异", "真实存在", "灵异事件发生"))
             return ChapterRevealLevel.DirectAnomaly;
-        if (ContainsAny(text, "前兆", "预兆", "征兆", "不安", "错觉", "异响", "信号中断", "广播", "变暗", "警觉", "异常", "诡异", "灵异", "怪异", "身影"))
+        if (ContainsAny(text,
+                // 通用铺垫词
+                "铺垫", "开局", "引入", "开篇", "初识", "建立关系", "建立设定", "人物登场",
+                // 恐怖/灵异层
+                "前兆", "预兆", "征兆", "不安", "错觉", "异响", "信号中断", "广播", "变暗", "警觉", "异常", "诡异", "灵异", "怪异", "身影"))
             return ChapterRevealLevel.ForeshadowOnly;
 
         return chapter.Number <= 1
@@ -120,11 +131,16 @@ public static partial class ChapterDraftScopeBuilder
 
         lines.Add(revealLevel switch
         {
-            ChapterRevealLevel.DailyOnly => "本章只允许日常和普通人物冲突，不写异常、死亡、战斗、空间切换或规则解释。",
-            ChapterRevealLevel.ForeshadowOnly => "本章只允许前兆、错觉、异响、气氛变化和人物警觉；不得确认鬼怪/怪物/实体真实存在，不得写实体登场、空间切换、死亡、追逐、战斗或完整规则解释。",
-            ChapterRevealLevel.DirectAnomaly => "本章允许直接异常或短暂接触，但不得升级到未规划的死亡、战斗、完整规则解释或终局揭示。",
-            ChapterRevealLevel.Confrontation => "本章允许正面冲突，但不得越过当前计划写终局真相、其他大纲分支或后续章节收束。",
-            _ => "本章允许阶段性揭示或收束，但仍不得写当前大纲和当前章节计划外的内容。",
+            ChapterRevealLevel.DailyOnly =>
+                "本章只允许日常生活与普通人物关系建立；不得有任何主要冲突爆发、关键情节推进或核心秘密揭示；不得写异常、死亡、战斗或规则解释。",
+            ChapterRevealLevel.ForeshadowOnly =>
+                "本章只允许建立环境、人物关系和轻度矛盾铺垫；不得提前推进到本章计划范围外的情节高潮、核心揭示或主要对抗激化。",
+            ChapterRevealLevel.DirectAnomaly =>
+                "本章允许直接异常或短暂接触，但不得升级到未规划的死亡、战斗、完整规则解释或终局揭示。",
+            ChapterRevealLevel.Confrontation =>
+                "本章允许正面冲突，但不得越过当前计划写终局真相、其他大纲分支或后续章节收束。",
+            _ =>
+                "本章允许阶段性揭示或收束，但仍不得写当前大纲和当前章节计划外的内容。",
         });
 
         if (outline.Mode == GenerationMode.Original)
