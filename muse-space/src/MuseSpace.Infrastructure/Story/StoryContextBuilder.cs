@@ -119,6 +119,15 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             ? characters.Where(c => c.SourceNovelId == null).ToList()
             : characters;
 
+        // 按大纲严格隔离角色：只保留当前大纲专属角色（StoryOutlineId == currentOutlineId）。
+        // 角色池（StoryOutlineId == null）是基类模板，不直接参与创作上下文。
+        if (currentOutlineId.HasValue)
+        {
+            filteredCharacters = filteredCharacters
+                .Where(c => c.StoryOutlineId == currentOutlineId.Value)
+                .ToList();
+        }
+
         var characterPool = request.InvolvedCharacterIds?.Count > 0
             ? filteredCharacters.Where(c => request.InvolvedCharacterIds.Contains(c.Id)).ToList()
             : filteredCharacters;

@@ -42,5 +42,9 @@ public sealed class UpsertPlotThreadRequest
     /// 不传则保持原值（新建时默认 Chain）。
     /// </summary>
     public string? Visibility { get; set; }
+    /// <summary>归属大纲 ID。新建时传入，更新时可省略。</summary>
+    public Guid? OutlineId { get; set; }
+    /// <summary>归属故事链 ID。新建时可省略，后端从大纲推断。</summary>
+    public Guid? ChainId { get; set; }
 }
 

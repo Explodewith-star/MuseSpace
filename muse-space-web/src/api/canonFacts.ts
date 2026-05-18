@@ -84,6 +84,7 @@ export type CanonFactType =
 export interface CanonFactResponse {
   id: string
   storyProjectId: string
+  storyOutlineId: string
   factType: string
   subjectId?: string
   objectId?: string
@@ -109,6 +110,7 @@ export interface UpsertCanonFactRequest {
   isLocked?: boolean
   invalidatedByChapterId?: string
   notes?: string
+  storyOutlineId?: string
 }
 
 export interface PatchCanonFactRequest {
@@ -119,6 +121,7 @@ export interface PatchCanonFactRequest {
 }
 
 export interface CanonFactQuery {
+  storyOutlineId?: string
   onlyActive?: boolean
   onlyLocked?: boolean
 }
@@ -128,6 +131,7 @@ export function getCanonFacts(
   query: CanonFactQuery = {},
 ): Promise<CanonFactResponse[]> {
   const params: Record<string, string> = {}
+  if (query.storyOutlineId) params.storyOutlineId = query.storyOutlineId
   if (query.onlyActive) params.onlyActive = 'true'
   if (query.onlyLocked) params.onlyLocked = 'true'
   return request.get(`/projects/${projectId}/canon-facts`, { params })

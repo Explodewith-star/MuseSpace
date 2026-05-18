@@ -55,6 +55,18 @@ public sealed class PlotThreadSuggestionApplier : AcknowledgeOnlySuggestionAppli
     public override string Category => SuggestionCategories.PlotThread;
 }
 
+/// <summary>Canon 事实抽取 / 冲突通知建议（数据已由 Job 写入，Apply 等同于知晓）。</summary>
+public sealed class CanonFactSuggestionApplier : AcknowledgeOnlySuggestionApplierBase
+{
+    public override string Category => SuggestionCategories.CanonFact;
+}
+
+/// <summary>Canon 事件抽取 / 重复冲突通知建议（数据已由 Job 写入，Apply 等同于知晓）。</summary>
+public sealed class CanonEventSuggestionApplier : AcknowledgeOnlySuggestionApplierBase
+{
+    public override string Category => SuggestionCategories.CanonEvent;
+}
+
 /// <summary>
 /// 兼容老数据的通用一致性 Applier；当老建议尚未通过启动迁移拆分到子类目时仍可被 Apply。
 /// </summary>

@@ -21,9 +21,14 @@ public class PlotThreadsController : ControllerBase
 
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<PlotThreadResponse>>>> GetAll(
-        Guid projectId, CancellationToken ct)
+        Guid projectId,
+        [FromQuery] Guid? storyOutlineId,
+        [FromQuery] Guid? chainId,
+        CancellationToken ct)
     {
-        var list = await _repo.GetByProjectAsync(projectId, ct);
+        var list = storyOutlineId.HasValue
+            ? await _repo.GetVisibleToOutlineAsync(projectId, storyOutlineId.Value, chainId, ct)
+            : await _repo.GetByProjectAsync(projectId, ct);
         return Ok(ApiResponse<List<PlotThreadResponse>>.Ok(list.Select(ToResp).ToList()));
     }
 
@@ -54,6 +59,8 @@ public class PlotThreadsController : ControllerBase
             ExpectedResolveByChapterNumber = req.ExpectedResolveByChapterNumber,
             Tags = req.Tags,
             Visibility = ParseVisibility(req.Visibility, PlotThreadVisibility.Chain),
+            OutlineId = req.OutlineId,
+            ChainId = req.ChainId,
         };
         var saved = await _repo.AddAsync(thread, ct);
         return Ok(ApiResponse<PlotThreadResponse>.Ok(ToResp(saved)));

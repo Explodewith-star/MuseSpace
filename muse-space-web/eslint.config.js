@@ -12,6 +12,33 @@ export default [
   ...pluginVue.configs['flat/recommended'],
   prettier,
   {
+    // 声明浏览器环境全局变量（window、document、confirm 等）
+    languageOptions: {
+      globals: {
+        window: 'readonly',
+        document: 'readonly',
+        confirm: 'readonly',
+        alert: 'readonly',
+        console: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        setInterval: 'readonly',
+        clearInterval: 'readonly',
+        requestAnimationFrame: 'readonly',
+        cancelAnimationFrame: 'readonly',
+        localStorage: 'readonly',
+        sessionStorage: 'readonly',
+        URL: 'readonly',
+        FormData: 'readonly',
+        File: 'readonly',
+        Blob: 'readonly',
+        Event: 'readonly',
+        CustomEvent: 'readonly',
+        HTMLElement: 'readonly',
+      },
+    },
+  },
+  {
     files: ['**/*.vue'],
     languageOptions: {
       parserOptions: {

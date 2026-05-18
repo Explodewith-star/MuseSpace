@@ -35,10 +35,24 @@ export interface UpsertPlotThreadRequest {
   tags?: string
   /** 可见性作用域：ThisOutline（番外局部）/ Chain（同链追踪，默认）/ Project（全书谜题）。 */
   visibility?: PlotThreadVisibility
+  /** 归属大纲 ID。新建时传入，更新时可省略。 */
+  outlineId?: string
+  /** 归属故事链 ID。新建时可省略，后端从大纲推断。 */
+  chainId?: string
 }
 
-export function getPlotThreads(projectId: string): Promise<PlotThreadResponse[]> {
-  return request.get(`/projects/${projectId}/plot-threads`)
+export interface PlotThreadQuery {
+  /** 按大纲可见性过滤，传入后使用 GetVisibleToOutlineAsync 语义。 */
+  storyOutlineId?: string
+  /** 配合 storyOutlineId 传递故事链 ID，用于 Chain 级可见性过滤。 */
+  chainId?: string
+}
+
+export function getPlotThreads(
+  projectId: string,
+  query: PlotThreadQuery = {},
+): Promise<PlotThreadResponse[]> {
+  return request.get(`/projects/${projectId}/plot-threads`, { params: query })
 }
 
 export function createPlotThread(

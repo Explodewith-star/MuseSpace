@@ -58,9 +58,11 @@ public sealed class EfPlotThreadRepository : IPlotThreadRepository
                 && (
                     // Project 级：全项目可见
                     t.Visibility == PlotThreadVisibility.Project
-                    // Chain 级：同一故事链可见（chainId 匹配，或历史数据 ChainId 为 null 时宽松放行）
+                    // Chain 级：仅当当前大纲属于某条故事链时，且 ChainId 一致才可见
+                    // （chainId == null 表示查询大纲无故事链，不展示其他链的伏笔）
                     || (t.Visibility == PlotThreadVisibility.Chain
-                        && (chainId == null || t.ChainId == null || t.ChainId == chainId))
+                        && chainId != null
+                        && (t.ChainId == null || t.ChainId == chainId))
                     // ThisOutline 级：仅限埋设批次
                     || (t.Visibility == PlotThreadVisibility.ThisOutline && t.OutlineId == outlineId)
                     // 历史数据无 Visibility 字段（OutlineId/ChainId 均为 null）：视同 Project 级，不过滤
