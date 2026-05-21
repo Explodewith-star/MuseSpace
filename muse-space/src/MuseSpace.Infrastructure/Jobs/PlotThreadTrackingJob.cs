@@ -60,12 +60,12 @@ public sealed class PlotThreadTrackingJob
     /// <summary>
     /// 扫描指定章节草稿，更新 PlotThread；chapterId=null 时扫描项目全部草稿（取最近 10 章）。
     /// </summary>
-    public async Task ExecuteAsync(Guid projectId, Guid? chapterId, Guid? userId)
+    public async Task<bool> ExecuteAsync(Guid projectId, Guid? chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoPlotThreadTracking, defaultValue: true))
         {
             _logger.LogInformation("[PlotThreadTracking] Skipped by feature flag for project {ProjectId}", projectId);
-            return;
+            return true;
         }
         await ApplyUserLlmPreferenceAsync(userId);
         await _progressNotifier.NotifyStartedAsync(projectId, TaskType);
@@ -84,7 +84,7 @@ public sealed class PlotThreadTrackingJob
                 if (ch is null || string.IsNullOrWhiteSpace(ch.DraftText))
                 {
                     await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
-                    return;
+                    return false;
                 }
                 draftText = $"【第{ch.Number}章 {ch.Title}】\n{ch.DraftText}";
                 currentOutlineId = ch.StoryOutlineId;
@@ -103,7 +103,7 @@ public sealed class PlotThreadTrackingJob
                 if (all.Count == 0)
                 {
                     await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "项目下没有任何草稿");
-                    return;
+                    return false;
                 }
                 draftText = string.Join("\n\n", all.Select(c =>
                     $"【第{c.Number}章 {c.Title}】\n{c.DraftText}"));
@@ -136,7 +136,7 @@ public sealed class PlotThreadTrackingJob
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
                     result.ErrorMessage ?? "Agent 执行失败");
-                return;
+                return false;
             }
 
             var json = result.Output;
@@ -147,7 +147,7 @@ public sealed class PlotThreadTrackingJob
             {
                 _logger.LogWarning("[PlotThreadTracking] Failed to parse output for project {ProjectId}", projectId);
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "无法解析 AI 输出");
-                return;
+                return false;
             }
 
             int created = 0, updated = 0;
@@ -222,11 +222,14 @@ public sealed class PlotThreadTrackingJob
                 $"伏笔追踪完成：新增 {created}，更新 {updated}");
             _logger.LogInformation("[PlotThreadTracking] project={ProjectId} created={C} updated={U}",
                 projectId, created, updated);
+
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[PlotThreadTracking] Unexpected error project={ProjectId}", projectId);
             await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "伏笔追踪失败");
+            return false;
         }
     }
 

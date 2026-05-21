@@ -112,6 +112,20 @@ export function adoptChapterDraft(
   )
 }
 
+/** 触发草稿修改（基于用户指令对已有草稿进行重写） */
+export interface ReviseDraftRequest {
+  instruction: string
+  selectedPassage?: string
+}
+
+export function reviseDraft(
+  projectId: string,
+  chapterId: string,
+  data: ReviseDraftRequest,
+): Promise<string> {
+  return request.post(`/projects/${projectId}/chapters/${chapterId}/revise-draft`, data)
+}
+
 // ─── A3 批量章节草稿生成 ───────────────────────────────────────────────────
 
 /// <summary>批量生成草稿请求体。</summary>

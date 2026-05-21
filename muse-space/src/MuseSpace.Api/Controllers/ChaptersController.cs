@@ -117,6 +117,21 @@ public class ChaptersController : ControllerBase
         return Ok(ApiResponse<string>.Ok("已提交章节草稿生成任务"));
     }
 
+    /// <summary>触发本章节草稿修改（基于用户指令对已有草稿进行重写）。</summary>
+    [HttpPost("{chapterId:guid}/revise-draft")]
+    public ActionResult<ApiResponse<string>> ReviseDraft(
+        Guid projectId,
+        Guid chapterId,
+        [FromBody] ReviseDraftRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Instruction))
+            return BadRequest(ApiResponse<string>.Fail("修改说明不能为空"));
+        var userId = CurrentUserId;
+        _backgroundJobs.Enqueue<ChapterDraftRevisionJob>(
+            job => job.ExecuteAsync(projectId, chapterId, userId, request));
+        return Ok(ApiResponse<string>.Ok("已提交草稿修改任务"));
+    }
+
     /// <summary>
     /// 一键将草稿采用为定稿：FinalText = DraftText，Status 升至 Finalized；保留 DraftText 用于对照。
     /// 若定稿已有内容且未指定 OverrideExisting=true，返回 409，前端应二次确认后重试。

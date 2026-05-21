@@ -101,6 +101,9 @@ public sealed class SceneDraftSkill : ISkill
                 ["character_states"] = storyContext.CharacterStateFacts.Count > 0
                     ? string.Join("\n", storyContext.CharacterStateFacts)
                     : string.Empty,
+                ["recent_soft_states"] = storyContext.RecentSoftStateFacts.Count > 0
+                    ? string.Join("\n", storyContext.RecentSoftStateFacts)
+                    : string.Empty,
                 ["immutable_facts"] = storyContext.ImmutableFacts.Count > 0
                     ? string.Join("\n", storyContext.ImmutableFacts)
                     : string.Empty,

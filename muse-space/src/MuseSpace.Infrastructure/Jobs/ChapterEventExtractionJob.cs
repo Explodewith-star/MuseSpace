@@ -60,12 +60,12 @@ public sealed class ChapterEventExtractionJob
         _logger = logger;
     }
 
-    public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoChapterEventExtraction, defaultValue: true))
         {
             _logger.LogInformation("[ChapterEventExtract] Skipped by feature flag for project {ProjectId}", projectId);
-            return;
+            return true; // feature flag 关闭视为成功（非错误）
         }
         await ApplyUserLlmPreferenceAsync(userId);
         await _progressNotifier.NotifyStartedAsync(projectId, TaskType);
@@ -76,7 +76,7 @@ public sealed class ChapterEventExtractionJob
             if (chapter is null || string.IsNullOrWhiteSpace(chapter.DraftText))
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
-                return;
+                return false;
             }
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
@@ -104,7 +104,7 @@ public sealed class ChapterEventExtractionJob
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
                     result.ErrorMessage ?? "Agent 执行失败");
-                return;
+                return false;
             }
 
             var output = Internal.LlmJsonExtractor.TryDeserialize<ExtractionOutput>(result.Output);
@@ -112,7 +112,7 @@ public sealed class ChapterEventExtractionJob
             {
                 _logger.LogWarning("[ChapterEventExtract] Failed to parse output for chapter {ChapterId}", chapterId);
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "无法解析 AI 输出");
-                return;
+                return false;
             }
 
             // 角色名 -> Id 映射（大小写敏感名匹配，找不到的角色名忽略）
@@ -174,11 +174,14 @@ public sealed class ChapterEventExtractionJob
             // 抽取完成后进行重复事件检测
             BackgroundJob.Enqueue<DuplicateEventCheckJob>(
                 j => j.ExecuteAsync(projectId, chapterId, userId));
+
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ChapterEventExtract] Unexpected error chapter={ChapterId}", chapterId);
             await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "事件抽取失败");
+            return false;
         }
     }
 

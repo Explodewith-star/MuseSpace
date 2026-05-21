@@ -6,8 +6,10 @@ import {
   autoPlanChapter,
   generateChapterDraft,
   adoptChapterDraft,
+  reviseDraft,
   type AdoptDraftResponse,
   type GenerateChapterDraftRequest,
+  type ReviseDraftRequest,
 } from '@/api/chapters'
 import { getCharacters } from '@/api/characters'
 import { getStoryOutline } from '@/api/outlines'
@@ -75,6 +77,11 @@ export function initChapterDetailState() {
   const generateDraftLoading = ref(false)
   let autoPlanTimer: ReturnType<typeof setTimeout> | null = null
   let generateDraftTimer: ReturnType<typeof setTimeout> | null = null
+
+  // ── 草稿修改弹框 ─────────────────────────────────────────────
+  const revisionLoading = ref(false)
+  const showRevisionModal = ref(false)
+  const revisionForm = reactive({ instruction: '', selectedPassage: '' })
 
   // ── 一键采用草稿为定稿 ───────────────────────────────────────
   const adoptDraftLoading = ref(false)
@@ -236,6 +243,26 @@ export function initChapterDetailState() {
     }
   }
 
+  // ── 草稿修改 ────────────────────────────────────────────────
+  async function triggerRevision() {
+    if (revisionLoading.value) return
+    if (!revisionForm.instruction.trim()) return
+    revisionLoading.value = true
+    showRevisionModal.value = false
+    try {
+      const payload: ReviseDraftRequest = {
+        instruction: revisionForm.instruction.trim(),
+        selectedPassage: revisionForm.selectedPassage.trim() || undefined,
+      }
+      await reviseDraft(projectId.value, chapterId.value, payload)
+      toast.success('已提交草稿修改任务，请稍候...')
+      revisionForm.instruction = ''
+      revisionForm.selectedPassage = ''
+    } catch {
+      revisionLoading.value = false
+    }
+  }
+
   // ── 采用草稿为定稿 ──────────────────────────────────────────
   async function adoptDraft(overrideExisting: boolean) {
     if (!chapter.value) return
@@ -303,6 +330,15 @@ export function initChapterDetailState() {
         generateDraftLoading.value = false
         toast.error(ev.error ?? '草稿生成失败')
       }
+    } else if (ev.taskType === 'draft-revision') {
+      if (ev.stage === 'done') {
+        revisionLoading.value = false
+        toast.success(ev.summary ?? '草稿已修改完成')
+        void load()
+      } else if (ev.stage === 'failed') {
+        revisionLoading.value = false
+        toast.error(ev.error ?? '草稿修改失败')
+      }
     }
   })
 
@@ -365,6 +401,10 @@ export function initChapterDetailState() {
     triggerGenerateDraft,
     autoPlanLoading,
     generateDraftLoading,
+    revisionLoading,
+    showRevisionModal,
+    revisionForm,
+    triggerRevision,
     triggerAdoptDraft,
     confirmAdoptDraftOverride,
     cancelAdoptDraft,

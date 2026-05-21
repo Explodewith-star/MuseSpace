@@ -23,8 +23,14 @@ public class StoryContext
     /// <summary>最近章节的详细事件时间线（已以“第N章 - 事件描述”格式化）。</summary>
     public List<string> RecentEvents { get; init; } = [];
 
-    /// <summary>当前人物关系与状态快照（未被废弃的 Relationship / Identity / LifeStatus 活跃事实）。</summary>
+    /// <summary>当前人物关系与状态快照（已锁定为正典的 Relationship / Identity / LifeStatus / WorldState 事实）。</summary>
     public List<string> CharacterStateFacts { get; init; } = [];
+
+    /// <summary>
+    /// 最近 3 章内产生的未锁定状态变化（IsLocked=false 的 Relationship / Identity / LifeStatus / WorldState 事实）。
+    /// 作为软参考注入 Prompt，告知模型角色近期演变，但不作为硬约束。
+    /// </summary>
+    public List<string> RecentSoftStateFacts { get; init; } = [];
 
     /// <summary>不可重复 / 不可改写事实（已锁定的 UniqueEvent 事实 + 过往不可逆事件）。</summary>
     public List<string> ImmutableFacts { get; init; } = [];

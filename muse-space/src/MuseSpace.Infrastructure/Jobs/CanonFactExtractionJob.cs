@@ -60,12 +60,12 @@ public sealed class CanonFactExtractionJob
         _logger = logger;
     }
 
-    public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoCanonFactExtraction, defaultValue: true))
         {
             _logger.LogInformation("[CanonFactExtract] Skipped by feature flag for project {ProjectId}", projectId);
-            return;
+            return true;
         }
         await ApplyUserLlmPreferenceAsync(userId);
         await _progressNotifier.NotifyStartedAsync(projectId, TaskType);
@@ -76,7 +76,7 @@ public sealed class CanonFactExtractionJob
             if (chapter is null || string.IsNullOrWhiteSpace(chapter.DraftText))
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
-                return;
+                return false;
             }
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
@@ -114,7 +114,7 @@ public sealed class CanonFactExtractionJob
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
                     result.ErrorMessage ?? "Agent 执行失败");
-                return;
+                return false;
             }
 
             var output = Internal.LlmJsonExtractor.TryDeserialize<ExtractionOutput>(result.Output);
@@ -122,7 +122,7 @@ public sealed class CanonFactExtractionJob
             {
                 _logger.LogWarning("[CanonFactExtract] Failed to parse output for chapter {ChapterId}", chapterId);
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "无法解析 AI 输出");
-                return;
+                return false;
             }
 
             var nameToId = characters.GroupBy(c => c.Name)
@@ -153,7 +153,7 @@ public sealed class CanonFactExtractionJob
                         FactValue = f.FactValue!,
                         SourceChapterId = chapterId,
                         Confidence = Math.Clamp(f.Confidence ?? 1.0, 0.0, 1.0),
-                        IsLocked = f.IsLocked ?? true,
+                        IsLocked = f.IsLocked ?? false, // 默认不锁定，由 Agent 按锁定标准显式判断
                         Notes = f.Notes,
                     });
                     created++;
@@ -214,11 +214,14 @@ public sealed class CanonFactExtractionJob
             // 抽取完成后进行 Canon 冲突检测
             BackgroundJob.Enqueue<CanonConflictCheckJob>(
                 j => j.ExecuteAsync(projectId, chapterId, userId));
+
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[CanonFactExtract] Unexpected error chapter={ChapterId}", chapterId);
             await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "Canon 事实抽取失败");
+            return false;
         }
     }
 

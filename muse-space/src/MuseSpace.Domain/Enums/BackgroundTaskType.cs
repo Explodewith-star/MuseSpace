@@ -13,4 +13,5 @@ public enum BackgroundTaskType
     CharacterExtraction = 7,
     ChapterPlanning = 8,
     OutlineAdjust = 9,
+    DraftRevision = 10,
 }

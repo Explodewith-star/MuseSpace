@@ -131,10 +131,28 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         var characterPool = request.InvolvedCharacterIds?.Count > 0
             ? filteredCharacters.Where(c => request.InvolvedCharacterIds.Contains(c.Id)).ToList()
             : filteredCharacters;
-        var characterCards = characterPool
-            .Take(4)
-            .Select(FormatCharacterCard)
-            .ToList();
+
+        // 三层角色注入：
+        // 精简层（关键角色）：完整卡片，最多 4 张
+        // 简述层（场景内其他角色）：精简格式，最多 8 条
+        // 点名层（超出简述的剩余）：仅名字+标签，最多 10 个
+        var keyCharIds = request.InvolvedCharacterIds ?? new List<Guid>();
+        var keyCharacters = keyCharIds.Count > 0
+            ? filteredCharacters.Where(c => keyCharIds.Contains(c.Id)).Take(4).ToList()
+            : characterPool.Take(4).ToList();
+        var keyCharIdSet = keyCharacters.Select(c => c.Id).ToHashSet();
+        var remainingCharacters = characterPool.Where(c => !keyCharIdSet.Contains(c.Id)).ToList();
+        var briefCharacters = remainingCharacters.Take(8).ToList();
+        var mentionCharacters = remainingCharacters.Skip(8).Take(10).ToList();
+
+        var characterCards = new List<string>();
+        characterCards.AddRange(keyCharacters.Select(FormatCharacterCard));
+        characterCards.AddRange(briefCharacters.Select(FormatCharacterCardBrief));
+        if (mentionCharacters.Count > 0)
+        {
+            characterCards.Add("其他在场角色：" + string.Join("、",
+                mentionCharacters.Select(c => $"{c.Name}（{c.Role ?? "未定义"}）")));
+        }
 
         var rules = await _worldRuleRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken);
 
@@ -152,10 +170,10 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         var styleProfile = await _styleProfileRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken);
         var novelSnippets = await GetNovelContextSnippetsAsync(request, cancellationToken);
 
-        // Module D 正典事实层注入。
-        // 1. 最近事件：取最近 3 个有事件的章节，依照 “第N章 - 事件” 拼接。
-        // 2. 人物状态快照：Active（未被废弃）且已锁定的 Relationship / Identity / LifeStatus。
-        // 3. 不可重复事实：已锁定的 UniqueEvent 事实 + 所有历史不可逆事件。
+        // Module D 正典事实层注入（带去重与上限防护）。
+        // 1. 最近事件：取最近 3 个有事件的章节，依照 "第N章 - 事件" 拼接。
+        // 2. 人物状态快照：按 FactKey 去重（取最新来源章节），优先本章角色相关，上限 20 条。
+        // 3. 不可重复事实：已锁定 UniqueEvent（最近 10 条）+ 历史不可逆事件（最近 10 条），合计上限 15。
         var priorChapterIds = priorChapters.Select(c => c.Id).ToHashSet();
         var recentEventChapterIds = priorChapters
             .OrderByDescending(c => c.Number)
@@ -178,29 +196,71 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
 
         var scopedActiveFacts = await GetFactsVisibleToChapterAsync(
             request, chapters, cancellationToken);
-        var stateFacts = scopedActiveFacts
+
+        // 状态类事实：按 FactKey 去重（同 key 取来源章节最新），优先本章角色相关，上限 20
+        var involvedCharIds = request.InvolvedCharacterIds ?? new List<Guid>();
+        var stateTypeFacts = scopedActiveFacts
             .Where(f => f.IsLocked &&
-                (f.FactType == "Relationship" || f.FactType == "Identity" || f.FactType == "LifeStatus"))
+                (f.FactType == "Relationship" || f.FactType == "Identity"
+                 || f.FactType == "LifeStatus" || f.FactType == "WorldState"))
+            .GroupBy(f => f.FactKey)
+            .Select(g => g
+                .OrderByDescending(f => f.SourceChapterId.HasValue
+                    && chapterById.TryGetValue(f.SourceChapterId.Value, out var sch) ? sch.Number : 0)
+                .First())
+            .OrderByDescending(f =>
+                (f.SubjectId.HasValue && involvedCharIds.Contains(f.SubjectId.Value)) ||
+                (f.ObjectId.HasValue && involvedCharIds.Contains(f.ObjectId.Value)) ? 1 : 0)
+            .Take(20)
+            .ToList();
+        var stateFacts = stateTypeFacts
             .Select(f => $"[{f.FactType}] {f.FactKey} = {f.FactValue}")
             .ToList();
 
+        // 近期未锁定状态变化：最近 3 章内产生的 IsLocked=false 状态类事实，作为软参考注入。
+        // 帮助模型在批量生成时感知到"还未人工确认"的角色近期演变（位置、关系微变、同盟等）。
+        var recentChapterNumbers = priorChapters
+            .OrderByDescending(c => c.Number)
+            .Take(3)
+            .Select(c => c.Number)
+            .ToHashSet();
+        var lockedFactKeys = stateTypeFacts.Select(f => f.FactKey).ToHashSet();
+        var recentSoftStateFacts = scopedActiveFacts
+            .Where(f => !f.IsLocked &&
+                (f.FactType == "Relationship" || f.FactType == "Identity"
+                 || f.FactType == "LifeStatus" || f.FactType == "WorldState") &&
+                f.SourceChapterId.HasValue &&
+                chapterById.TryGetValue(f.SourceChapterId.Value, out var sfCh) &&
+                recentChapterNumbers.Contains(sfCh.Number) &&
+                !lockedFactKeys.Contains(f.FactKey))
+            .OrderByDescending(f =>
+                (f.SubjectId.HasValue && involvedCharIds.Contains(f.SubjectId.Value)) ||
+                (f.ObjectId.HasValue && involvedCharIds.Contains(f.ObjectId.Value)) ? 1 : 0)
+            .Take(10)
+            .Select(f => $"⚠️ 待确认 [{f.FactType}] {f.FactKey} = {f.FactValue}")
+            .ToList();
+
+        // UniqueEvent 类事实：按来源章节降序取最近 10 条
         var immutableFromFacts = scopedActiveFacts
             .Where(f => f.IsLocked && f.FactType == "UniqueEvent")
+            .OrderByDescending(f => f.SourceChapterId.HasValue
+                && chapterById.TryGetValue(f.SourceChapterId.Value, out var sch) ? sch.Number : 0)
+            .Take(10)
             .Select(f => $"★ {f.FactKey} 已发生（{f.FactValue}）")
             .ToList();
-        // 则外带上过往不可逆事件（可能尚未被 Canon 抽取为 UniqueEvent）
+        // 额外带上过往不可逆事件（可能尚未被 Canon 抽取为 UniqueEvent）
         var immutableFromEvents = projectEvents
             .Where(e => !currentChapterNumber.HasValue || priorChapterIds.Contains(e.ChapterId))
             .Where(e => e.IsIrreversible)
-            .OrderBy(e => chapterById.TryGetValue(e.ChapterId, out var ch) ? ch.Number : int.MaxValue)
-            .ThenBy(e => e.Order)
+            .OrderByDescending(e => chapterById.TryGetValue(e.ChapterId, out var ch) ? ch.Number : 0)
+            .Take(10)
             .Select(e =>
             {
                 var num = chapterById.TryGetValue(e.ChapterId, out var ch) ? $"第 {ch.Number} 章" : "未知章";
                 return $"★ {num} [{e.EventType}] {e.EventText}";
             })
             .ToList();
-        var immutableFacts = immutableFromFacts.Concat(immutableFromEvents).Distinct().ToList();
+        var immutableFacts = immutableFromFacts.Concat(immutableFromEvents).Distinct().Take(15).ToList();
 
         // Module E：续写/外传模式上下文
         var modeResult = await GetModeContextAsync(request, cancellationToken);
@@ -235,6 +295,7 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             NovelContextSnippets = novelSnippets,
             RecentEvents = recentEventLines,
             CharacterStateFacts = stateFacts,
+            RecentSoftStateFacts = recentSoftStateFacts,
             ImmutableFacts = immutableFacts,
             GenerationModeHeader = modeResult.Header,
             NovelEndingSnippets = modeResult.EndingSnippets,
@@ -486,6 +547,15 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         // 注入后会让 LLM 写早期章节时直接演绎结局剧情，造成驴头不对马嘴。
         // 当前章节应处于的状态请通过章节计划（Conflict / MustIncludePoints / Goal）引导。
         return string.Join("；", parts);
+    }
+
+    /// <summary>精简格式角色卡：名字+职能+禁止行为，节省约 70% token。</summary>
+    private static string FormatCharacterCardBrief(Character c)
+    {
+        var parts = new List<string> { $"【{c.Name}】" };
+        if (!string.IsNullOrWhiteSpace(c.Role)) parts.Add(c.Role);
+        if (!string.IsNullOrWhiteSpace(c.ForbiddenBehaviors)) parts.Add($"禁止：{c.ForbiddenBehaviors}");
+        return string.Join(" ‖ ", parts);
     }
 
     private static string? FormatStyleRequirement(StyleProfile? profile)

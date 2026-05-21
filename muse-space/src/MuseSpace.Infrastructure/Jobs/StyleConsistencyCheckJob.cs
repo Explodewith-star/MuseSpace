@@ -49,12 +49,13 @@ public sealed class StyleConsistencyCheckJob
     /// <param name="chapterId">触发的章节 Id（用于 TargetEntityId）。可为 Guid.Empty。</param>
     /// <param name="draftText">待审查的草稿文本。</param>
     /// <param name="userId">用户 Id（可选）。</param>
-    public async Task ExecuteAsync(Guid projectId, Guid chapterId, string draftText, Guid? userId)
+    /// <returns>true 表示检查流程成功完成，false 表示失败。</returns>
+    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, string draftText, Guid? userId)
     {
         if (string.IsNullOrWhiteSpace(draftText))
         {
             _logger.LogInformation("[StyleConsistency] Empty draft, skip");
-            return;
+            return true;
         }
 
         await ApplyUserLlmPreferenceAsync(userId);
@@ -63,7 +64,7 @@ public sealed class StyleConsistencyCheckJob
         if (profile is null)
         {
             _logger.LogInformation("[StyleConsistency] No style profile for project {ProjectId}, skip", projectId);
-            return;
+            return true;
         }
 
         var profileLines = new List<string> { $"[文风画像] {profile.Name}" };
@@ -95,7 +96,7 @@ public sealed class StyleConsistencyCheckJob
         if (!result.Success)
         {
             _logger.LogWarning("[StyleConsistency] Agent failed: {Err}", result.ErrorMessage);
-            return;
+            return false;
         }
 
         var json = result.Output.Trim();
@@ -111,13 +112,13 @@ public sealed class StyleConsistencyCheckJob
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[StyleConsistency] Parse failed");
-            return;
+            return false;
         }
 
         if (items.Count == 0)
         {
             _logger.LogInformation("[StyleConsistency] No deviations for project {ProjectId}", projectId);
-            return;
+            return true;
         }
 
         foreach (var item in items)
@@ -148,6 +149,8 @@ public sealed class StyleConsistencyCheckJob
 
         _logger.LogInformation("[StyleConsistency] Saved {Count} deviations for project {ProjectId}",
             items.Count, projectId);
+
+        return true;
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "...";

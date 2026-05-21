@@ -8,6 +8,7 @@ import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppCard from '@/components/base/AppCard.vue'
 import AppConfirm from '@/components/base/AppConfirm.vue'
+import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
@@ -41,6 +42,10 @@ const {
   triggerGenerateDraft,
   autoPlanLoading,
   generateDraftLoading,
+  revisionLoading,
+  showRevisionModal,
+  revisionForm,
+  triggerRevision,
   triggerAdoptDraft,
   confirmAdoptDraftOverride,
   cancelAdoptDraft,
@@ -343,6 +348,15 @@ function severityLabel(s?: string): string {
               v-if="editingSection !== 'draft' && chapter.draftText"
               variant="ghost"
               size="sm"
+              :loading="revisionLoading"
+              @click="showRevisionModal = true"
+            >
+              <i class="i-lucide-pencil-line" /> 修改草稿
+            </AppButton>
+            <AppButton
+              v-if="editingSection !== 'draft' && chapter.draftText"
+              variant="ghost"
+              size="sm"
               :loading="adoptDraftLoading"
               @click="triggerAdoptDraft"
             >
@@ -523,6 +537,45 @@ function severityLabel(s?: string): string {
       @update:model-value="(v: boolean) => { if (!v) cancelAdoptDraft() }"
       @confirm="confirmAdoptDraftOverride"
     />
+
+    <!-- 草稿修改弹框 -->
+    <AppModal
+      v-model="showRevisionModal"
+      title="修改草稿"
+      width="540px"
+    >
+      <div class="revision-modal-body">
+        <div class="revision-field">
+          <label class="revision-label">修改说明 <span class="required">*</span></label>
+          <textarea
+            v-model="revisionForm.instruction"
+            class="revision-textarea"
+            rows="4"
+            placeholder="例：把第3段一句话带过的送别场景扩展成完整描写，加入角色的心理活动和对话"
+          />
+        </div>
+        <div class="revision-field">
+          <label class="revision-label">焦点段落（可选）</label>
+          <textarea
+            v-model="revisionForm.selectedPassage"
+            class="revision-textarea"
+            rows="4"
+            placeholder="粘贴原文中需要重点修改的段落，Agent 会优先针对此段落进行处理"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <AppButton variant="secondary" size="sm" @click="showRevisionModal = false">取消</AppButton>
+        <AppButton
+          size="sm"
+          :loading="revisionLoading"
+          :disabled="!revisionForm.instruction.trim()"
+          @click="triggerRevision"
+        >
+          <i class="i-lucide-wand-2" /> 开始修改
+        </AppButton>
+      </template>
+    </AppModal>
   </div>
 </template>
 
@@ -1031,5 +1084,48 @@ function severityLabel(s?: string): string {
 
 .mode-input--sm {
   width: 90px;
+}
+
+.revision-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.revision-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.revision-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.revision-label .required {
+  color: var(--color-danger, #e53935);
+  margin-left: 2px;
+}
+
+.revision-textarea {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+  font-family: inherit;
+  transition: border-color 0.15s;
+  box-sizing: border-box;
+}
+
+.revision-textarea:focus {
+  outline: none;
+  border-color: var(--color-primary);
 }
 </style>

@@ -51,12 +51,13 @@ public sealed class CharacterConsistencyCheckJob
     /// <param name="projectId">项目 ID。</param>
     /// <param name="draftText">待检查的草稿文本。</param>
     /// <param name="userId">触发用户 ID（可选）。</param>
-    public async Task ExecuteAsync(Guid projectId, string draftText, Guid? userId)
+    /// <returns>true 表示检查成功完成（包括无冲突），false 表示检查流程失败。</returns>
+    public async Task<bool> ExecuteAsync(Guid projectId, string draftText, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoCharacterConsistency, defaultValue: true))
         {
             _logger.LogInformation("[CharacterConsistency] Skipped by feature flag for project {ProjectId}", projectId);
-            return;
+            return true;
         }
 
         _logger.LogInformation("[CharacterConsistency] Start for project {ProjectId}, text length {Length}",
@@ -70,7 +71,7 @@ public sealed class CharacterConsistencyCheckJob
         if (characters.Count == 0)
         {
             _logger.LogInformation("[CharacterConsistency] No characters for project {ProjectId}, skip", projectId);
-            return;
+            return true;
         }
 
         // 2. 组装角色卡文本
@@ -118,7 +119,7 @@ public sealed class CharacterConsistencyCheckJob
         {
             _logger.LogWarning("[CharacterConsistency] Agent failed for project {ProjectId}: {Error}",
                 projectId, result.ErrorMessage);
-            return;
+            return false;
         }
 
         // 4. 解析冲突列表 JSON
@@ -135,13 +136,13 @@ public sealed class CharacterConsistencyCheckJob
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[CharacterConsistency] Failed to parse Agent output for project {ProjectId}", projectId);
-            return;
+            return false;
         }
 
         if (items.Count == 0)
         {
             _logger.LogInformation("[CharacterConsistency] No conflicts found for project {ProjectId}", projectId);
-            return;
+            return true;
         }
 
         // 5. 每条冲突写入 agent_suggestions
@@ -171,6 +172,8 @@ public sealed class CharacterConsistencyCheckJob
 
         _logger.LogInformation("[CharacterConsistency] Saved {Count} conflicts for project {ProjectId}",
             items.Count, projectId);
+
+        return true;
     }
 
     private sealed class CharacterConflictItem

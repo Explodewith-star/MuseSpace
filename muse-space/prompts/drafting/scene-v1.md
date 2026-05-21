@@ -62,6 +62,10 @@ Write a scene draft based on the following information.
 （已锁定为正典的关系/身份/生死状态；本章不得违背，除非明确以"反转"为情节意图，且需通过冲突/转折自然实现）
 {{character_states}}
 
+## 近期未确认状态变化（最近 3 章，待人工复核）
+（以下为 Agent 最近推断出、尚未人工锁定的状态变化；可作为创作参考，但不作为硬约束）
+{{recent_soft_states}}
+
 ## 不可重复 / 不可改写事实
 （这些事件已经在过往章节中发生过；本章绝对不允许"再次发生"或"否认其曾发生"）
 {{immutable_facts}}

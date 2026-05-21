@@ -11,22 +11,26 @@ namespace MuseSpace.Infrastructure.Jobs;
 /// <summary>
 /// Hangfire Job：批量生成章节草稿（顺序串行）。
 /// - 默认上限 5 章，硬上限 10 章（由 Controller 校验）。
-/// - 单章 10 分钟超时，单批 45 分钟整体超时。
+/// - 单章 15 分钟超时（含后处理）。
 /// - 单章失败不中断后续；记录到 FailedChapterIds[]。
 /// - CancelRequested 在每章开始前检查；运行中的章节做完后才停止后续。
 /// - AutoFillPlan=true 时，每章先调 ChapterAutoPlanJob（如该章计划字段为空），再生成草稿。
+/// - 草稿成功后同步执行后处理（事件抽取/事实抽取/伏笔追踪/角色一致性/文风一致性），
+///   确保下一章生成时能读到前序章节的完整上下文资产。
 /// - 不并发：避免 LLM 速率限制 + 第 N 章生成依赖第 N-1 章已写入。
 /// </summary>
 public sealed class BatchChapterDraftJob
 {
-    /// <summary>单章超时（计划+草稿共用）。</summary>
-    private static readonly TimeSpan SingleChapterTimeout = TimeSpan.FromMinutes(10);
-
-    /// <summary>整批超时。</summary>
-    private static readonly TimeSpan BatchTimeout = TimeSpan.FromMinutes(45);
+    /// <summary>单章超时（计划+草稿+后处理共用）。</summary>
+    private static readonly TimeSpan SingleChapterTimeout = TimeSpan.FromMinutes(15);
 
     private readonly ChapterDraftJob _chapterDraftJob;
     private readonly ChapterAutoPlanJob _autoPlanJob;
+    private readonly ChapterEventExtractionJob _eventExtractionJob;
+    private readonly CanonFactExtractionJob _factExtractionJob;
+    private readonly PlotThreadTrackingJob _plotThreadJob;
+    private readonly CharacterConsistencyCheckJob _characterConsistencyJob;
+    private readonly StyleConsistencyCheckJob _styleConsistencyJob;
     private readonly IFeatureFlagService _featureFlags;
     private readonly IAgentProgressNotifier _progressNotifier;
     private readonly ITaskProgressService _taskProgress;
@@ -38,6 +42,11 @@ public sealed class BatchChapterDraftJob
     public BatchChapterDraftJob(
         ChapterDraftJob chapterDraftJob,
         ChapterAutoPlanJob autoPlanJob,
+        ChapterEventExtractionJob eventExtractionJob,
+        CanonFactExtractionJob factExtractionJob,
+        PlotThreadTrackingJob plotThreadJob,
+        CharacterConsistencyCheckJob characterConsistencyJob,
+        StyleConsistencyCheckJob styleConsistencyJob,
         IFeatureFlagService featureFlags,
         IAgentProgressNotifier progressNotifier,
         ITaskProgressService taskProgress,
@@ -46,6 +55,11 @@ public sealed class BatchChapterDraftJob
     {
         _chapterDraftJob = chapterDraftJob;
         _autoPlanJob = autoPlanJob;
+        _eventExtractionJob = eventExtractionJob;
+        _factExtractionJob = factExtractionJob;
+        _plotThreadJob = plotThreadJob;
+        _characterConsistencyJob = characterConsistencyJob;
+        _styleConsistencyJob = styleConsistencyJob;
         _featureFlags = featureFlags;
         _progressNotifier = progressNotifier;
         _taskProgress = taskProgress;
@@ -113,7 +127,7 @@ public sealed class BatchChapterDraftJob
             return;
         }
 
-        using var batchCts = new CancellationTokenSource(BatchTimeout);
+        using var batchCts = new CancellationTokenSource();
 
         try
         {
@@ -122,7 +136,6 @@ public sealed class BatchChapterDraftJob
                 // 重新加载 run 以读取最新 CancelRequested
                 await _db.Entry(run).ReloadAsync();
                 if (run.CancelRequested) break;
-                if (batchCts.IsCancellationRequested) break;
 
                 if (run.SkipChaptersWithDraft && !string.IsNullOrWhiteSpace(chapter.DraftText))
                 {
@@ -186,18 +199,88 @@ public sealed class BatchChapterDraftJob
                     // 重新拉取章节判断是否真的写入了 DraftText（ChapterDraftJob 失败时不抛异常，只 NotifyFailed）
                     var refreshed = await _db.Chapters.AsNoTracking()
                         .FirstOrDefaultAsync(c => c.Id == chapter.Id);
-                    if (refreshed is not null
-                        && (refreshed.Status == ChapterStatus.Drafting || !string.IsNullOrWhiteSpace(refreshed.DraftText)))
+                    if (refreshed is null
+                        || (refreshed.Status != ChapterStatus.Drafting && string.IsNullOrWhiteSpace(refreshed.DraftText)))
                     {
-                        run.CompletedCount++;
+                        run.FailedCount++;
+                        run.FailedChapterIds.Add(chapter.Id);
+                        continue;
                     }
-                    else
+
+                    // 步骤 3：同步后处理 — 确保下一章生成时能读到本章的上下文资产
+                    var draftText = refreshed.DraftText!;
+                    var postProcessFailed = false;
+
+                    // 3a. 提取章节事件（阻断）
+                    await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
+                        $"{chapterLabel}：正在提取章节事件…");
+                    var eventOk = await _eventExtractionJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                    if (!eventOk)
+                    {
+                        _logger.LogWarning("[BatchChapterDraft] ChapterEventExtraction failed for chapter {Id}", chapter.Id);
+                        postProcessFailed = true;
+                    }
+
+                    // 3b. 抽取正典事实（阻断）
+                    if (!postProcessFailed)
+                    {
+                        await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
+                            $"{chapterLabel}：正在抽取正典事实…");
+                        var factOk = await _factExtractionJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                        if (!factOk)
+                        {
+                            _logger.LogWarning("[BatchChapterDraft] CanonFactExtraction failed for chapter {Id}", chapter.Id);
+                            postProcessFailed = true;
+                        }
+                    }
+
+                    // 3c. 追踪伏笔线索（阻断）
+                    if (!postProcessFailed)
+                    {
+                        await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
+                            $"{chapterLabel}：正在追踪伏笔线索…");
+                        var plotOk = await _plotThreadJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                        if (!plotOk)
+                        {
+                            _logger.LogWarning("[BatchChapterDraft] PlotThreadTracking failed for chapter {Id}", chapter.Id);
+                            postProcessFailed = true;
+                        }
+                    }
+
+                    // 3d. 检查角色一致性（阻断）
+                    if (!postProcessFailed)
+                    {
+                        await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
+                            $"{chapterLabel}：正在检查角色一致性…");
+                        var charOk = await _characterConsistencyJob.ExecuteAsync(run.StoryProjectId, draftText, run.UserId);
+                        if (!charOk)
+                        {
+                            _logger.LogWarning("[BatchChapterDraft] CharacterConsistencyCheck failed for chapter {Id}", chapter.Id);
+                            postProcessFailed = true;
+                        }
+                    }
+
+                    // 3e. 检查文风一致性（仅警告，不阻断）
+                    await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
+                        $"{chapterLabel}：正在检查文风一致性…");
+                    var styleOk = await _styleConsistencyJob.ExecuteAsync(run.StoryProjectId, chapter.Id, draftText, run.UserId);
+                    if (!styleOk)
+                    {
+                        _logger.LogWarning("[BatchChapterDraft] StyleConsistencyCheck failed for chapter {Id}, continuing", chapter.Id);
+                    }
+
+                    // 后处理结果判定
+                    if (postProcessFailed)
                     {
                         run.FailedCount++;
                         run.FailedChapterIds.Add(chapter.Id);
                     }
+                    else
+                    {
+                        run.CompletedCount++;
+                    }
                 }
-                catch (OperationCanceledException) when (singleCts.IsCancellationRequested && !batchCts.IsCancellationRequested)
+                catch (OperationCanceledException) when (singleCts.IsCancellationRequested)
                 {
                     _logger.LogWarning("[BatchChapterDraft] Chapter {ChapterId} timed out", chapter.Id);
                     run.FailedCount++;
@@ -229,11 +312,6 @@ public sealed class BatchChapterDraftJob
             if (run.CancelRequested)
             {
                 run.Status = ChapterBatchDraftStatus.Cancelled;
-            }
-            else if (batchCts.IsCancellationRequested)
-            {
-                run.Status = ChapterBatchDraftStatus.Failed;
-                run.ErrorMessage = "整批超时（45 分钟）";
             }
             else if (run.FailedCount > 0 && run.CompletedCount > 0)
             {
