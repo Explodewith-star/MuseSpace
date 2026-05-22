@@ -103,6 +103,7 @@ public static class DraftVerifier
 
         AddNextChapterBeatSaturation(scope, draftText, violations);
         AddFutureBeatViolations(scope, draftText, violations);
+        AddForbiddenLocationViolations(scope, draftText, violations);
         AddSourcePolicyViolations(scope, draftText, violations);
         AddMissingBeatWarnings(scope, draftText, violations);
 
@@ -208,6 +209,33 @@ public static class DraftVerifier
             DraftViolationSeverity.Blocker,
             string.Join("、", futureTerms),
             "这些内容属于后续章节保留项，本章只能推进当前章节计划"));
+    }
+
+    /// <summary>
+    /// 位置越界检测：如果草稿出现了"仅在后续章节计划中存在"的地点（ForbiddenLocations），
+    /// 且当前章节揭示等级较低（不超过 DirectAnomaly），则标记为 Blocker。
+    /// 这能有效拦截"第1章写医院"之类的跳跃写作，即使关键词信号检测未命中。
+    /// </summary>
+    private static void AddForbiddenLocationViolations(
+        ChapterDraftScope scope,
+        string draftText,
+        List<DraftViolation> violations)
+    {
+        if (scope.ForbiddenLocations.Count == 0) return;
+        // 高揭示等级（结局/收束章）允许出现任意地点
+        if (scope.AllowedRevealLevel >= ChapterRevealLevel.ResolutionOrReveal) return;
+
+        var hits = scope.ForbiddenLocations
+            .Where(loc => draftText.Contains(loc, StringComparison.Ordinal))
+            .ToList();
+
+        if (hits.Count == 0) return;
+
+        violations.Add(new DraftViolation(
+            DraftViolationType.FutureBeatLeak,
+            DraftViolationSeverity.Blocker,
+            string.Join("、", hits),
+            $"草稿出现了后续章节计划才有的地点；本章（揭示等级 {scope.AllowedRevealLevel}）只允许当前计划内的地点"));
     }
 
     private static void AddSourcePolicyViolations(

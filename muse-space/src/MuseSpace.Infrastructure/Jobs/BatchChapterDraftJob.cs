@@ -107,6 +107,7 @@ public sealed class BatchChapterDraftJob
             $"批量生成草稿（{run.FromNumber}–{run.ToNumber}章）");
 
         var chapters = await _db.Chapters
+            .AsNoTracking()
             .Where(c => c.StoryProjectId == run.StoryProjectId
                      && c.StoryOutlineId == run.StoryOutlineId
                      && c.Number >= run.FromNumber
@@ -356,11 +357,28 @@ public sealed class BatchChapterDraftJob
         catch (Exception ex)
         {
             _logger.LogError(ex, "[BatchChapterDraft] Unexpected batch-level error");
+
+            // 清除所有非 run 实体的追踪状态，防止并发冲突导致二次异常
+            foreach (var entry in _db.ChangeTracker.Entries()
+                         .Where(e => e.Entity != run)
+                         .ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            try { await _db.Entry(run).ReloadAsync(); } catch { /* ignore */ }
+
             run.Status = ChapterBatchDraftStatus.Failed;
             run.ErrorMessage = ex.Message;
             run.FinishedAt = DateTime.UtcNow;
             run.CurrentChapterId = null;
-            await _db.SaveChangesAsync();
+
+            try { await _db.SaveChangesAsync(); }
+            catch (Exception saveEx)
+            {
+                _logger.LogError(saveEx, "[BatchChapterDraft] Failed to persist error state for run {RunId}", run.Id);
+            }
+
             await _progressNotifier.NotifyFailedAsync(run.StoryProjectId, TaskType, "批量生成发生意外错误");
             await _taskProgress.FailAsync(bgTaskId, ex.Message);
         }

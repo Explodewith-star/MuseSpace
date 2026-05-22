@@ -110,7 +110,7 @@ public sealed class OutlinePlanJob
             outline.UpdatedAt = DateTime.UtcNow;
             await _outlineRepo.SaveAsync(projectId, outline);
 
-            var characters = await _characterRepo.GetByProjectAsync(projectId);
+            var characters = await _characterRepo.GetByOutlineAsync(outline.Id);
             var worldRules = await _worldRuleRepo.GetByProjectAsync(projectId);
             var existingChapters = await _chapterRepo.GetByOutlineAsync(projectId, outline.Id);
             var orderedChapters = existingChapters.OrderBy(c => c.Number).ToList();

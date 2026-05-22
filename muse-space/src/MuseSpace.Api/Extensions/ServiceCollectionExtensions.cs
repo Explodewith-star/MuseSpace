@@ -20,6 +20,7 @@ using MuseSpace.Application.Services.Agents;
 using MuseSpace.Application.Services.Drafting;
 using MuseSpace.Infrastructure.Agents;
 using MuseSpace.Infrastructure.Features;
+using MuseSpace.Infrastructure.Jobs.Internal;
 using MuseSpace.Infrastructure.Llm;
 using MuseSpace.Infrastructure.Logging;
 using MuseSpace.Infrastructure.Memory;
@@ -131,6 +132,9 @@ public static class ServiceCollectionExtensions
 
         // ── Task progress service (统一后台任务跟踪) ─────────────────────────
         services.AddScoped<ITaskProgressService, TaskProgressService>();
+
+        // ── 草稿语义对齐验证器 ────────────────────────────────────────────────
+        services.AddScoped<SceneGoalAlignmentChecker>();
 
         // ── 启动一次性数据迁移（拆分老 Consistency 类目） ──────────────────────
         services.AddHostedService<LegacyConsistencyCategoryMigrationHostedService>();

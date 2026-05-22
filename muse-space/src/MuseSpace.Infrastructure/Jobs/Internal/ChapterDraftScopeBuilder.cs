@@ -44,6 +44,8 @@ public static partial class ChapterDraftScopeBuilder
             .ToList();
         var revealLevel = chapter.AllowedRevealLevel ?? InferRevealLevel(chapter);
         var mode = outline.Mode;
+        var allowedLocations = ExtractAllowedLocations(currentPlanText);
+        var forbiddenLocations = ExtractForbiddenLocations(futureChapters, allowedLocations);
         var boundaryInstruction = BuildBoundaryInstruction(chapter, outline, revealLevel, futureBeats);
 
         return new ChapterDraftScope
@@ -54,7 +56,8 @@ public static partial class ChapterDraftScopeBuilder
             ChapterNumber = chapter.Number,
             CurrentPlanText = currentPlanText,
             RequiredBeats = chapter.MustIncludePoints?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [],
-            AllowedLocations = ExtractAllowedLocations(currentPlanText),
+            AllowedLocations = allowedLocations,
+            ForbiddenLocations = forbiddenLocations,
             AllowedRevealLevel = revealLevel,
             GenerationMode = mode,
             DivergencePolicy = outline.DivergencePolicy,
@@ -86,7 +89,7 @@ public static partial class ChapterDraftScopeBuilder
         return string.Join("\n", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
     }
 
-    private static ChapterRevealLevel InferRevealLevel(Chapter chapter)
+    public static ChapterRevealLevel InferRevealLevel(Chapter chapter)
     {
         var text = BuildPlanText(chapter);
 
@@ -165,6 +168,33 @@ public static partial class ChapterDraftScopeBuilder
             .Where(marker => planText.Contains(marker, StringComparison.Ordinal))
             .Distinct()
             .ToList();
+
+    /// <summary>
+    /// 提取"禁止地点"：在后续章节计划中出现、但当前章节计划未覆盖的地点标记。
+    /// 当 AI 草稿中出现这些地点时，视为提前写入了后续章节内容。
+    /// </summary>
+    private static List<string> ExtractForbiddenLocations(
+        IReadOnlyList<Chapter> futureChapters,
+        IReadOnlyList<string> allowedLocations)
+    {
+        var allowedSet = new HashSet<string>(allowedLocations, StringComparer.Ordinal);
+        var forbidden = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var future in futureChapters)
+        {
+            var planText = BuildPlanText(future);
+            foreach (var marker in LocationMarkers)
+            {
+                if (!allowedSet.Contains(marker)
+                    && planText.Contains(marker, StringComparison.Ordinal))
+                {
+                    forbidden.Add(marker);
+                }
+            }
+        }
+
+        return [.. forbidden];
+    }
 
     private static string FormatFutureChapter(Chapter chapter)
     {

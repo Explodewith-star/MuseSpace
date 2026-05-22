@@ -109,16 +109,17 @@ export function initChapterDetailState() {
   async function load() {
     loading.value = true
     try {
-      // 并行加载章节、角色、原著、一致性建议
-      const [chapterData, ,] = await Promise.all([
-        getChapter(projectId.value, chapterId.value),
+      const chapterData = await getChapter(projectId.value, chapterId.value)
+      chapter.value = chapterData
+      // 并行加载角色（需要 storyOutlineId）、大纲、一致性建议
+      const [, outlineData] = await Promise.all([
         characters.value.length === 0
-          ? getCharacters(projectId.value).then((res) => { characters.value = res }).catch(() => {})
+          ? getCharacters(projectId.value, chapterData.storyOutlineId).then((res) => { characters.value = res }).catch(() => {})
           : Promise.resolve(),
+        getStoryOutline(projectId.value, chapterData.storyOutlineId).catch(() => null),
         loadConsistency(),
       ])
-      chapter.value = chapterData
-      outline.value = await getStoryOutline(projectId.value, chapterData.storyOutlineId).catch(() => null)
+      outline.value = outlineData ?? null
     } catch {
       router.push(`/projects/${projectId.value}/chapters`)
     } finally {

@@ -19,6 +19,11 @@ public sealed class ChapterDraftScope
     public string CurrentPlanText { get; init; } = string.Empty;
     public List<string> AllowedCharacters { get; init; } = [];
     public List<string> AllowedLocations { get; init; } = [];
+    /// <summary>
+    /// 在后续章节计划中出现、但当前章节计划中未出现的地点标记。
+    /// 用于 DraftVerifier 的位置越界检测：草稿出现此列表中的地点，则认为提前写入了后续章节内容。
+    /// </summary>
+    public List<string> ForbiddenLocations { get; init; } = [];
     public List<string> RequiredBeats { get; init; } = [];
     public ChapterRevealLevel AllowedRevealLevel { get; init; }
     public GenerationMode GenerationMode { get; init; } = GenerationMode.Original;

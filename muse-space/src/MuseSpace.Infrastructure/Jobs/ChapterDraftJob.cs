@@ -29,6 +29,7 @@ public sealed class ChapterDraftJob
     private readonly ITaskProgressService _taskProgress;
     private readonly IGenerationRecordRepository _generationRepo;
     private readonly IChapterEventRepository _eventRepo;
+    private readonly SceneGoalAlignmentChecker _alignmentChecker;
     private readonly LlmProviderSelector _selector;
     private readonly MuseSpaceDbContext _db;
     private readonly ILogger<ChapterDraftJob> _logger;
@@ -41,6 +42,7 @@ public sealed class ChapterDraftJob
         ITaskProgressService taskProgress,
         IGenerationRecordRepository generationRepo,
         IChapterEventRepository eventRepo,
+        SceneGoalAlignmentChecker alignmentChecker,
         LlmProviderSelector selector,
         MuseSpaceDbContext db,
         ILogger<ChapterDraftJob> logger)
@@ -52,6 +54,7 @@ public sealed class ChapterDraftJob
         _taskProgress = taskProgress;
         _generationRepo = generationRepo;
         _eventRepo = eventRepo;
+        _alignmentChecker = alignmentChecker;
         _selector = selector;
         _db = db;
         _logger = logger;
@@ -85,6 +88,7 @@ public sealed class ChapterDraftJob
 
             // SceneGoal 综合：章节标题 + 目标 + 摘要 + 必中要点
             var sceneGoalParts = new List<string>();
+
             if (!string.IsNullOrWhiteSpace(chapter.Title))
                 sceneGoalParts.Add($"【第{chapter.Number}章 {chapter.Title}】");
             if (!string.IsNullOrWhiteSpace(chapter.Goal))
@@ -153,8 +157,10 @@ public sealed class ChapterDraftJob
                 _logger.LogWarning(
                     "[ChapterDraft] Verification failed chapter={ChapterId}: {Reason}",
                     chapterId, verification.RevisionInstruction);
-                await _taskProgress.ReportProgressAsync(bgTaskId, 65, "草稿越过章节计划，正在自动重试...");
+                await _taskProgress.ReportProgressAsync(bgTaskId, 55, "草稿越过章节计划，正在自动重试...");
 
+                // ── 第3层防御：逐级降级重试 ──────────────────
+                // 第1次重试：附加修订指令
                 result = await GenerateDraftAsync(
                     projectId, chapterId, chapter, scope, sceneGoal,
                     scope.BoundaryInstruction + "\n\n自动重试原因：\n" + verification.RevisionInstructionForPrompt,
@@ -171,11 +177,70 @@ public sealed class ChapterDraftJob
                 verification = DraftVerifier.Verify(scope, result.Output);
                 if (!verification.IsPassed)
                 {
+                    // 第2次重试：剥离未来节拍 + 关闭原著上下文（极简上下文降级）
+                    _logger.LogWarning("[ChapterDraft] 2nd retry with stripped context chapter={ChapterId}", chapterId);
+                    await _taskProgress.ReportProgressAsync(bgTaskId, 70, "第二次重试：降级为极简上下文...");
+
+                    result = await GenerateStrippedDraftAsync(
+                        projectId, chapterId, chapter, scope, sceneGoal,
+                        scope.BoundaryInstruction + "\n\n【极简模式】仅依据场景目标写作，忽略所有其他上下文。\n" +
+                        verification.RevisionInstructionForPrompt,
+                        options);
+
+                    if (!result.Success)
+                    {
+                        await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
+                            result.ErrorMessage ?? "极简重试失败");
+                        await _taskProgress.FailAsync(bgTaskId, result.ErrorMessage ?? "极简重试失败");
+                        return;
+                    }
+
+                    verification = DraftVerifier.Verify(scope, result.Output);
+                    if (!verification.IsPassed)
+                    {
+                        await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
+                            SummarizeVerificationFailure(verification));
+                        await _taskProgress.FailAsync(bgTaskId,
+                            SummarizeVerificationFailure(verification));
+                        return;
+                    }
+                }
+            }
+
+            // ── 第2层防御：AI 语义对齐验证 ──────────────────
+            // 通过 DraftVerifier 关键词检查后，进行 LLM-based 语义校验
+            var alignment = await _alignmentChecker.CheckAsync(sceneGoal, result.Output);
+            if (!alignment.Pass)
+            {
+                _logger.LogWarning(
+                    "[ChapterDraft] Alignment check failed chapter={ChapterId}: {Reason}",
+                    chapterId, alignment.Reason);
+                await _taskProgress.ReportProgressAsync(bgTaskId, 80,
+                    $"语义对齐失败({alignment.Reason})，降级重试...");
+
+                // 语义对齐失败 → 极简上下文 + 明确纠正指令
+                result = await GenerateStrippedDraftAsync(
+                    projectId, chapterId, chapter, scope, sceneGoal,
+                    scope.BoundaryInstruction + $"\n\n【语义纠正】上次生成偏离了目标：{alignment.Reason}。" +
+                    "请只按照场景目标和必中要点写作，不要参考其他任何上下文。",
+                    options);
+
+                if (!result.Success)
+                {
                     await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
-                        SummarizeVerificationFailure(verification));
-                    await _taskProgress.FailAsync(bgTaskId,
-                        SummarizeVerificationFailure(verification));
+                        result.ErrorMessage ?? "语义纠正重试失败");
+                    await _taskProgress.FailAsync(bgTaskId, result.ErrorMessage ?? "语义纠正重试失败");
                     return;
+                }
+
+                // 最终语义检查，不再重试
+                var finalAlignment = await _alignmentChecker.CheckAsync(sceneGoal, result.Output);
+                if (!finalAlignment.Pass)
+                {
+                    _logger.LogWarning("[ChapterDraft] Final alignment still fails: {Reason}", finalAlignment.Reason);
+                    // 不阻塞，记录警告但仍保存草稿（用户可手动审查）
+                    await _taskProgress.ReportProgressAsync(bgTaskId, 85,
+                        $"⚠ 草稿已保存但语义对齐仍有偏差：{finalAlignment.Reason}");
                 }
             }
 
@@ -275,13 +340,63 @@ public sealed class ChapterDraftJob
         return _orchestrator.ExecuteAsync(request);
     }
 
+    /// <summary>
+    /// 极简上下文降级重试：剥离 ReservedFutureBeats、关闭原著上下文。
+    /// 目的是物理移除可能导致 AI 偏航的"终点引力"信息。
+    /// </summary>
+    private Task<SkillResult> GenerateStrippedDraftAsync(
+        Guid projectId,
+        Guid chapterId,
+        Chapter chapter,
+        ChapterDraftScope scope,
+        string sceneGoal,
+        string boundaryInstruction,
+        GenerateChapterDraftRequest? options)
+    {
+        var request = new SkillRequest
+        {
+            TaskType = "scene-draft",
+            StoryProjectId = projectId,
+            Parameters = new Dictionary<string, string>
+            {
+                ["SceneGoal"] = sceneGoal,
+                ["Conflict"] = chapter.Conflict ?? string.Empty,
+                ["EmotionCurve"] = chapter.EmotionCurve ?? string.Empty,
+                ["ChapterBoundary"] = boundaryInstruction,
+                ["ReservedFutureBeats"] = string.Empty, // 物理剥离
+                ["ChapterId"] = chapterId.ToString(),
+                ["OutlineId"] = scope.OutlineId.ToString(),
+                ["InvolvedCharacterIds"] = chapter.KeyCharacterIds is { Count: > 0 }
+                    ? string.Join(',', chapter.KeyCharacterIds)
+                    : string.Empty,
+                ["IncludeNovelContext"] = "false", // 关闭原著
+                ["ReferenceText"] = string.Empty, // 不参考
+                ["ReferenceFocus"] = string.Empty,
+                ["ReferenceStrength"] = string.Empty,
+                ["GenerationMode"] = scope.GenerationMode.ToString(),
+                ["SourceNovelId"] = string.Empty,
+                ["ContinuationStartChapterNumber"] = string.Empty,
+                ["OriginalRangeStart"] = string.Empty,
+                ["OriginalRangeEnd"] = string.Empty,
+                ["BranchTopic"] = string.Empty,
+                ["DivergencePolicy"] = scope.DivergencePolicy.ToString(),
+            },
+        };
+
+        return _orchestrator.ExecuteAsync(request);
+    }
+
     private static string BuildReservedFutureBeatText(ChapterDraftScope scope)
     {
-        if (scope.FutureChapterSignatures.Count == 0)
+        // 只暴露章节号和标题，不暴露关键词信号。
+        // 关键词信号由 DraftVerifier 内部使用（通过 scope.FutureChapterSignatures）；
+        // 把信号注入生成 Prompt 会产生"终点引力"——AI 会将这些信号当作写作目标而非禁区。
+        if (scope.FutureChapters.Count == 0)
             return string.Empty;
 
-        return string.Join("\n", scope.FutureChapterSignatures.Select(signature =>
-            $"- 第 {signature.ChapterNumber} 章《{signature.Title}》保留项：{string.Join(" / ", signature.Signals.Take(4))}"));
+        return string.Join(", ", scope.FutureChapters
+            .Take(5)
+            .Select(c => $"第 {c.Number} 章《{c.Title ?? "未命名"}》"));
     }
 
     private static bool ShouldIncludeNovelContext(

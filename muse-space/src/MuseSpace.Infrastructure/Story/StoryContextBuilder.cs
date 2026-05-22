@@ -4,6 +4,7 @@ using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Abstractions.Story;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Jobs.Internal;
 
 namespace MuseSpace.Infrastructure.Story;
 
@@ -112,6 +113,11 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.Summary}")
             .ToList();
 
+        // 提前计算揭示等级——后续角色卡裁剪和世界规则过滤都依赖此值
+        var chapterRevealLevel = currentChapter is not null
+            ? currentChapter.AllowedRevealLevel ?? ChapterDraftScopeBuilder.InferRevealLevel(currentChapter)
+            : (ChapterRevealLevel?)null;
+
         var characters = await _characterRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken);
 
         // 原创模式下，排除从原著提取的角色（SourceNovelId != null），只使用用户原创角色
@@ -146,8 +152,18 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         var mentionCharacters = remainingCharacters.Skip(8).Take(10).ToList();
 
         var characterCards = new List<string>();
-        characterCards.AddRange(keyCharacters.Select(FormatCharacterCard));
-        characterCards.AddRange(briefCharacters.Select(FormatCharacterCardBrief));
+        // 第1层防御-角色卡裁剪：低揭示等级章节使用精简卡片，避免角色能力/背景泄露后续剧情
+        if (chapterRevealLevel.HasValue && chapterRevealLevel.Value <= ChapterRevealLevel.ForeshadowOnly)
+        {
+            // DailyOnly/ForeshadowOnly：所有角色统一使用最小化格式（名字+职能+性格）
+            characterCards.AddRange(keyCharacters.Select(FormatCharacterCardMinimal));
+            characterCards.AddRange(briefCharacters.Select(FormatCharacterCardMinimal));
+        }
+        else
+        {
+            characterCards.AddRange(keyCharacters.Select(FormatCharacterCard));
+            characterCards.AddRange(briefCharacters.Select(FormatCharacterCardBrief));
+        }
         if (mentionCharacters.Count > 0)
         {
             characterCards.Add("其他在场角色：" + string.Join("、",
@@ -166,6 +182,32 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             .Take(8)
             .Select(r => $"[{r.Category ?? "通用"}]{(r.IsHardConstraint ? "【强制】" : "")} {r.Title}：{r.Description}")
             .ToList();
+
+        // ── 第1层防御：按揭示等级物理裁剪上下文 ──────────────────
+        // 原则：AI 不可能写出它看不到的内容。低揭示章节直接不注入超自然体系信息。
+        // DailyOnly   → 世界规则清空（纯日常章节不需要任何世界观约束）
+        // ForeshadowOnly → 仅保留"社会制度/日常"类规则，超自然体系规则物理移除
+        // DirectAnomaly+ → 完整注入
+        if (currentChapter is not null && chapterRevealLevel.HasValue)
+        {
+            if (chapterRevealLevel.Value <= ChapterRevealLevel.DailyOnly)
+            {
+                // 纯日常章节：不注入任何世界规则
+                worldRules = [];
+            }
+            else if (chapterRevealLevel.Value == ChapterRevealLevel.ForeshadowOnly)
+            {
+                // 铺垫章节：仅保留社会/日常类规则，完全排除能力体系/超自然法则
+                var allowedCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    { "社会制度", "社会", "制度", "日常", "组织", "地理", "历史" };
+                worldRules = filteredRules
+                    .Where(r => r.Category is not null && allowedCategories.Contains(r.Category))
+                    .OrderByDescending(r => r.Priority)
+                    .Take(4)
+                    .Select(r => $"[{r.Category}] {r.Title}：{r.Description}")
+                    .ToList();
+            }
+        }
 
         var styleProfile = await _styleProfileRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken);
         var novelSnippets = await GetNovelContextSnippetsAsync(request, cancellationToken);
@@ -558,6 +600,27 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         return string.Join(" ‖ ", parts);
     }
 
+    /// <summary>
+    /// 最小化角色卡：仅名字+年龄+职能+性格核心词。
+    /// 用于 DailyOnly/ForeshadowOnly 章节，确保 AI 无法从角色卡获取超自然能力/背景信息。
+    /// 不注入 SpeakingStyle / ForbiddenBehaviors / DialogueExamples 等可能包含剧情暗示的字段。
+    /// </summary>
+    private static string FormatCharacterCardMinimal(Character c)
+    {
+        var parts = new List<string> { $"【{c.Name}】" };
+        if (c.Age.HasValue) parts.Add($"{c.Age}岁");
+        if (!string.IsNullOrWhiteSpace(c.Role)) parts.Add(c.Role);
+        if (!string.IsNullOrWhiteSpace(c.PersonalitySummary))
+        {
+            // 性格摘要截断到40字，避免长描述中夹带剧情信息
+            var personality = c.PersonalitySummary.Length > 40
+                ? c.PersonalitySummary[..40] + "…"
+                : c.PersonalitySummary;
+            parts.Add($"性格：{personality}");
+        }
+        return string.Join("；", parts);
+    }
+
     private static string? FormatStyleRequirement(StyleProfile? profile)
     {
         if (profile is null) return null;
@@ -575,7 +638,17 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         var parts = new List<string> { $"【大纲】{outline.Name}" };
         parts.Add($"模式：{outline.Mode}");
         if (outline.IsDefault) parts.Add("默认主线");
-        if (!string.IsNullOrWhiteSpace(outline.OutlineSummary)) parts.Add($"摘要：{outline.OutlineSummary}");
+
+        // 原创模式：省略全弧摘要，避免 AI 在生成早期章节时直接看到结局描述而跳跃写作。
+        // 续写/番外等模式：保留摘要但截断，减少 Token 同时保留必要的衔接信息。
+        if (!string.IsNullOrWhiteSpace(outline.OutlineSummary) && outline.Mode != GenerationMode.Original)
+        {
+            var summary = outline.OutlineSummary.Length > 120
+                ? outline.OutlineSummary[..120] + "…"
+                : outline.OutlineSummary;
+            parts.Add($"摘要：{summary}");
+        }
+
         if (!string.IsNullOrWhiteSpace(outline.BranchTopic)) parts.Add($"主题：{outline.BranchTopic}");
         if (!string.IsNullOrWhiteSpace(outline.ContinuationAnchor)) parts.Add($"锚点：{outline.ContinuationAnchor}");
         return string.Join("；", parts);

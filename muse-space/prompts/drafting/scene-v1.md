@@ -15,6 +15,19 @@ Rules:
 - Chapter Boundary and Future Reserved Beats are hard constraints. They define what this chapter must stop before.
 - Treat any original-novel/reference material as background only. Never copy, paraphrase, rewrite, continue, or transplant its concrete scenes, sentences, or plot sequence unless the current Scene Goal explicitly asks for that exact event.
 
+PRIORITY ORDER (highest → lowest):
+1. Scene Goal + Must-Hit Points → the ONLY source of what to write in this chapter
+2. Chapter Boundary + Reveal Level → what this chapter must STOP before
+3. Recent Summaries + Timeline Events → what already happened (do NOT repeat or contradict)
+4. Character Cards + World Rules → personality/behavior constraints ONLY; if a concept appears here but NOT in Scene Goal, do NOT introduce it in this chapter
+5. Outline Summary + Future Reserved Beats → background direction ONLY; NEVER use as plot source for this chapter
+
+FORBIDDEN narrative techniques for this chapter (unless Scene Goal explicitly requests them):
+- Do NOT use "in medias res" (starting from a future dramatic moment)
+- Do NOT use flashback or flash-forward
+- Do NOT compress multiple chapters into one
+- Start the chapter from the exact time, place, and situation described in Scene Goal
+
 ## instruction
 
 Write a scene draft based on the following information.
@@ -105,7 +118,13 @@ Reference strength: {{reference_strength}}
 
 Use the above information as your creative context. Focus on the scene goal and ensure the conflict is reflected in the narrative. The emotion curve should guide the pacing.
 
-The Scene Goal is the source of truth for what happens in this output. Recent summaries, timelines, immutable facts, and original references are constraints only; they must not override the current chapter's number, title, goal, summary, conflict, or must-hit points.
+★ CRITICAL: The Scene Goal is the SOLE source of truth for what happens in this chapter.
+- The chapter MUST start at the time/place/situation described in Scene Goal.
+- The chapter MUST cover ONLY the events listed in Scene Goal and Must-Hit Points.
+- World Rules, Outline Summary, and Character backgrounds exist so you know what is TRUE in this world — they are NOT instructions to write those elements into this chapter.
+- If Scene Goal describes a mundane daily scene, write a mundane daily scene — even if you know dramatic events happen later.
+
+Recent summaries, timelines, immutable facts, and original references are constraints only; they must not override the current chapter's number, title, goal, summary, conflict, or must-hit points.
 
 Treat Chapter Boundary and Future Chapter Reserved Beats as a save-time acceptance contract. If the draft would naturally progress into any reserved future beat, stop earlier and end on tension, hesitation, aftermath, or an unresolved beat inside the current chapter.
 
