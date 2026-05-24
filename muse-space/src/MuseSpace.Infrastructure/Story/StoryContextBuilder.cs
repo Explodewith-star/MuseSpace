@@ -107,11 +107,28 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             : scopedChapters;
 
         var recentSummaries = priorChapters
-            .Where(c => !string.IsNullOrWhiteSpace(c.Summary))
+            .Where(c => !string.IsNullOrWhiteSpace(c.DraftSummary) || !string.IsNullOrWhiteSpace(c.Summary))
             .OrderByDescending(c => c.Number)
             .Take(3)
-            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.Summary}")
+            // DraftSummary 优先：反映实际写了什么；回退到规划摘要
+            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.DraftSummary ?? c.Summary}")
             .ToList();
+
+        // 上一章结尾衔接锚点：取紧邻上一章草稿末尾约 400 字原文。
+        // 让 LLM 能从实际叙事断点处自然接续，而非仅靠抽象摘要猜测结尾情境。
+        const int PreviousChapterTailLength = 400;
+        string? previousChapterTail = null;
+        if (currentChapterNumber.HasValue && currentChapterNumber.Value > 1)
+        {
+            var prevChapter = priorChapters.FirstOrDefault(c => c.Number == currentChapterNumber.Value - 1);
+            if (prevChapter is not null && !string.IsNullOrWhiteSpace(prevChapter.DraftText))
+            {
+                var draftText = prevChapter.DraftText.Trim();
+                previousChapterTail = draftText.Length <= PreviousChapterTailLength
+                    ? draftText
+                    : draftText[^PreviousChapterTailLength..];
+            }
+        }
 
         // 提前计算揭示等级——后续角色卡裁剪和世界规则过滤都依赖此值
         var chapterRevealLevel = currentChapter is not null
@@ -348,6 +365,7 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             NovelCharacterEndStates = modeResult.CharacterEndStates,
             OutlineSummary = currentOutline is not null ? BuildOutlineSummary(currentOutline) : null,
             ActivePlotThreads = activePlotThreadLines,
+            PreviousChapterTail = previousChapterTail,
         };
     }
 
@@ -639,14 +657,32 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         parts.Add($"模式：{outline.Mode}");
         if (outline.IsDefault) parts.Add("默认主线");
 
-        // 原创模式：省略全弧摘要，避免 AI 在生成早期章节时直接看到结局描述而跳跃写作。
-        // 续写/番外等模式：保留摘要但截断，减少 Token 同时保留必要的衔接信息。
-        if (!string.IsNullOrWhiteSpace(outline.OutlineSummary) && outline.Mode != GenerationMode.Original)
+        // 优先使用 CreativeSessionSummary（创作引导会话结构化摘要），所有模式下均可注入。
+        // 该字段由用户与 AI 对话确认，代表作者核心创作意图，不含聊天确认语气。
+        if (!string.IsNullOrWhiteSpace(outline.CreativeSessionSummary))
         {
-            var summary = outline.OutlineSummary.Length > 120
-                ? outline.OutlineSummary[..120] + "…"
-                : outline.OutlineSummary;
-            parts.Add($"摘要：{summary}");
+            var cs = outline.CreativeSessionSummary.Trim();
+            var preview = cs.Length > 200 ? cs[..200] + "…" : cs;
+            parts.Add($"创作立意：{preview}");
+        }
+        else if (!string.IsNullOrWhiteSpace(outline.OutlineSummary) && outline.Mode != GenerationMode.Original)
+        {
+            // 原创模式：省略全弧摘要，避免 AI 在生成早期章节时直接看到结局描述而跳跃写作。
+            // 续写/番外等模式：保留摘要但截断，减少 Token 同时保留必要的衔接信息。
+            // 防御性过滤：跳过以聊天式确认语气开头的摘要（如"收到。以下为最终确认版"），
+            // 此类内容是创作会话 LLM 输出的格式，注入草稿 Prompt 会导致生成模型复现或续写它。
+            var raw = outline.OutlineSummary.TrimStart();
+            var isChatConfirmation =
+                raw.StartsWith("收到", StringComparison.Ordinal) ||
+                raw.StartsWith("好的", StringComparison.Ordinal) ||
+                raw.StartsWith("了解", StringComparison.Ordinal) ||
+                raw.Contains("最终确认版", StringComparison.Ordinal);
+
+            if (!isChatConfirmation)
+            {
+                var summary = raw.Length > 120 ? raw[..120] + "…" : raw;
+                parts.Add($"摘要：{summary}");
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(outline.BranchTopic)) parts.Add($"主题：{outline.BranchTopic}");

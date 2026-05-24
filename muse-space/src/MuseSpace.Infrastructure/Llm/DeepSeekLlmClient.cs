@@ -82,6 +82,50 @@ public sealed class DeepSeekLlmClient
         };
     }
 
+    /// <inheritdoc />
+    public async IAsyncEnumerable<string> ChatWithHistoryStreamAsync(
+        string systemPrompt,
+        IReadOnlyList<LlmHistoryMessage> history,
+        string userMessage,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = systemPrompt }
+        };
+        foreach (var h in history)
+            messages.Add(new ChatMessage { Role = h.Role, Content = h.Content });
+        messages.Add(new ChatMessage { Role = "user", Content = userMessage });
+
+        var request = new ChatCompletionRequest
+        {
+            Model = _options.ModelName,
+            Messages = messages,
+        };
+
+        _logger.LogInformation("Calling DeepSeek (stream) model {Model}, history={Count} turns",
+            _options.ModelName, history.Count);
+
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "chat/completions")
+        {
+            Content = JsonContent.Create(request)
+        };
+        var response = await _httpClient.SendAsync(
+            httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            _logger.LogError("DeepSeek stream returned {StatusCode}: {Body}",
+                (int)response.StatusCode, errorBody);
+            throw new InvalidOperationException(
+                $"DeepSeek API returned HTTP {(int)response.StatusCode}: {errorBody}");
+        }
+
+        await foreach (var token in SseStreamReader.StreamTokensAsync(response, cancellationToken))
+            yield return token;
+    }
+
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         ChatCompletionRequest request,
         CancellationToken cancellationToken)

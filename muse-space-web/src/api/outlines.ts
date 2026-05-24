@@ -48,3 +48,8 @@ export function adjustOutline(
 ): Promise<string> {
   return request.post(`/projects/${projectId}/outlines/${outlineId}/adjust`, data)
 }
+
+/** 批量为大纲下缺失计划字段的章节补充 conflict / emotionCurve / mustIncludePoints */
+export function enrichChapterPlans(projectId: string, outlineId: string): Promise<string> {
+  return request.post(`/projects/${projectId}/outlines/${outlineId}/enrich-chapter-plans`)
+}

@@ -92,4 +92,49 @@ public sealed class OpenRouterLlmClient : ILlmClient
             OutputTokens = result.CompletionTokens
         };
     }
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<string> ChatWithHistoryStreamAsync(
+        string systemPrompt,
+        IReadOnlyList<LlmHistoryMessage> history,
+        string userMessage,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var modelName = _selector.ActiveModel ?? _options.ModelName;
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = systemPrompt }
+        };
+        foreach (var h in history)
+            messages.Add(new ChatMessage { Role = h.Role, Content = h.Content });
+        messages.Add(new ChatMessage { Role = "user", Content = userMessage });
+
+        var request = new ChatCompletionRequest
+        {
+            Model = modelName,
+            Messages = messages,
+        };
+
+        _logger.LogInformation("Calling OpenRouter (stream) model {Model}, history={Count} turns",
+            modelName, history.Count);
+
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "chat/completions")
+        {
+            Content = JsonContent.Create(request)
+        };
+        var response = await _httpClient.SendAsync(
+            httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            _logger.LogError("OpenRouter stream returned {StatusCode}: {Body}",
+                (int)response.StatusCode, errorBody);
+            throw new InvalidOperationException(
+                $"OpenRouter API returned HTTP {(int)response.StatusCode}: {errorBody}");
+        }
+
+        await foreach (var token in SseStreamReader.StreamTokensAsync(response, cancellationToken))
+            yield return token;
+    }
 }

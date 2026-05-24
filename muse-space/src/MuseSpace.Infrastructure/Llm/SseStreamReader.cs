@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using MuseSpace.Infrastructure.Llm.Models;
@@ -15,8 +16,9 @@ internal sealed class SseReadResult
 }
 
 /// <summary>
-/// 读取 OpenAI 兼容 SSE 流，将所有 delta.content 拼接为完整字符串，
-/// 并从最后一个 chunk 中提取 usage 信息。
+/// 读取 OpenAI 兼容 SSE 流。
+/// - <see cref="ReadAsync"/>：将所有 delta.content 拼接为完整字符串后返回（现有逻辑，用于 AgentRunner）。
+/// - <see cref="StreamTokensAsync"/>：逐 token yield，用于创作引导 Agent 的实时打字效果（SSE 透传）。
 /// </summary>
 internal static class SseStreamReader
 {
@@ -25,6 +27,7 @@ internal static class SseStreamReader
         PropertyNameCaseInsensitive = true
     };
 
+    /// <summary>读取完整流并返回拼接结果（现有逻辑，不修改）。</summary>
     public static async Task<SseReadResult> ReadAsync(
         HttpResponseMessage response,
         CancellationToken cancellationToken)
@@ -40,7 +43,6 @@ internal static class SseStreamReader
             var line = await reader.ReadLineAsync(cancellationToken);
             if (line is null) break;
 
-            // SSE 格式：每行以 "data: " 开头
             if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
 
             var json = line["data:".Length..].Trim();
@@ -54,7 +56,6 @@ internal static class SseStreamReader
             }
             catch (JsonException)
             {
-                // 忽略无法解析的行
                 continue;
             }
 
@@ -62,7 +63,6 @@ internal static class SseStreamReader
             if (!string.IsNullOrEmpty(content))
                 sb.Append(content);
 
-            // 捕获最后一个 chunk 中的 usage 信息
             if (chunk?.Usage is not null)
                 usage = chunk.Usage;
         }
@@ -73,5 +73,43 @@ internal static class SseStreamReader
             PromptTokens = usage?.PromptTokens ?? 0,
             CompletionTokens = usage?.CompletionTokens ?? 0
         };
+    }
+
+    /// <summary>
+    /// 逐 token yield SSE 流内容。
+    /// 调用方通过 <c>await foreach</c> 实时消费每个 token，从而实现透传给前端的打字效果。
+    /// </summary>
+    public static async IAsyncEnumerable<string> StreamTokensAsync(
+        HttpResponseMessage response,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken);
+            if (line is null) break;
+
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+
+            var json = line["data:".Length..].Trim();
+            if (json == "[DONE]") break;
+            if (string.IsNullOrEmpty(json)) continue;
+
+            ChatCompletionStreamChunk? chunk;
+            try
+            {
+                chunk = JsonSerializer.Deserialize<ChatCompletionStreamChunk>(json, _jsonOptions);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            var content = chunk?.Choices?.FirstOrDefault()?.Delta?.Content;
+            if (!string.IsNullOrEmpty(content))
+                yield return content;
+        }
     }
 }

@@ -39,6 +39,8 @@ public sealed class ChapterDraftScope
     public string BoundaryInstruction { get; init; } = string.Empty;
     /// <summary>项目体裁，用于决定是否启用特定体裁的关键词守卫（如恐怖灵异）。</summary>
     public string? ProjectGenre { get; init; }
+    /// <summary>创作引导会话的完整摘要（故事立意/核心冲突/章节方向），用于丰富 SceneGoal 上下文。</summary>
+    public string? CreativeContext { get; init; }
 
     public string ToLogSummary()
         => $"outline={OutlineId}, chapter={ChapterNumber}, mode={GenerationMode}, reveal={AllowedRevealLevel}, " +

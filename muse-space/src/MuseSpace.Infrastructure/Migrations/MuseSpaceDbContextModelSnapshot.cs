@@ -276,6 +276,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("Conflict")
                         .HasColumnType("text");
 
+                    b.Property<string>("DraftSummary")
+                        .HasColumnType("text");
+
                     b.Property<string>("DraftText")
                         .HasColumnType("text");
 
@@ -351,8 +354,16 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<Guid?>("CurrentChapterId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CurrentStage")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("text");
+
+                    b.Property<string>("ExecutionJobId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.PrimitiveCollection<List<Guid>>("FailedChapterIds")
                         .HasColumnType("uuid[]");
@@ -365,6 +376,28 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<int>("FromNumber")
                         .HasColumnType("integer");
+
+                    b.Property<DateTime?>("LastHeartbeatAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastProgressAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int>("RecoveryCount")
+                        .HasColumnType("integer");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.Property<bool>("SkipChaptersWithDraft")
                         .HasColumnType("boolean");
@@ -404,6 +437,42 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("StoryProjectId", "Status");
 
                     b.ToTable("chapter_batch_draft_runs", (string)null);
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterBatchDraftRunItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ChapterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ChapterNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RunId");
+
+                    b.HasIndex("RunId", "Status");
+
+                    b.ToTable("chapter_batch_draft_run_items", (string)null);
                 });
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterEvent", b =>
@@ -544,6 +613,84 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("StoryProjectId");
 
                     b.ToTable("characters", (string)null);
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.CreativeSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ResultSuggestionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("StoryOutlineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("StoryProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SystemPrompt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ResultSuggestionId");
+
+                    b.HasIndex("StoryOutlineId");
+
+                    b.HasIndex("StoryProjectId");
+
+                    b.HasIndex("StoryProjectId", "Status");
+
+                    b.ToTable("creative_sessions", (string)null);
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.CreativeSessionMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Purpose")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.ToTable("creative_session_messages", (string)null);
                 });
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.FeatureFlag", b =>
@@ -963,6 +1110,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("CreativeSessionSummary")
+                        .HasColumnType("text");
+
                     b.Property<int>("DivergencePolicy")
                         .HasColumnType("integer");
 
@@ -1276,6 +1426,17 @@ namespace MuseSpace.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterBatchDraftRunItem", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.ChapterBatchDraftRun", "Run")
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Run");
+                });
+
             modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterEvent", b =>
                 {
                     b.HasOne("MuseSpace.Domain.Entities.Chapter", null)
@@ -1307,6 +1468,34 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
                         .WithMany()
                         .HasForeignKey("StoryProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.CreativeSession", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.AgentSuggestion", null)
+                        .WithMany()
+                        .HasForeignKey("ResultSuggestionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("MuseSpace.Domain.Entities.StoryOutline", null)
+                        .WithMany()
+                        .HasForeignKey("StoryOutlineId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
+                        .WithMany()
+                        .HasForeignKey("StoryProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.CreativeSessionMessage", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.CreativeSession", null)
+                        .WithMany("Messages")
+                        .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
@@ -1410,6 +1599,11 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasForeignKey("StoryProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.CreativeSession", b =>
+                {
+                    b.Navigation("Messages");
                 });
 #pragma warning restore 612, 618
         }

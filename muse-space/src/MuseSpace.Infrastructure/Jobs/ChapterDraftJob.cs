@@ -64,7 +64,8 @@ public sealed class ChapterDraftJob
         Guid projectId,
         Guid chapterId,
         Guid? userId,
-        GenerateChapterDraftRequest? options = null)
+        GenerateChapterDraftRequest? options = null,
+        bool skipEnqueue = false)
     {
         _logger.LogInformation("[ChapterDraft] Start chapter={ChapterId}", chapterId);
 
@@ -95,6 +96,10 @@ public sealed class ChapterDraftJob
                 sceneGoalParts.Add($"章节目标：{chapter.Goal}");
             if (!string.IsNullOrWhiteSpace(chapter.Summary))
                 sceneGoalParts.Add($"章节摘要：{chapter.Summary}");
+            if (!string.IsNullOrWhiteSpace(chapter.Conflict))
+                sceneGoalParts.Add($"冲突设计：{chapter.Conflict}");
+            if (!string.IsNullOrWhiteSpace(chapter.EmotionCurve))
+                sceneGoalParts.Add($"情感曲线：{chapter.EmotionCurve}");
             if (chapter.MustIncludePoints.Count > 0)
                 sceneGoalParts.Add("必须命中要点：\n" +
                     string.Join("\n", chapter.MustIncludePoints.Select(p => $"- {p}")));
@@ -198,11 +203,12 @@ public sealed class ChapterDraftJob
                     verification = DraftVerifier.Verify(scope, result.Output);
                     if (!verification.IsPassed)
                     {
-                        await _progressNotifier.NotifyFailedAsync(projectId, TaskType,
-                            SummarizeVerificationFailure(verification));
-                        await _taskProgress.FailAsync(bgTaskId,
-                            SummarizeVerificationFailure(verification));
-                        return;
+                        // 最终验证仍失败 → 保存草稿 + 警告（修正型重试），不直接失败任务
+                        _logger.LogWarning(
+                            "[ChapterDraft] All retries failed verification chapter={ChapterId}, saving draft with warning: {Reason}",
+                            chapterId, SummarizeVerificationFailure(verification));
+                        await _taskProgress.ReportProgressAsync(bgTaskId, 85,
+                            $"⚠ 草稿已保存，但内容可能超越章节边界：{SummarizeVerificationFailure(verification)}，建议手动审查");
                     }
                 }
             }
@@ -245,6 +251,10 @@ public sealed class ChapterDraftJob
             }
 
             chapter.DraftText = result.Output;
+            // 将 LLM 输出的 summary 字段写入 DraftSummary，供后续章节 StoryContextBuilder
+            // 构建 recentSummaries 时优先使用（实际写了什么，而非规划意图）
+            if (!string.IsNullOrWhiteSpace(result.DraftSummary))
+                chapter.DraftSummary = result.DraftSummary;
             if (chapter.Status == ChapterStatus.Planned)
                 chapter.Status = ChapterStatus.Drafting;
             await _chapterRepo.SaveAsync(projectId, chapter);
@@ -277,16 +287,20 @@ public sealed class ChapterDraftJob
             await _taskProgress.CompleteAsync(bgTaskId, $"第 {chapter.Number} 章 草稿已生成");
 
             // 链式触发：文风一致性 + 角色一致性 + 伏笔追踪 + Module D 事件/事实抽取
-            BackgroundJob.Enqueue<StyleConsistencyCheckJob>(
-                j => j.ExecuteAsync(projectId, chapterId, result.Output, userId));
-            BackgroundJob.Enqueue<CharacterConsistencyCheckJob>(
-                j => j.ExecuteAsync(projectId, result.Output, userId));
-            BackgroundJob.Enqueue<PlotThreadTrackingJob>(
-                j => j.ExecuteAsync(projectId, chapterId, userId));
-            BackgroundJob.Enqueue<ChapterEventExtractionJob>(
-                j => j.ExecuteAsync(projectId, chapterId, userId));
-            BackgroundJob.Enqueue<CanonFactExtractionJob>(
-                j => j.ExecuteAsync(projectId, chapterId, userId));
+            // 批量模式下跳过入队（BatchChapterDraftJob 会直接同步调用后处理，避免重复执行）
+            if (!skipEnqueue)
+            {
+                BackgroundJob.Enqueue<StyleConsistencyCheckJob>(
+                    j => j.ExecuteAsync(projectId, chapterId, result.Output, userId));
+                BackgroundJob.Enqueue<CharacterConsistencyCheckJob>(
+                    j => j.ExecuteAsync(projectId, result.Output, userId));
+                BackgroundJob.Enqueue<PlotThreadTrackingJob>(
+                    j => j.ExecuteAsync(projectId, chapterId, userId));
+                BackgroundJob.Enqueue<ChapterEventExtractionJob>(
+                    j => j.ExecuteAsync(projectId, chapterId, userId));
+                BackgroundJob.Enqueue<CanonFactExtractionJob>(
+                    j => j.ExecuteAsync(projectId, chapterId, userId));
+            }
         }
         catch (Exception ex)
         {

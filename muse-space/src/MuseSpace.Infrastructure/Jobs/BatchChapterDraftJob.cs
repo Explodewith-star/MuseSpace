@@ -18,11 +18,15 @@ namespace MuseSpace.Infrastructure.Jobs;
 /// - 草稿成功后同步执行后处理（事件抽取/事实抽取/伏笔追踪/角色一致性/文风一致性），
 ///   确保下一章生成时能读到前序章节的完整上下文资产。
 /// - 不并发：避免 LLM 速率限制 + 第 N 章生成依赖第 N-1 章已写入。
+/// - 每个执行阶段刷新心跳，BatchDraftRecoveryService 据此判断是否失联。
 /// </summary>
 public sealed class BatchChapterDraftJob
 {
     /// <summary>单章超时（计划+草稿+后处理共用）。</summary>
     private static readonly TimeSpan SingleChapterTimeout = TimeSpan.FromMinutes(15);
+
+    /// <summary>租约有效期：每次心跳将租约延长到当前时间 + 此值。</summary>
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(15);
 
     private readonly ChapterDraftJob _chapterDraftJob;
     private readonly ChapterAutoPlanJob _autoPlanJob;
@@ -38,6 +42,9 @@ public sealed class BatchChapterDraftJob
     private readonly ILogger<BatchChapterDraftJob> _logger;
 
     private const string TaskType = "chapter-batch-draft";
+
+    private static string BuildLeaseOwner()
+        => $"{Environment.MachineName}:{Environment.ProcessId}";
 
     public BatchChapterDraftJob(
         ChapterDraftJob chapterDraftJob,
@@ -81,6 +88,8 @@ public sealed class BatchChapterDraftJob
         {
             run.Status = ChapterBatchDraftStatus.Cancelled;
             run.FinishedAt ??= DateTime.UtcNow;
+            run.LeaseOwner = null;
+            run.LeaseExpiresAt = null;
             await _db.SaveChangesAsync();
             return;
         }
@@ -92,13 +101,21 @@ public sealed class BatchChapterDraftJob
             run.Status = ChapterBatchDraftStatus.Failed;
             run.ErrorMessage = "批量生成功能已被关闭（FeatureFlag: batch-draft-enabled）";
             run.FinishedAt = DateTime.UtcNow;
+            run.LeaseOwner = null;
+            run.LeaseExpiresAt = null;
             await _db.SaveChangesAsync();
             await _progressNotifier.NotifyFailedAsync(run.StoryProjectId, TaskType, run.ErrorMessage);
             return;
         }
 
+        // 获取租约并标记 Running
+        var leaseOwner = BuildLeaseOwner();
         run.Status = ChapterBatchDraftStatus.Running;
-        run.StartedAt = DateTime.UtcNow;
+        run.StartedAt ??= DateTime.UtcNow;
+        run.LeaseOwner = leaseOwner;
+        run.LeaseExpiresAt = DateTime.UtcNow + LeaseDuration;
+        run.LastHeartbeatAt = DateTime.UtcNow;
+        run.CurrentStage = BatchDraftStage.Preparing;
         await _db.SaveChangesAsync();
         await _progressNotifier.NotifyStartedAsync(run.StoryProjectId, TaskType);
 
@@ -140,6 +157,15 @@ public sealed class BatchChapterDraftJob
 
                 if (run.SkipChaptersWithDraft && !string.IsNullOrWhiteSpace(chapter.DraftText))
                 {
+                    // 标记跳过的 RunItem
+                    var skipItem = await _db.ChapterBatchDraftRunItems
+                        .FirstOrDefaultAsync(i => i.RunId == run.Id && i.ChapterId == chapter.Id);
+                    if (skipItem != null)
+                    {
+                        skipItem.Status = ChapterBatchItemStatus.Skipped;
+                        skipItem.StartedAt = DateTime.UtcNow;
+                        skipItem.FinishedAt = DateTime.UtcNow;
+                    }
                     run.SkippedCount++;
                     await _db.SaveChangesAsync();
                     continue;
@@ -153,7 +179,16 @@ public sealed class BatchChapterDraftJob
 
                 try
                 {
-                    var chapterLabel = $"第 {chapter.Number} 章（{run.CompletedCount + run.FailedCount + run.SkippedCount + 1}/{run.TotalCount}）";
+                var chapterLabel = $"第 {chapter.Number} 章（{run.CompletedCount + run.FailedCount + run.SkippedCount + 1}/{run.TotalCount}）";
+
+                    // 定位 RunItem（允许不存在，容错）
+                    var runItem = await _db.ChapterBatchDraftRunItems
+                        .FirstOrDefaultAsync(i => i.RunId == run.Id && i.ChapterId == chapter.Id);
+                    if (runItem != null)
+                    {
+                        runItem.Status = ChapterBatchItemStatus.Planning;
+                        runItem.StartedAt = DateTime.UtcNow;
+                    }
 
                     // 步骤 1：自动填充写作计划（仅当 AutoFillPlan=true 且该章无计划字段时）
                     if (run.AutoFillPlan)
@@ -168,6 +203,9 @@ public sealed class BatchChapterDraftJob
                             await _taskProgress.ReportProgressAsync(bgTaskId,
                                 CalcPercent(run),
                                 $"{chapterLabel}：正在自动填充写作计划…");
+
+                            run.CurrentStage = BatchDraftStage.AutoPlanning;
+                            await RefreshHeartbeatAsync(run);
 
                             _logger.LogInformation("[BatchChapterDraft] AutoPlan for chapter {Id}", chapter.Id);
                             await _autoPlanJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
@@ -194,8 +232,12 @@ public sealed class BatchChapterDraftJob
                         CalcPercent(run),
                         $"{chapterLabel}：正在生成草稿…");
 
-                    // 直接同步调用 ChapterDraftJob，不入队（保证顺序）
-                    await _chapterDraftJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                    if (runItem != null) runItem.Status = ChapterBatchItemStatus.Drafting;
+                    run.CurrentStage = BatchDraftStage.Drafting;
+                    await RefreshHeartbeatAsync(run, runItem);
+
+                    // 直接同步调用 ChapterDraftJob，不入队（保证顺序）；skipEnqueue=true 避免后处理被重复入队
+                    await _chapterDraftJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId, skipEnqueue: true);
 
                     // 重新拉取章节判断是否真的写入了 DraftText（ChapterDraftJob 失败时不抛异常，只 NotifyFailed）
                     var refreshed = await _db.Chapters.AsNoTracking()
@@ -203,6 +245,12 @@ public sealed class BatchChapterDraftJob
                     if (refreshed is null
                         || (refreshed.Status != ChapterStatus.Drafting && string.IsNullOrWhiteSpace(refreshed.DraftText)))
                     {
+                        if (runItem != null)
+                        {
+                            runItem.Status = ChapterBatchItemStatus.Failed;
+                            runItem.FinishedAt = DateTime.UtcNow;
+                            runItem.ErrorMessage = "草稿生成失败";
+                        }
                         run.FailedCount++;
                         run.FailedChapterIds.Add(chapter.Id);
                         continue;
@@ -211,6 +259,10 @@ public sealed class BatchChapterDraftJob
                     // 步骤 3：同步后处理 — 确保下一章生成时能读到本章的上下文资产
                     var draftText = refreshed.DraftText!;
                     var postProcessFailed = false;
+
+                    if (runItem != null) runItem.Status = ChapterBatchItemStatus.PostProcessing;
+                    run.CurrentStage = BatchDraftStage.EventExtraction;
+                    await RefreshHeartbeatAsync(run, runItem);
 
                     // 3a. 提取章节事件（阻断）
                     await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
@@ -225,6 +277,8 @@ public sealed class BatchChapterDraftJob
                     // 3b. 抽取正典事实（阻断）
                     if (!postProcessFailed)
                     {
+                        run.CurrentStage = BatchDraftStage.FactExtraction;
+                        await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在抽取正典事实…");
                         var factOk = await _factExtractionJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
@@ -238,6 +292,8 @@ public sealed class BatchChapterDraftJob
                     // 3c. 追踪伏笔线索（阻断）
                     if (!postProcessFailed)
                     {
+                        run.CurrentStage = BatchDraftStage.PlotTracking;
+                        await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在追踪伏笔线索…");
                         var plotOk = await _plotThreadJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
@@ -251,6 +307,8 @@ public sealed class BatchChapterDraftJob
                     // 3d. 检查角色一致性（阻断）
                     if (!postProcessFailed)
                     {
+                        run.CurrentStage = BatchDraftStage.CharacterCheck;
+                        await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在检查角色一致性…");
                         var charOk = await _characterConsistencyJob.ExecuteAsync(run.StoryProjectId, draftText, run.UserId);
@@ -262,6 +320,8 @@ public sealed class BatchChapterDraftJob
                     }
 
                     // 3e. 检查文风一致性（仅警告，不阻断）
+                    run.CurrentStage = BatchDraftStage.StyleCheck;
+                    await RefreshHeartbeatAsync(run, runItem);
                     await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                         $"{chapterLabel}：正在检查文风一致性…");
                     var styleOk = await _styleConsistencyJob.ExecuteAsync(run.StoryProjectId, chapter.Id, draftText, run.UserId);
@@ -273,29 +333,72 @@ public sealed class BatchChapterDraftJob
                     // 后处理结果判定
                     if (postProcessFailed)
                     {
+                        if (runItem != null)
+                        {
+                            runItem.Status = ChapterBatchItemStatus.Failed;
+                            runItem.FinishedAt = DateTime.UtcNow;
+                            runItem.ErrorMessage = "后处理失败";
+                        }
                         run.FailedCount++;
                         run.FailedChapterIds.Add(chapter.Id);
                     }
                     else
                     {
+                        if (runItem != null)
+                        {
+                            runItem.Status = ChapterBatchItemStatus.Completed;
+                            runItem.FinishedAt = DateTime.UtcNow;
+                        }
                         run.CompletedCount++;
                     }
                 }
                 catch (OperationCanceledException) when (singleCts.IsCancellationRequested)
                 {
                     _logger.LogWarning("[BatchChapterDraft] Chapter {ChapterId} timed out", chapter.Id);
+                    var timedOutItem = await _db.ChapterBatchDraftRunItems
+                        .FirstOrDefaultAsync(i => i.RunId == run.Id && i.ChapterId == chapter.Id);
+                    if (timedOutItem != null)
+                    {
+                        timedOutItem.Status = ChapterBatchItemStatus.Failed;
+                        timedOutItem.FinishedAt = DateTime.UtcNow;
+                        timedOutItem.ErrorMessage = "单章超时";
+                    }
                     run.FailedCount++;
                     run.FailedChapterIds.Add(chapter.Id);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "[BatchChapterDraft] Chapter {ChapterId} unexpected error", chapter.Id);
+                    var errorItem = await _db.ChapterBatchDraftRunItems
+                        .FirstOrDefaultAsync(i => i.RunId == run.Id && i.ChapterId == chapter.Id);
+                    if (errorItem != null)
+                    {
+                        errorItem.Status = ChapterBatchItemStatus.Failed;
+                        errorItem.FinishedAt = DateTime.UtcNow;
+                        errorItem.ErrorMessage = ex.Message[..Math.Min(ex.Message.Length, 200)];
+                    }
                     run.FailedCount++;
                     run.FailedChapterIds.Add(chapter.Id);
                 }
                 finally
                 {
+                    // 先清除所有非 run、非 RunItem 实体的追踪状态，防止内部 Job 遗留的 Modified 实体
+                    // 在 SaveChangesAsync 时触发 0-rows-affected 并发异常
+                    foreach (var entry in _db.ChangeTracker.Entries()
+                                 .Where(e => e.Entity != run && e.Entity is not ChapterBatchDraftRunItem)
+                                 .ToList())
+                    {
+                        entry.State = EntityState.Detached;
+                    }
+                    // 保存 run 计数更新 + runItem 最终状态（Completed/Failed）
                     await _db.SaveChangesAsync();
+                    // 清除 RunItem，下一章迭代重新从 DB 加载
+                    foreach (var entry in _db.ChangeTracker.Entries()
+                                 .Where(e => e.Entity is ChapterBatchDraftRunItem)
+                                 .ToList())
+                    {
+                        entry.State = EntityState.Detached;
+                    }
                     if (run.TotalCount > 0)
                     {
                         var pct = (run.CompletedCount + run.FailedCount + run.SkippedCount) * 100 / run.TotalCount;
@@ -306,11 +409,20 @@ public sealed class BatchChapterDraftJob
             }
 
             // 收尾状态
-            await _db.Entry(run).ReloadAsync();
+            // 注意：不使用 ReloadAsync 以防止覆盖内存中已累加的 CompletedCount/FailedCount/SkippedCount。
+            // finally 块已在每章结束时持久化计数，此处只需补充检查一次最新 CancelRequested。
+            var latestCancelRequested = await _db.ChapterBatchDraftRuns
+                .AsNoTracking()
+                .Where(r => r.Id == run.Id)
+                .Select(r => r.CancelRequested)
+                .FirstOrDefaultAsync();
             run.CurrentChapterId = null;
             run.FinishedAt = DateTime.UtcNow;
+            run.CurrentStage = BatchDraftStage.Finishing;
+            run.LeaseOwner = null;
+            run.LeaseExpiresAt = null;
 
-            if (run.CancelRequested)
+            if (latestCancelRequested)
             {
                 run.Status = ChapterBatchDraftStatus.Cancelled;
             }
@@ -372,6 +484,9 @@ public sealed class BatchChapterDraftJob
             run.ErrorMessage = ex.Message;
             run.FinishedAt = DateTime.UtcNow;
             run.CurrentChapterId = null;
+            run.CurrentStage = null;
+            run.LeaseOwner = null;
+            run.LeaseExpiresAt = null;
 
             try { await _db.SaveChangesAsync(); }
             catch (Exception saveEx)
@@ -382,6 +497,23 @@ public sealed class BatchChapterDraftJob
             await _progressNotifier.NotifyFailedAsync(run.StoryProjectId, TaskType, "批量生成发生意外错误");
             await _taskProgress.FailAsync(bgTaskId, ex.Message);
         }
+    }
+
+    /// <summary>刷新心跳和租约（每个子阶段切换时调用）。</summary>
+    private async Task RefreshHeartbeatAsync(ChapterBatchDraftRun run, ChapterBatchDraftRunItem? item = null)
+    {
+        var now = DateTime.UtcNow;
+        run.LastHeartbeatAt = now;
+        run.LastProgressAt = now;
+        run.LeaseExpiresAt = now + LeaseDuration;
+        // 分离所有非 run/item 实体，防止意外 SaveChanges 带出脏状态
+        foreach (var entry in _db.ChangeTracker.Entries()
+                     .Where(e => e.Entity != run && e.Entity != item)
+                     .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+        await _db.SaveChangesAsync();
     }
 
     /// <summary>基于当前完成/失败/跳过数计算粗略进度百分比（0-95，保留 100 给完成时）。</summary>

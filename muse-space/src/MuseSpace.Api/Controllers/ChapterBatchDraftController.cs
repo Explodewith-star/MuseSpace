@@ -1,4 +1,4 @@
-using Hangfire;
+﻿using Hangfire;
 using Mapster;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Application.Abstractions.Repositories;
@@ -106,13 +106,30 @@ public class ChapterBatchDraftController : ControllerBase
             AutoFillPlan = request.AutoFillPlan,
             TotalCount = rangeChapters.Count,
             Status = ChapterBatchDraftStatus.Pending,
+            CurrentStage = BatchDraftStage.Queued,
             CreatedAt = DateTime.UtcNow,
         };
         await _runRepo.AddAsync(run, ct);
 
-        _backgroundJobs.Enqueue<BatchChapterDraftJob>(j => j.ExecuteAsync(run.Id));
+        // 同步创建章节级运行项（检查点）
+        var items = rangeChapters
+            .OrderBy(c => c.Number)
+            .Select(c => new ChapterBatchDraftRunItem
+            {
+                RunId = run.Id,
+                ChapterId = c.Id,
+                ChapterNumber = c.Number,
+                Status = ChapterBatchItemStatus.Pending,
+            })
+            .ToList();
+        await _runRepo.AddItemsAsync(items, ct);
 
-        return Ok(ApiResponse<ChapterBatchDraftRunResponse>.Ok(Map(run)));
+        // 入队并回填 ExecutionJobId
+        var jobId = _backgroundJobs.Enqueue<BatchChapterDraftJob>(j => j.ExecuteAsync(run.Id));
+        run.ExecutionJobId = jobId;
+        await _runRepo.UpdateAsync(run, ct);
+
+        return Ok(ApiResponse<ChapterBatchDraftRunResponse>.Ok(await MapAsync(run, ct)));
     }
 
     /// <summary>查询单个批次状态。</summary>
@@ -123,7 +140,7 @@ public class ChapterBatchDraftController : ControllerBase
         var run = await _runRepo.GetAsync(projectId, runId, ct);
         if (run is null)
             return NotFound(ApiResponse<ChapterBatchDraftRunResponse>.Fail("批次不存在"));
-        return Ok(ApiResponse<ChapterBatchDraftRunResponse>.Ok(Map(run)));
+        return Ok(ApiResponse<ChapterBatchDraftRunResponse>.Ok(await MapAsync(run, ct)));
     }
 
     /// <summary>列出最近批次（默认 10 条）。</summary>
@@ -138,8 +155,10 @@ public class ChapterBatchDraftController : ControllerBase
         var runs = storyOutlineId.HasValue
             ? await _runRepo.ListRecentAsync(projectId, storyOutlineId.Value, take, ct)
             : await _runRepo.ListRecentAsync(projectId, take, ct);
-        return Ok(ApiResponse<List<ChapterBatchDraftRunResponse>>.Ok(
-            runs.Select(Map).ToList()));
+        var dtos = new List<ChapterBatchDraftRunResponse>(runs.Count);
+        foreach (var r in runs)
+            dtos.Add(await MapAsync(r, ct));
+        return Ok(ApiResponse<List<ChapterBatchDraftRunResponse>>.Ok(dtos));
     }
 
     /// <summary>请求中止：当前章节完成后停止后续。</summary>
@@ -149,23 +168,51 @@ public class ChapterBatchDraftController : ControllerBase
     {
         var run = await _runRepo.GetAsync(projectId, runId, ct);
         if (run is null) return NotFound(ApiResponse<bool>.Fail("批次不存在"));
-        if (run.Status != ChapterBatchDraftStatus.Pending && run.Status != ChapterBatchDraftStatus.Running)
+        if (run.Status != ChapterBatchDraftStatus.Pending
+            && run.Status != ChapterBatchDraftStatus.Running
+            && run.Status != ChapterBatchDraftStatus.Recovering)
         {
             return BadRequest(ApiResponse<bool>.Fail("该批次已结束，无需中止"));
         }
-        // 立即将 Status 置为 Cancelled，使 HasActiveAsync 不再拦截新任务。
-        // Hangfire Job 仍会跑完当前章节，收尾时 reload 到相同状态后正常保存。
         run.CancelRequested = true;
         run.Status = ChapterBatchDraftStatus.Cancelled;
         run.FinishedAt = DateTime.UtcNow;
+        run.LeaseOwner = null;
+        run.LeaseExpiresAt = null;
         await _runRepo.UpdateAsync(run, ct);
         return Ok(ApiResponse<bool>.Ok(true));
     }
 
-    private static ChapterBatchDraftRunResponse Map(ChapterBatchDraftRun run)
+    private static readonly TimeSpan HeartbeatStaleThreshold = TimeSpan.FromMinutes(15);
+
+    private async Task<ChapterBatchDraftRunResponse> MapAsync(ChapterBatchDraftRun run, CancellationToken ct)
     {
         var dto = run.Adapt<ChapterBatchDraftRunResponse>();
         dto.Status = run.Status.ToString();
+        dto.CurrentStage = run.CurrentStage;
+        dto.LastHeartbeatAt = run.LastHeartbeatAt;
+        dto.RecoveryCount = run.RecoveryCount;
+        dto.IsHeartbeatStale = run.LastHeartbeatAt.HasValue &&
+            (DateTime.UtcNow - run.LastHeartbeatAt.Value) > HeartbeatStaleThreshold;
+
+        // 仅对活跃批次加载 RunItems，终态批次可不加载（节省查询）
+        if (run.Status == ChapterBatchDraftStatus.Running
+            || run.Status == ChapterBatchDraftStatus.Pending
+            || run.Status == ChapterBatchDraftStatus.Recovering)
+        {
+            var items = await _runRepo.GetItemsAsync(run.Id, ct);
+            dto.Items = items.Select(i => new ChapterBatchDraftRunItemResponse
+            {
+                Id = i.Id,
+                ChapterId = i.ChapterId,
+                ChapterNumber = i.ChapterNumber,
+                Status = i.Status.ToString(),
+                StartedAt = i.StartedAt,
+                FinishedAt = i.FinishedAt,
+                ErrorMessage = i.ErrorMessage,
+            }).ToList();
+        }
+
         return dto;
     }
 }

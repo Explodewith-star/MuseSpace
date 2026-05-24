@@ -1,4 +1,6 @@
 using MuseSpace.Application.Abstractions.Llm;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace MuseSpace.Infrastructure.Llm;
 
@@ -34,6 +36,18 @@ public sealed class RoutingLlmClient : ILlmClient
             LlmProviderType.DeepSeek => _deepSeek.ChatAsync(systemPrompt, userPrompt, cancellationToken),
             LlmProviderType.Venice => _venice.ChatAsync(systemPrompt, userPrompt, cancellationToken),
             _ => _openRouter.ChatAsync(systemPrompt, userPrompt, cancellationToken),
+        };
+
+    public IAsyncEnumerable<string> ChatWithHistoryStreamAsync(
+        string systemPrompt,
+        IReadOnlyList<LlmHistoryMessage> history,
+        string userMessage,
+        CancellationToken cancellationToken = default)
+        => _selector.Active switch
+        {
+            LlmProviderType.DeepSeek => _deepSeek.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
+            // Venice 不支持流式历史对话，回退到 OpenRouter
+            _ => _openRouter.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
         };
 }
 

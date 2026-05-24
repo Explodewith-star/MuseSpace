@@ -60,6 +60,11 @@ export function autoPlanChapter(projectId: string, chapterId: string): Promise<s
   return request.post(`/projects/${projectId}/chapters/${chapterId}/auto-plan`)
 }
 
+/** 为单个章节补充缺失的计划字段（conflict / emotionCurve / mustIncludePoints） */
+export function enrichChapterPlan(projectId: string, chapterId: string): Promise<string> {
+  return request.post(`/projects/${projectId}/chapters/${chapterId}/enrich-plan`)
+}
+
 /** 触发章节草稿生成 */
 export interface GenerateChapterDraftRequest {
   referenceText?: string
@@ -139,6 +144,24 @@ export interface BatchGenerateDraftRequest {
   autoFillPlan?: boolean
 }
 
+/** 批量生成任务内单章项。 */
+export interface ChapterBatchDraftRunItemResponse {
+  id: string
+  chapterId: string
+  chapterNumber: number
+  status:
+    | 'Pending'
+    | 'Planning'
+    | 'Drafting'
+    | 'PostProcessing'
+    | 'Completed'
+    | 'Failed'
+    | 'Skipped'
+  startedAt?: string | null
+  finishedAt?: string | null
+  errorMessage?: string | null
+}
+
 /** 批量生成任务的运行状态。 */
 export interface ChapterBatchDraftRunResponse {
   id: string
@@ -155,6 +178,7 @@ export interface ChapterBatchDraftRunResponse {
   status:
     | 'Pending'
     | 'Running'
+    | 'Recovering'
     | 'Completed'
     | 'PartiallyFailed'
     | 'Cancelled'
@@ -164,6 +188,11 @@ export interface ChapterBatchDraftRunResponse {
   startedAt?: string | null
   finishedAt?: string | null
   errorMessage?: string | null
+  currentStage?: string | null
+  lastHeartbeatAt?: string | null
+  isHeartbeatStale?: boolean
+  recoveryCount?: number
+  items?: ChapterBatchDraftRunItemResponse[]
 }
 
 /** 默认上限。 */

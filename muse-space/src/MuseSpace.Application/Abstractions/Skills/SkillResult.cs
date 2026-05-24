@@ -16,4 +16,10 @@ public class SkillResult
     /// 仅用于排查"草稿与计划不匹配"等问题，注意可能很长。
     /// </summary>
     public string? RenderedPrompt { get; init; }
+
+    /// <summary>
+    /// 由 LLM 输出 JSON 中提取的 summary 字段（本章实际内容一句话摘要）。
+    /// 仅 scene-draft 技能在成功解析 JSON 时填充，其余为 null。
+    /// </summary>
+    public string? DraftSummary { get; init; }
 }

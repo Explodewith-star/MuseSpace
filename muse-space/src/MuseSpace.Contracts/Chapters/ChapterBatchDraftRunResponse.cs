@@ -21,4 +21,33 @@ public sealed class ChapterBatchDraftRunResponse
     public DateTime? StartedAt { get; set; }
     public DateTime? FinishedAt { get; set; }
     public string? ErrorMessage { get; set; }
+
+    // ── 执行关联与可观测性字段 ─────────────────────────────────────
+
+    /// <summary>当前执行阶段（预定义常量见 BatchDraftStage），如 Drafting / EventExtraction。</summary>
+    public string? CurrentStage { get; set; }
+
+    /// <summary>最近一次心跳时间。</summary>
+    public DateTime? LastHeartbeatAt { get; set; }
+
+    /// <summary>心跳是否已过期（超过 3 分钟未心跳）。</summary>
+    public bool IsHeartbeatStale { get; set; }
+
+    /// <summary>已自动恢复次数。</summary>
+    public int RecoveryCount { get; set; }
+
+    /// <summary>章节级运行项摘要。</summary>
+    public List<ChapterBatchDraftRunItemResponse> Items { get; set; } = new();
+}
+
+/// <summary>批次内单章运行项状态。</summary>
+public sealed class ChapterBatchDraftRunItemResponse
+{
+    public Guid Id { get; set; }
+    public Guid ChapterId { get; set; }
+    public int ChapterNumber { get; set; }
+    public string Status { get; set; } = "Pending";
+    public DateTime? StartedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+    public string? ErrorMessage { get; set; }
 }

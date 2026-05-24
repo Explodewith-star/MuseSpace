@@ -106,7 +106,8 @@ public sealed class OutlinePlanJob
             var effectiveMode = OutlineModeToPlanMode(outline.Mode, mode);
 
             outline.TargetChapterCount = chapterCount;
-            outline.OutlineSummary = goal.Trim();
+            outline.OutlineSummary = ExtractStoryIntentLine(goal);
+            outline.CreativeSessionSummary = goal; // 保存完整的创作引导结构化摘要
             outline.UpdatedAt = DateTime.UtcNow;
             await _outlineRepo.SaveAsync(projectId, outline);
 
@@ -116,8 +117,9 @@ public sealed class OutlinePlanJob
             var orderedChapters = existingChapters.OrderBy(c => c.Number).ToList();
 
             // 沿 PreviousOutlineId 链读取前驱批次的章节摘要（最多追溯 5 层），为续写提供上下文
+            // 全新规划（new）不读取前驱摘要，避免把其他大纲的角色/情节污染到独立故事中
             var priorBatchSummaries = new List<string>();
-            if (outline.PreviousOutlineId.HasValue)
+            if (effectiveMode != "new" && outline.PreviousOutlineId.HasValue)
             {
                 var prevId = outline.PreviousOutlineId;
                 var depth = 0;
@@ -348,6 +350,81 @@ public sealed class OutlinePlanJob
             _ => fallback is "continue" or "extra" ? fallback : "new",
         };
 
+    /// <summary>
+    /// 从用户目标文本中提取用于 OutlineSummary 的简洁描述。
+    /// 当目标文本来自创作引导会话时，LLM 返回的确认消息（如"收到。以下为最终确认版——..."）
+    /// 包含聊天式前缀，直接保存到 OutlineSummary 会导致草稿生成 Prompt 注入后 AI 混乱。
+    /// 此方法跳过聊天前缀行，从有效内容行开始，取前 200 字作为摘要。
+    /// </summary>
+    private static string ExtractCleanOutlineSummary(string goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return goal.Trim();
+
+        var lines = goal.Split('\n');
+        var cleanLines = new List<string>();
+        bool seenContent = false;
+
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+
+            if (!seenContent)
+            {
+                // 跳过空行、markdown 分隔符、聊天式确认开头行
+                if (string.IsNullOrWhiteSpace(trimmed)) continue;
+                if (trimmed == "---" || trimmed == "***") continue;
+                if (trimmed.StartsWith("收到", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("好的", StringComparison.Ordinal) ||
+                    trimmed.StartsWith("了解", StringComparison.Ordinal) ||
+                    trimmed.Contains("最终确认版", StringComparison.Ordinal) ||
+                    trimmed.Contains("结构化摘要", StringComparison.Ordinal))
+                    continue;
+            }
+
+            seenContent = true;
+            cleanLines.Add(line);
+        }
+
+        var clean = string.Join("\n", cleanLines).Trim();
+        // 若清理后为空（全是聊天前缀），回退保存原始内容的前 200 字
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            var raw = goal.Trim();
+            return raw.Length > 200 ? raw[..200] + "…" : raw;
+        }
+
+        return clean.Length > 200 ? clean[..200] + "…" : clean;
+    }
+
+    /// <summary>
+    /// 从创作引导摘要中提取"故事立意"一句话存入 OutlineSummary。
+    /// 查找"故事立意："标记后的内容，回退到 ExtractCleanOutlineSummary 逻辑。
+    /// </summary>
+    private static string ExtractStoryIntentLine(string goal)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return string.Empty;
+
+        // 尝试匹配 "故事立意：" 或 "故事立意：" 标记
+        var lines = goal.Split('\n');
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith("故事立意", StringComparison.Ordinal))
+            {
+                var colonIdx = trimmed.IndexOfAny(['\uff1a', ':']);
+                if (colonIdx >= 0)
+                {
+                    var intent = trimmed[(colonIdx + 1)..].Trim();
+                    if (!string.IsNullOrWhiteSpace(intent))
+                        return intent.Length > 200 ? intent[..200] + "…" : intent;
+                }
+            }
+        }
+
+        // 未找到标记，回退到原 ExtractCleanOutlineSummary 逻辑
+        return ExtractCleanOutlineSummary(goal);
+    }
+
     private sealed class OutlineVolumeItem
     {
         public int Number { get; set; }
@@ -362,6 +439,9 @@ public sealed class OutlinePlanJob
         public string Title { get; set; } = string.Empty;
         public string Goal { get; set; } = string.Empty;
         public string Summary { get; set; } = string.Empty;
+        public string Conflict { get; set; } = string.Empty;
+        public string EmotionCurve { get; set; } = string.Empty;
+        public List<string> MustIncludePoints { get; set; } = [];
     }
 
     /// <summary>
@@ -414,12 +494,22 @@ public sealed class OutlinePlanJob
                     chIdx++;
                     if (chEl.ValueKind != JsonValueKind.Object) continue;
 
+                    // 解析可选的 mustIncludePoints 数组
+                    var mustIncludePoints = new List<string>();
+                    if (chEl.TryGetProperty("mustIncludePoints", out var mip) && mip.ValueKind == JsonValueKind.Array)
+                        foreach (var pt in mip.EnumerateArray())
+                            if (pt.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(pt.GetString()))
+                                mustIncludePoints.Add(pt.GetString()!);
+
                     vol.Chapters.Add(new OutlineChapterItem
                     {
                         Number = chEl.TryGetProperty("number", out var cn) && cn.TryGetInt32(out var cni) ? cni : chIdx,
                         Title = chEl.TryGetProperty("title", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString()! : string.Empty,
                         Goal = chEl.TryGetProperty("goal", out var cg) && cg.ValueKind == JsonValueKind.String ? cg.GetString()! : string.Empty,
                         Summary = chEl.TryGetProperty("summary", out var cs) && cs.ValueKind == JsonValueKind.String ? cs.GetString()! : string.Empty,
+                        Conflict = chEl.TryGetProperty("conflict", out var cc) && cc.ValueKind == JsonValueKind.String ? cc.GetString()! : string.Empty,
+                        EmotionCurve = chEl.TryGetProperty("emotionCurve", out var ec) && ec.ValueKind == JsonValueKind.String ? ec.GetString()! : string.Empty,
+                        MustIncludePoints = mustIncludePoints,
                     });
                 }
             }

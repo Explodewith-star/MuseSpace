@@ -35,7 +35,9 @@ public sealed class EfChapterBatchDraftRunRepository : IChapterBatchDraftRunRepo
         var expiryCutoff = DateTime.UtcNow - StaleRunThreshold;
         return _db.ChapterBatchDraftRuns.AnyAsync(r =>
             r.StoryProjectId == projectId &&
-            (r.Status == ChapterBatchDraftStatus.Pending || r.Status == ChapterBatchDraftStatus.Running) &&
+            (r.Status == ChapterBatchDraftStatus.Pending ||
+             r.Status == ChapterBatchDraftStatus.Running ||
+             r.Status == ChapterBatchDraftStatus.Recovering) &&
             r.CreatedAt >= expiryCutoff,
             ct);
     }
@@ -46,7 +48,9 @@ public sealed class EfChapterBatchDraftRunRepository : IChapterBatchDraftRunRepo
         return _db.ChapterBatchDraftRuns.AnyAsync(r =>
             r.StoryProjectId == projectId &&
             r.StoryOutlineId == storyOutlineId &&
-            (r.Status == ChapterBatchDraftStatus.Pending || r.Status == ChapterBatchDraftStatus.Running) &&
+            (r.Status == ChapterBatchDraftStatus.Pending ||
+             r.Status == ChapterBatchDraftStatus.Running ||
+             r.Status == ChapterBatchDraftStatus.Recovering) &&
             r.CreatedAt >= expiryCutoff,
             ct);
     }
@@ -56,7 +60,9 @@ public sealed class EfChapterBatchDraftRunRepository : IChapterBatchDraftRunRepo
         var expiryCutoff = DateTime.UtcNow - StaleRunThreshold;
         var stale = await _db.ChapterBatchDraftRuns
             .Where(r => r.StoryProjectId == projectId &&
-                        (r.Status == ChapterBatchDraftStatus.Pending || r.Status == ChapterBatchDraftStatus.Running) &&
+                        (r.Status == ChapterBatchDraftStatus.Pending ||
+                         r.Status == ChapterBatchDraftStatus.Running ||
+                         r.Status == ChapterBatchDraftStatus.Recovering) &&
                         r.CreatedAt < expiryCutoff)
             .ToListAsync(ct);
         foreach (var r in stale)
@@ -67,6 +73,18 @@ public sealed class EfChapterBatchDraftRunRepository : IChapterBatchDraftRunRepo
         }
         if (stale.Count > 0)
             await _db.SaveChangesAsync(ct);
+    }
+
+    public Task<List<ChapterBatchDraftRun>> GetExpiredLeaseRunsAsync(CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        return _db.ChapterBatchDraftRuns
+            .Where(r =>
+                (r.Status == ChapterBatchDraftStatus.Running ||
+                 r.Status == ChapterBatchDraftStatus.Recovering) &&
+                r.LeaseExpiresAt != null &&
+                r.LeaseExpiresAt < now)
+            .ToListAsync(ct);
     }
 
     public async Task<List<ChapterBatchDraftRun>> ListRecentAsync(
@@ -84,4 +102,24 @@ public sealed class EfChapterBatchDraftRunRepository : IChapterBatchDraftRunRepo
             .OrderByDescending(r => r.CreatedAt)
             .Take(take)
             .ToListAsync(ct);
+
+    // ── RunItem CRUD ─────────────────────────────────────────────────────────
+
+    public async Task AddItemsAsync(IEnumerable<ChapterBatchDraftRunItem> items, CancellationToken ct = default)
+    {
+        _db.ChapterBatchDraftRunItems.AddRange(items);
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public Task<List<ChapterBatchDraftRunItem>> GetItemsAsync(Guid runId, CancellationToken ct = default)
+        => _db.ChapterBatchDraftRunItems.AsNoTracking()
+              .Where(i => i.RunId == runId)
+              .OrderBy(i => i.ChapterNumber)
+              .ToListAsync(ct);
+
+    public async Task UpdateItemAsync(ChapterBatchDraftRunItem item, CancellationToken ct = default)
+    {
+        _db.ChapterBatchDraftRunItems.Update(item);
+        await _db.SaveChangesAsync(ct);
+    }
 }

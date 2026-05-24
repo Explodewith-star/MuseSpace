@@ -10,10 +10,11 @@ import AppInput from '@/components/base/AppInput.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppModal from '@/components/base/AppModal.vue'
+import CreativeGuidanceDrawer from '../outline/components/CreativeGuidanceDrawer.vue'
 import { initChaptersState } from './hooks'
 import { triggerOutlinePlan } from '@/api/suggestions'
 import { getSuggestions } from '@/api/suggestions'
-import { createStoryOutline, getStoryOutlines, deleteStoryOutline, adjustOutline } from '@/api/outlines'
+import { createStoryOutline, getStoryOutlines, deleteStoryOutline, adjustOutline, enrichChapterPlans, updateStoryOutline } from '@/api/outlines'
 import { getCharacters } from '@/api/characters'
 import { getWorldRules } from '@/api/worldRules'
 import { exportProjectChapters, type ExportFormat } from '@/api/export'
@@ -30,12 +31,16 @@ import {
 import type { AdjustOutlineRequest } from '@/api/outlines'
 import { useAgentProgress } from '@/composables/useAgentProgress'
 import { useToast } from '@/composables/useToast'
+import { useProjectStore } from '@/store/modules/project'
 import type { GenerationMode, StoryOutlineResponse } from '@/types/models'
+import { renderMarkdown } from '@/utils/markdown'
 
 const router = useRouter()
 const route = useRoute()
 const toast = useToast()
+const projectStore = useProjectStore()
 const projectId = route.params.id as string
+const creativeDrawerOpen = ref(false)
 
 const outlines = ref<StoryOutlineResponse[]>([])
 const outlinesLoading = ref(false)
@@ -102,11 +107,14 @@ async function loadOutlines() {
   try {
     outlines.value = await getStoryOutlines(projectId)
     if (!selectedOutlineId.value || !outlines.value.some((o) => o.id === selectedOutlineId.value)) {
-      // 先选中默认大纲，再据此确定 mode tab
-      const defaultOutline = outlines.value.find((o) => o.isDefault) ?? outlines.value[0]
-      if (defaultOutline) {
-        selectedOutlineId.value = defaultOutline.id
-        selectedMode.value = defaultOutline.mode as GenerationMode
+      // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
+      const stored = projectStore.activeOutlineId
+      const matched = stored ? outlines.value.find((o) => o.id === stored) : undefined
+      const fallback = outlines.value.find((o) => o.isDefault) ?? outlines.value[0]
+      const chosen = matched ?? fallback
+      if (chosen) {
+        selectedOutlineId.value = chosen.id
+        selectedMode.value = chosen.mode as GenerationMode
       }
     }
   } catch {
@@ -119,6 +127,7 @@ async function loadOutlines() {
 function selectOutline(id: string) {
   if (selectedOutlineId.value === id) return
   selectedOutlineId.value = id
+  projectStore.setActiveOutline(id)
 }
 
 const outlineModalOpen = ref(false)
@@ -278,6 +287,45 @@ const planHintText = computed(() =>
     : '当前大纲还没有章节，AI 会基于大纲目标生成首批章节计划。',
 )
 const planGoalLabel = computed(() => (hasChapters.value ? '续写方向 *' : '故事目标 *'))
+
+/** 大纲摘要展开/收起 */
+const summaryExpanded = ref(false)
+
+/** 大纲摘要内联编辑 */
+const summaryEditing = ref(false)
+const summaryEditValue = ref('')
+const summarySaving = ref(false)
+
+function startSummaryEdit() {
+  summaryEditValue.value = selectedOutline.value?.outlineSummary ?? selectedOutline.value?.branchTopic ?? ''
+  summaryEditing.value = true
+  summaryExpanded.value = false
+}
+
+function cancelSummaryEdit() {
+  summaryEditing.value = false
+}
+
+async function saveSummary() {
+  const outline = selectedOutline.value
+  if (!outline) return
+  summarySaving.value = true
+  try {
+    const updated = await updateStoryOutline(projectId, outline.id, {
+      outlineSummary: summaryEditValue.value.trim(),
+    })
+    const idx = outlines.value.findIndex((o) => o.id === outline.id)
+    if (idx !== -1) {
+      outlines.value[idx] = { ...outlines.value[idx], outlineSummary: updated.outlineSummary }
+    }
+    summaryEditing.value = false
+    toast.success('摘要已保存')
+  } catch {
+    // handled by interceptor
+  } finally {
+    summarySaving.value = false
+  }
+}
 const planGoalPlaceholder = computed(() =>
   hasChapters.value
     ? '描述接下来希望故事走向哪里，如：主角踏入皇城，与旧敌决战，最终揭开身世之谜...'
@@ -381,6 +429,7 @@ const batchForm = reactive({
 })
 const activeBatchRun = ref<ChapterBatchDraftRunResponse | null>(null)
 let batchPollTimer: ReturnType<typeof setInterval> | null = null
+let batchPollErrors = 0
 const cancelBatchLoading = ref(false)
 
 const batchSize = computed(() => {
@@ -391,24 +440,56 @@ const batchSize = computed(() => {
 const batchProgressPercent = computed(() => {
   const r = activeBatchRun.value
   if (!r || r.totalCount === 0) return 0
+  // 终态直接返回 100，避免计数未归档时进度条停在 0%
+  if (r.status === 'Completed' || r.status === 'PartiallyFailed' || r.status === 'Cancelled' || r.status === 'Failed') return 100
+  // 对正在处理的章节贡献 0.5 个计数，避免第一章期间一直是 0%
+  const inProgress = r.items?.filter(
+    (i) => i.status === 'Planning' || i.status === 'Drafting' || i.status === 'PostProcessing',
+  ).length ?? 0
   return Math.min(
-    100,
-    Math.round(((r.completedCount + r.failedCount + r.skippedCount) / r.totalCount) * 100),
+    95,
+    Math.round(((r.completedCount + r.failedCount + r.skippedCount + inProgress * 0.5) / r.totalCount) * 100),
+  )
+})
+
+/** 当前正在处理的章节（取第一个活跃 RunItem）。 */
+const batchActiveItem = computed(() => {
+  const items = activeBatchRun.value?.items
+  if (!items) return null
+  return (
+    items.find((i) => i.status === 'Drafting') ??
+    items.find((i) => i.status === 'PostProcessing') ??
+    items.find((i) => i.status === 'Planning') ??
+    null
   )
 })
 
 const isBatchRunning = computed(() => {
   const s = activeBatchRun.value?.status
-  return s === 'Pending' || s === 'Running'
+  return s === 'Pending' || s === 'Running' || s === 'Recovering'
 })
 
 const BATCH_STATUS_LABELS: Record<ChapterBatchDraftRunResponse['status'], string> = {
   Pending: '排队中',
   Running: '生成中',
+  Recovering: '恢复中',
   Completed: '已完成',
   PartiallyFailed: '部分失败',
   Cancelled: '已中止',
   Failed: '失败',
+}
+
+const BATCH_STAGE_LABELS: Record<string, string> = {
+  Queued: '等待开始',
+  Preparing: '准备中',
+  AutoPlanning: '自动填写写作计划',
+  Drafting: '生成草稿',
+  EventExtraction: '提取章节事件',
+  FactExtraction: '抽取正典事实',
+  PlotTracking: '追踪伏笔线索',
+  CharacterCheck: '检查角色一致性',
+  StyleCheck: '检查文风一致性',
+  Finishing: '收尾中',
 }
 
 function openBatchModal() {
@@ -428,9 +509,11 @@ function openBatchModal() {
 
 function startBatchPolling(runId: string) {
   stopBatchPolling()
+  batchPollErrors = 0
   batchPollTimer = setInterval(async () => {
     try {
       const r = await getChapterBatchRun(projectId, runId)
+      batchPollErrors = 0
       activeBatchRun.value = r
       if (!isBatchRunning.value) {
         stopBatchPolling()
@@ -446,7 +529,11 @@ function startBatchPolling(runId: string) {
         evtMap[r.status]?.()
       }
     } catch {
-      stopBatchPolling()
+      batchPollErrors++
+      if (batchPollErrors >= 5) {
+        stopBatchPolling()
+        toast.error('无法获取批量生成进度，已停止轮询')
+      }
     }
   }, 3000)
 }
@@ -456,6 +543,7 @@ function stopBatchPolling() {
     clearInterval(batchPollTimer)
     batchPollTimer = null
   }
+  batchPollErrors = 0
 }
 
 async function submitBatch() {
@@ -757,6 +845,21 @@ watch(latestEvent, async (e) => {
     toast.error(e.error ?? '大纲调整失败')
   }
 })
+
+// 批量补充章节计划字段
+const isEnrichingPlan = ref(false)
+async function handleEnrichChapterPlans() {
+  if (!selectedOutlineId.value || isEnrichingPlan.value) return
+  isEnrichingPlan.value = true
+  try {
+    await enrichChapterPlans(projectId, selectedOutlineId.value)
+    toast.success('已提交批量补充章节计划任务，AI 正在为缺失字段补充 Conflict / EmotionCurve / MustIncludePoints…')
+  } catch {
+    toast.error('提交失败，请稍后重试')
+  } finally {
+    isEnrichingPlan.value = false
+  }
+}
 </script>
 
 <template>
@@ -861,6 +964,27 @@ watch(latestEvent, async (e) => {
           <i class="i-lucide-brain" />
           AI 续规建议
         </AppButton>
+        <AppButton
+          v-if="hasSelectedOutline && chapters.length > 0"
+          variant="ghost"
+          size="sm"
+          :disabled="isEnrichingPlan"
+          title="为缺失计划字段的章节批量补充 冲突/情感曲线/必中要点"
+          @click="handleEnrichChapterPlans"
+        >
+          <i class="i-lucide-wand" />
+          {{ isEnrichingPlan ? '提交中…' : '补充章节计划' }}
+        </AppButton>
+        <AppButton
+          v-if="hasSelectedOutline"
+          variant="secondary"
+          size="sm"
+          title="通过多轮对话梳理创作方向，再确认生成大纲"
+          @click="creativeDrawerOpen = true"
+        >
+          <i class="i-lucide-message-circle" />
+          创作引导
+        </AppButton>
         <AppButton @click="openCreate">
           <i class="i-lucide-plus" />
           添加章节
@@ -877,13 +1001,66 @@ watch(latestEvent, async (e) => {
     </div>
 
     <!-- 当前批次概览 -->
-    <div v-if="selectedOutline" class="batch-info">
+    <div v-if="selectedOutline" class="batch-info" :class="{ 'batch-info--editing': summaryEditing }">
       <div class="batch-info__left">
         <span class="batch-info__name">{{ selectedOutline.name }}</span>
         <AppBadge size="sm" variant="default">{{ MODE_LABELS[selectedOutline.mode] }}</AppBadge>
+        <button
+          v-if="!summaryEditing"
+          type="button"
+          class="batch-info__edit-btn"
+          title="编辑摘要"
+          @click="startSummaryEdit"
+        >
+          <i class="i-lucide-pencil" />
+        </button>
       </div>
-      <span v-if="selectedOutline.outlineSummary" class="batch-info__summary">{{ selectedOutline.outlineSummary }}</span>
-      <span v-else-if="selectedOutline.branchTopic" class="batch-info__summary">{{ selectedOutline.branchTopic }}</span>
+
+      <!-- 编辑模式 -->
+      <template v-if="summaryEditing">
+        <textarea
+          v-model="summaryEditValue"
+          class="batch-info__summary-editor"
+          rows="5"
+          placeholder="输入大纲摘要，支持 **粗体**、- 列表 等 Markdown…"
+        />
+        <div class="batch-info__edit-actions">
+          <AppButton variant="ghost" size="sm" :disabled="summarySaving" @click="cancelSummaryEdit">取消</AppButton>
+          <AppButton size="sm" :loading="summarySaving" @click="saveSummary">保存</AppButton>
+        </div>
+      </template>
+
+      <!-- 显示模式 -->
+      <template v-else>
+        <span
+          v-if="selectedOutline.outlineSummary"
+          class="batch-info__summary"
+          :class="{ expanded: summaryExpanded }"
+          v-html="renderMarkdown(selectedOutline.outlineSummary)"
+        />
+        <span
+          v-else-if="selectedOutline.branchTopic"
+          class="batch-info__summary"
+          :class="{ expanded: summaryExpanded }"
+          v-html="renderMarkdown(selectedOutline.branchTopic)"
+        />
+        <span
+          v-else
+          class="batch-info__summary batch-info__summary--empty"
+          @click="startSummaryEdit"
+        >
+          点击添加摘要…
+        </span>
+        <button
+          v-if="selectedOutline.outlineSummary || selectedOutline.branchTopic"
+          type="button"
+          class="batch-info__expand-btn"
+          :title="summaryExpanded ? '收起' : '展开'"
+          @click="summaryExpanded = !summaryExpanded"
+        >
+          <i :class="summaryExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+        </button>
+      </template>
     </div>
 
     <!-- Agent 进度条：大纲规划 -->
@@ -931,6 +1108,15 @@ watch(latestEvent, async (e) => {
           <span class="batch-progress-status">
             {{ BATCH_STATUS_LABELS[activeBatchRun.status] }}
           </span>
+          <!-- 恢复中 / 心跳过期 徽章：仅对活跃状态显示 -->
+          <span
+            v-if="(activeBatchRun.status === 'Recovering') || (isBatchRunning && activeBatchRun.isHeartbeatStale)"
+            class="batch-recovering-badge"
+            title="任务执行器失联，正在尝试自动恢复"
+          >
+            <i class="i-lucide-refresh-cw" />
+            任务恢复中
+          </span>
         </span>
         <div class="batch-progress-actions">
           <AppButton
@@ -950,8 +1136,22 @@ watch(latestEvent, async (e) => {
       <div class="batch-progress-bar-wrap">
         <div class="batch-progress-bar" :style="{ width: batchProgressPercent + '%' }" />
       </div>
+      <!-- 阶段提示：明确显示当前是第几章的哪个步骤 -->
+      <div v-if="isBatchRunning" class="batch-stage-hint">
+        <i class="i-lucide-activity" />
+        <template v-if="batchActiveItem && activeBatchRun.currentStage">
+          正在处理第 <strong>{{ batchActiveItem.chapterNumber }}</strong> 章 ·
+          {{ BATCH_STAGE_LABELS[activeBatchRun.currentStage] ?? activeBatchRun.currentStage }}
+        </template>
+        <template v-else-if="activeBatchRun.currentStage">
+          {{ BATCH_STAGE_LABELS[activeBatchRun.currentStage] ?? activeBatchRun.currentStage }}
+        </template>
+        <template v-else>
+          排队等待中…
+        </template>
+      </div>
       <div class="batch-progress-stats">
-        <span
+        <span v-if="activeBatchRun.completedCount > 0"
           >已完成 <strong>{{ activeBatchRun.completedCount }}</strong></span
         >
         <span v-if="activeBatchRun.failedCount > 0" class="stat-failed">
@@ -1468,9 +1668,9 @@ watch(latestEvent, async (e) => {
             <strong>{{ lastModeOutline.name }}</strong>
             <span class="chain-context-meta">{{ lastModeOutline.chapterCount }} 章</span>
           </div>
-          <p v-if="lastModeOutline.outlineSummary" class="chain-context-summary">
-            {{ lastModeOutline.outlineSummary }}
-          </p>
+          <p v-if="lastModeOutline.outlineSummary" class="chain-context-summary"
+            v-html="renderMarkdown(lastModeOutline.outlineSummary)"
+          />
         </div>
 
         <!-- 上下文统计 -->
@@ -1564,6 +1764,15 @@ watch(latestEvent, async (e) => {
       </template>
     </AppModal>
   </div>
+
+  <Teleport to="body">
+    <CreativeGuidanceDrawer
+      v-if="creativeDrawerOpen"
+      :project-id="projectId"
+      :story-outline-id="selectedOutline?.id"
+      @close="creativeDrawerOpen = false"
+    />
+  </Teleport>
 </template>
 
 <style scoped>
@@ -1719,6 +1928,7 @@ watch(latestEvent, async (e) => {
   background: var(--color-bg-elevated);
   font-size: 13px;
   color: var(--color-text-secondary);
+  flex-wrap: wrap;
 }
 
 .batch-info__left {
@@ -1734,9 +1944,100 @@ watch(latestEvent, async (e) => {
 
 .batch-info__summary {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.batch-info__summary.expanded {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  word-break: break-all;
+}
+
+.batch-info__expand-btn {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: var(--color-text-tertiary);
+  border-radius: 4px;
+  transition: color 0.15s;
+}
+
+.batch-info__expand-btn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.batch-info__edit-btn {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: var(--color-text-tertiary);
+  border-radius: 4px;
+  transition: color 0.15s, opacity 0.15s;
+  opacity: 0;
+}
+
+.batch-info:hover .batch-info__edit-btn {
+  opacity: 1;
+}
+
+.batch-info__edit-btn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.batch-info--editing {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.batch-info--editing .batch-info__left {
+  width: 100%;
+}
+
+.batch-info__summary-editor {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-active, #7c6af7);
+  border-radius: 6px;
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+
+.batch-info__edit-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.batch-info__summary--empty {
+  flex: 1;
+  color: var(--color-text-tertiary);
+  font-style: italic;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.batch-info__summary--empty:hover {
+  color: var(--color-text-secondary);
 }
 
 .empty-actions {
@@ -2318,6 +2619,27 @@ watch(latestEvent, async (e) => {
   margin: 0;
   font-size: 12px;
   color: var(--color-danger, #d63838);
+}
+.batch-recovering-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-warning, #b45309);
+  background: color-mix(in srgb, var(--color-warning, #b45309) 12%, transparent);
+  vertical-align: middle;
+}
+.batch-stage-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  font-style: italic;
 }
 
 /* ── 大纲 Modal: 当前模式只读展示 ────────────────────── */

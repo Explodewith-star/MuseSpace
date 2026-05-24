@@ -169,4 +169,14 @@ public class ChaptersController : ControllerBase
 
         return Ok(ApiResponse<AdoptDraftResponse>.Ok(response!));
     }
+
+    /// <summary>为单个章节补充缺失的 Conflict / EmotionCurve / MustIncludePoints 计划字段。</summary>
+    [HttpPost("{chapterId:guid}/enrich-plan")]
+    public ActionResult<ApiResponse<string>> EnrichPlan(Guid projectId, Guid chapterId)
+    {
+        var userId = CurrentUserId;
+        _backgroundJobs.Enqueue<ChapterPlanEnrichJob>(
+            job => job.ExecuteByChapterAsync(projectId, chapterId, userId));
+        return Ok(ApiResponse<string>.Ok("已提交章节计划补充任务"));
+    }
 }

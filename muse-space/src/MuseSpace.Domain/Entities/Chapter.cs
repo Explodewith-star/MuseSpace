@@ -29,6 +29,13 @@ public class Chapter
     public List<string> MustIncludePoints { get; set; } = new();
 
     /// <summary>
+    /// 草稿生成后由 LLM 自动填写的"实际内容摘要"（一句话）。
+    /// 与 <see cref="Summary"/>（规划意图摘要）区分：本字段反映实际写了什么，
+    /// 供后续章节 StoryContextBuilder 构建 recentSummaries 时优先使用。
+    /// </summary>
+    public string? DraftSummary { get; set; }
+
+    /// <summary>
     /// 导入来源的大纲建议 ID（由 OutlineSuggestionApplier 设置）。
     /// 用于在撤回/删除大纲时级联删除此章节。
     /// </summary>

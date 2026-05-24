@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Infrastructure.Persistence;
 
@@ -13,8 +14,13 @@ namespace MuseSpace.Api.Middleware;
 public sealed class LlmPreferenceMiddleware
 {
     private readonly RequestDelegate _next;
+    private readonly ILogger<LlmPreferenceMiddleware> _logger;
 
-    public LlmPreferenceMiddleware(RequestDelegate next) => _next = next;
+    public LlmPreferenceMiddleware(RequestDelegate next, ILogger<LlmPreferenceMiddleware> logger)
+    {
+        _next = next;
+        _logger = logger;
+    }
 
     public async Task InvokeAsync(
         HttpContext context,
@@ -24,19 +30,31 @@ public sealed class LlmPreferenceMiddleware
         var userIdStr = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (Guid.TryParse(userIdStr, out var userId))
         {
-            var pref = await db.UserLlmPreferences
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.UserId == userId, context.RequestAborted);
-
-            if (pref is not null
-                && Enum.TryParse<LlmProviderType>(pref.Provider, ignoreCase: true, out var provider))
+            try
             {
-                // Venice 偏好只对管理员生效，其他角色忽略并回落默认
-                if (provider == LlmProviderType.Venice && !context.User.IsInRole("Admin"))
-                    goto next;
+                // 使用独立的短超时 token，避免连接池紧张或客户端取消导致查询异常
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                cts.CancelAfter(TimeSpan.FromSeconds(5));
 
-                selector.Active = provider;
-                selector.ActiveModel = pref.ModelId;
+                var pref = await db.UserLlmPreferences
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.UserId == userId, cts.Token);
+
+                if (pref is not null
+                    && Enum.TryParse<LlmProviderType>(pref.Provider, ignoreCase: true, out var provider))
+                {
+                    // Venice 偏好只对管理员生效，其他角色忽略并回落默认
+                    if (provider == LlmProviderType.Venice && !context.User.IsInRole("Admin"))
+                        goto next;
+
+                    selector.Active = provider;
+                    selector.ActiveModel = pref.ModelId;
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or TimeoutException)
+            {
+                // 加载用户 LLM 偏好失败（连接超时、连接池耗尽或请求取消），回落默认渠道，不阻断请求
+                _logger.LogWarning(ex, "加载用户 {UserId} 的 LLM 偏好失败，已回落默认渠道", userId);
             }
         }
 

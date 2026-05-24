@@ -3,6 +3,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { getCharacters, createCharacter, updateCharacter, deleteCharacter, generateCharacter, createInPool } from '@/api/characters'
 import { getStoryOutlines } from '@/api/outlines'
 import { useToast } from '@/composables/useToast'
+import { useProjectStore } from '@/store/modules/project'
 import type { CharacterResponse, StoryOutlineResponse } from '@/types/models'
 import type { CreateCharacterForm } from './types'
 
@@ -24,6 +25,7 @@ export function initCharactersState() {
   const route = useRoute()
   const router = useRouter()
   const toast = useToast()
+  const projectStore = useProjectStore()
   const projectId = route.params.id as string
 
   // ── 大纲选择 ──────────────────────────────────────────
@@ -36,15 +38,18 @@ export function initCharactersState() {
 
   async function loadOutlines(): Promise<void> {
     outlines.value = await getStoryOutlines(projectId)
-    // 默认选中第一个大纲
     if (outlines.value.length > 0 && !currentOutlineId.value) {
-      const defaultOutline = outlines.value.find(o => o.isDefault)
-      currentOutlineId.value = defaultOutline?.id ?? outlines.value[0].id
+      // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
+      const stored = projectStore.activeOutlineId
+      const matched = stored ? outlines.value.find(o => o.id === stored) : undefined
+      const fallback = outlines.value.find(o => o.isDefault) ?? outlines.value[0]
+      currentOutlineId.value = (matched ?? fallback).id
     }
   }
 
   async function switchOutline(outlineId: string): Promise<void> {
     currentOutlineId.value = outlineId
+    projectStore.setActiveOutline(outlineId)
     if (!outlineId) {
       characters.value = []
       return

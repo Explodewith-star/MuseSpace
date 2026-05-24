@@ -73,6 +73,9 @@ public static partial class ChapterDraftScopeBuilder
             FutureChapterSignatures = futureChapterSignatures,
             BoundaryInstruction = boundaryInstruction,
             ProjectGenre = projectGenre,
+            CreativeContext = !string.IsNullOrWhiteSpace(outline.CreativeSessionSummary)
+                ? outline.CreativeSessionSummary
+                : outline.OutlineSummary,
         };
     }
 

@@ -25,6 +25,7 @@ public class MuseSpaceDbContext : DbContext
 
     // ── 章节批量草稿生成 ──────────────────────────────────────────────────────
     public DbSet<ChapterBatchDraftRun> ChapterBatchDraftRuns => Set<ChapterBatchDraftRun>();
+    public DbSet<ChapterBatchDraftRunItem> ChapterBatchDraftRunItems => Set<ChapterBatchDraftRunItem>();
 
     // ── 用户认证 ───────────────────────────────────────────────────────────────
     public DbSet<User> Users => Set<User>();
@@ -43,6 +44,10 @@ public class MuseSpaceDbContext : DbContext
     public DbSet<Novel> Novels => Set<Novel>();
     public DbSet<NovelChunk> NovelChunks => Set<NovelChunk>();
     public DbSet<NovelCharacterSnapshot> NovelCharacterSnapshots => Set<NovelCharacterSnapshot>();
+
+    // ── 创作引导会话 ───────────────────────────────────────────────────────────
+    public DbSet<CreativeSession> CreativeSessions => Set<CreativeSession>();
+    public DbSet<CreativeSessionMessage> CreativeSessionMessages => Set<CreativeSessionMessage>();
 
     // ── 后台任务跟踪 ─────────────────────────────────────────────────────────
     public DbSet<BackgroundTaskRecord> BackgroundTasks => Set<BackgroundTaskRecord>();
@@ -76,6 +81,7 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.ContinuationAnchor).HasColumnType("text");
             entity.Property(e => e.DivergencePolicy).HasConversion<int>();
             entity.Property(e => e.OutlineSummary).HasColumnType("text");
+            entity.Property(e => e.CreativeSessionSummary).HasColumnType("text");
             entity.HasIndex(e => e.StoryProjectId);
             entity.HasIndex(e => new { e.StoryProjectId, e.IsDefault })
                   .IsUnique()
@@ -438,6 +444,12 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.StoryOutlineId).IsRequired();
             entity.Property(e => e.FailedChapterIds).HasColumnType("uuid[]").IsRequired(false);
             entity.Property(e => e.ErrorMessage).HasColumnType("text");
+            // 执行关联与心跳字段
+            entity.Property(e => e.ExecutionJobId).HasMaxLength(200);
+            entity.Property(e => e.CurrentStage).HasMaxLength(100);
+            entity.Property(e => e.LeaseOwner).HasMaxLength(300);
+            // 乐观并发
+            entity.Property(e => e.RowVersion).IsRowVersion();
             entity.HasIndex(e => e.StoryProjectId);
             entity.HasIndex(e => e.StoryOutlineId);
             entity.HasIndex(e => new { e.StoryProjectId, e.Status });
@@ -445,6 +457,63 @@ public class MuseSpaceDbContext : DbContext
             entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
                   .OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<StoryOutline>().WithMany().HasForeignKey(e => e.StoryOutlineId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── ChapterBatchDraftRunItem ──────────────────────────────────────────
+        modelBuilder.Entity<ChapterBatchDraftRunItem>(entity =>
+        {
+            entity.ToTable("chapter_batch_draft_run_items");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Status).HasConversion<int>();
+            entity.Property(e => e.ErrorMessage).HasColumnType("text");
+            entity.HasIndex(e => e.RunId);
+            entity.HasIndex(e => new { e.RunId, e.Status });
+            entity.HasOne(e => e.Run)
+                  .WithMany()
+                  .HasForeignKey(e => e.RunId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── CreativeSession ────────────────────────────────────────────────────
+        // 级联关系：
+        //   StoryProjectId     → Cascade：删除项目时一并删除所有创作引导会话（含消息）
+        //   StoryOutlineId     → Cascade：删除大纲时一并删除该大纲的创作引导会话；
+        //                                  StoryOutlineId 为 null 的会话（项目级）不受影响
+        //   ResultSuggestionId → SetNull：删除建议时会话保留，但结果引用置空
+        modelBuilder.Entity<CreativeSession>(entity =>
+        {
+            entity.ToTable("creative_sessions");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Status).HasConversion<int>();
+            entity.Property(e => e.Type).HasConversion<int>();
+            entity.Property(e => e.SystemPrompt).HasColumnType("text").IsRequired();
+            entity.Property(e => e.StoryOutlineId).IsRequired(false);
+            entity.Property(e => e.ResultSuggestionId).IsRequired(false);
+            entity.Property(e => e.UserId).IsRequired(false);
+            entity.HasIndex(e => e.StoryProjectId);
+            entity.HasIndex(e => new { e.StoryProjectId, e.Status });
+            entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<StoryOutline>().WithMany().HasForeignKey(e => e.StoryOutlineId)
+                  .IsRequired(false)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<AgentSuggestion>().WithMany().HasForeignKey(e => e.ResultSuggestionId)
+                  .IsRequired(false)
+                  .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // ── CreativeSessionMessage ─────────────────────────────────────────────
+        // SessionId → Cascade：删除会话时一并删除所有消息
+        modelBuilder.Entity<CreativeSessionMessage>(entity =>
+        {
+            entity.ToTable("creative_session_messages");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Role).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.Content).HasColumnType("text").IsRequired();
+            entity.Property(e => e.Purpose).HasConversion<int>();
+            entity.HasIndex(e => e.SessionId);
+            entity.HasOne<CreativeSession>().WithMany(s => s.Messages).HasForeignKey(e => e.SessionId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
     }

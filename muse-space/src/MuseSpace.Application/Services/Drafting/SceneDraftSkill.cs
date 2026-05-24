@@ -123,6 +123,10 @@ public sealed class SceneDraftSkill : ISkill
                 ["active_plot_threads"] = storyContext.ActivePlotThreads.Count > 0
                     ? string.Join("\n", storyContext.ActivePlotThreads)
                     : string.Empty,
+                // 上一章结尾衔接锚点
+                ["previous_chapter_tail"] = storyContext.PreviousChapterTail is not null
+                    ? $"（以下为上一章草稿末尾约 400 字原文；本章须从此情境的紧接时刻开始，不得重复此段内容，不得无视此段已呈现的人物位置/状态/情绪）\n\n{storyContext.PreviousChapterTail}"
+                    : "（无——本章为第 1 章，或上一章尚未生成草稿）",
             };
 
             // 4. Render prompts
@@ -132,8 +136,8 @@ public sealed class SceneDraftSkill : ISkill
             // 5. Call LLM
             var llmResult = await _llmClient.ChatAsync(systemPrompt, userPrompt, cancellationToken);
 
-            // 6. 宽松解析 JSON 输出：成功则提取 scene_text，失败则保留原始文本
-            var parsedOutput = TryExtractSceneText(llmResult.Content);
+            // 6. 宽松解析 JSON 输出：同时提取 scene_text 和 summary
+            var (parsedOutput, draftSummary) = TryExtractDraftOutput(llmResult.Content);
 
             stopwatch.Stop();
 
@@ -145,6 +149,7 @@ public sealed class SceneDraftSkill : ISkill
             {
                 Success = true,
                 Output = parsedOutput,
+                DraftSummary = draftSummary,
                 SkillName = Name,
                 PromptVersion = template.Version,
                 DurationMs = stopwatch.ElapsedMilliseconds,
@@ -168,29 +173,34 @@ public sealed class SceneDraftSkill : ISkill
     }
 
     /// <summary>
-    /// 宽松 JSON 解析：尝试从模型输出中提取 scene_text 字段。
+    /// 宽松 JSON 解析：同时提取 scene_text 和 summary 字段。
     /// 自动处理模型常见的 markdown 代码块包裹（```json ... ```）。
-    /// 解析失败时不中断，直接返回原始文本。
+    /// 解析失败时不中断，scene_text 降级为原始文本，summary 为 null。
     /// </summary>
-    private static string TryExtractSceneText(string rawOutput)
+    private static (string SceneText, string? Summary) TryExtractDraftOutput(string rawOutput)
     {
         try
         {
             var json = StripMarkdownCodeFence(rawOutput);
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("scene_text", out var sceneText))
-            {
-                var text = sceneText.GetString();
-                if (!string.IsNullOrWhiteSpace(text))
-                    return text;
-            }
+
+            string? sceneText = null;
+            string? summary = null;
+
+            if (doc.RootElement.TryGetProperty("scene_text", out var sceneTextEl))
+                sceneText = sceneTextEl.GetString();
+            if (doc.RootElement.TryGetProperty("summary", out var summaryEl))
+                summary = summaryEl.GetString();
+
+            if (!string.IsNullOrWhiteSpace(sceneText))
+                return (sceneText, string.IsNullOrWhiteSpace(summary) ? null : summary.Trim());
         }
         catch (JsonException)
         {
             // 模型未返回有效 JSON，降级使用原始文本
         }
 
-        return rawOutput;
+        return (rawOutput, null);
     }
 
     private static string BuildReferenceFocusText(string value) => value switch

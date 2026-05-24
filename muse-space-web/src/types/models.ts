@@ -421,3 +421,27 @@ export interface CopyCharactersRequest {
   characterIds: string[]
   targetOutlineId: string
 }
+
+// ---------- CreativeSession ----------
+export type CreativeSessionStatus = 'Active' | 'Confirmed' | 'Cancelled'
+export type CreativeMessagePurpose = 'Chat' | 'ConfirmationRequest'
+
+export interface CreativeMessageResponse {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  purpose: CreativeMessagePurpose
+  createdAt: string
+}
+
+export interface CreativeSessionResponse {
+  id: string
+  storyProjectId: string
+  storyOutlineId?: string
+  status: CreativeSessionStatus
+  type: string
+  resultSuggestionId?: string
+  createdAt: string
+  updatedAt?: string
+  messages: CreativeMessageResponse[]
+}

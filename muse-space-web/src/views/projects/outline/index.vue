@@ -9,6 +9,7 @@ import AppModal from '@/components/base/AppModal.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppInput from '@/components/base/AppInput.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
+import CreativeGuidanceDrawer from './components/CreativeGuidanceDrawer.vue'
 import { getChapters, deleteChapter, batchDeleteChapters } from '@/api/chapters'
 import { getStoryOutlines } from '@/api/outlines'
 import {
@@ -30,6 +31,9 @@ const router = useRouter()
 const toast = useToast()
 const projectId = route.params.id as string
 const { latestEvent, joinProject, stop } = useAgentProgress()
+
+// ── 创作引导抽屉 ───────────────────────────────────────
+const creativeDrawerOpen = ref(false)
 
 // ── 数据 ──────────────────────────────────────────────
 const chaptersLoading = ref(true)
@@ -341,6 +345,10 @@ onUnmounted(() => stop())
           <i class="i-lucide-sparkles" />
           AI 规划大纲
         </AppButton>
+        <AppButton variant="secondary" size="sm" @click="creativeDrawerOpen = true">
+          <i class="i-lucide-message-circle" />
+          创作引导
+        </AppButton>
       </div>
     </div>
 
@@ -580,6 +588,16 @@ onUnmounted(() => stop())
         </AppButton>
       </template>
     </AppModal>
+
+    <!-- 创作引导抽屉 -->
+    <Teleport to="body">
+      <CreativeGuidanceDrawer
+        v-if="creativeDrawerOpen"
+        :project-id="projectId"
+        :story-outline-id="selectedOutlineId || undefined"
+        @close="creativeDrawerOpen = false"
+      />
+    </Teleport>
   </div>
 </template>
 

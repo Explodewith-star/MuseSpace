@@ -61,6 +61,9 @@ public sealed class OutlineSuggestionApplier : ISuggestionApplier
         if (chapters.Count == 0)
             throw new InvalidOperationException("大纲为空，无可导入章节");
 
+        // 先删除之前由同一建议创建的旧章节，避免重新应用时触发 (StoryOutlineId, Number) 唯一约束冲突
+        await _chapterRepository.DeleteBySourceSuggestionIdAsync(suggestion.Id, cancellationToken);
+
         var outline = suggestion.TargetEntityId.HasValue
             ? await _outlineRepository.GetByIdAsync(
                 suggestion.StoryProjectId, suggestion.TargetEntityId.Value, cancellationToken)
@@ -79,8 +82,10 @@ public sealed class OutlineSuggestionApplier : ISuggestionApplier
                 Title = item.Title,
                 Goal = item.Goal,
                 Summary = item.Summary,
+                Conflict = string.IsNullOrWhiteSpace(item.Conflict) ? null : item.Conflict,
+                EmotionCurve = string.IsNullOrWhiteSpace(item.EmotionCurve) ? null : item.EmotionCurve,
                 KeyCharacterIds = new List<Guid>(),
-                MustIncludePoints = new List<string>(),
+                MustIncludePoints = item.MustIncludePoints.Count > 0 ? item.MustIncludePoints : new List<string>(),
                 SourceSuggestionId = suggestion.Id,
             };
 
@@ -125,5 +130,8 @@ public sealed class OutlineSuggestionApplier : ISuggestionApplier
         public string Title { get; set; } = string.Empty;
         public string Goal { get; set; } = string.Empty;
         public string Summary { get; set; } = string.Empty;
+        public string Conflict { get; set; } = string.Empty;
+        public string EmotionCurve { get; set; } = string.Empty;
+        public List<string> MustIncludePoints { get; set; } = [];
     }
 }

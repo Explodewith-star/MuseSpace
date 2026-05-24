@@ -270,12 +270,22 @@ public sealed class RegenerateOutlineVolumeJob
                     chIdx++;
                     if (chEl.ValueKind != JsonValueKind.Object) continue;
 
+                    // 解析可选的 mustIncludePoints 数组
+                    var mustIncludePoints = new List<string>();
+                    if (chEl.TryGetProperty("mustIncludePoints", out var mip) && mip.ValueKind == JsonValueKind.Array)
+                        foreach (var pt in mip.EnumerateArray())
+                            if (pt.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(pt.GetString()))
+                                mustIncludePoints.Add(pt.GetString()!);
+
                     vol.Chapters.Add(new OutlineChapterItem
                     {
                         Number = chEl.TryGetProperty("number", out var cn) && cn.TryGetInt32(out var cni) ? cni : chIdx,
                         Title = chEl.TryGetProperty("title", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString()! : string.Empty,
                         Goal = chEl.TryGetProperty("goal", out var cg) && cg.ValueKind == JsonValueKind.String ? cg.GetString()! : string.Empty,
                         Summary = chEl.TryGetProperty("summary", out var cs) && cs.ValueKind == JsonValueKind.String ? cs.GetString()! : string.Empty,
+                        Conflict = chEl.TryGetProperty("conflict", out var cc) && cc.ValueKind == JsonValueKind.String ? cc.GetString()! : string.Empty,
+                        EmotionCurve = chEl.TryGetProperty("emotionCurve", out var ec) && ec.ValueKind == JsonValueKind.String ? ec.GetString()! : string.Empty,
+                        MustIncludePoints = mustIncludePoints,
                     });
                 }
             }
@@ -305,5 +315,8 @@ public sealed class RegenerateOutlineVolumeJob
         public string Title { get; set; } = string.Empty;
         public string Goal { get; set; } = string.Empty;
         public string Summary { get; set; } = string.Empty;
+        public string Conflict { get; set; } = string.Empty;
+        public string EmotionCurve { get; set; } = string.Empty;
+        public List<string> MustIncludePoints { get; set; } = [];
     }
 }

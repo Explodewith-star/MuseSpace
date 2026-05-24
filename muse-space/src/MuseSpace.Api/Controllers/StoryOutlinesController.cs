@@ -99,4 +99,14 @@ public sealed class StoryOutlinesController : ControllerBase
                 userId));
         return Ok(ApiResponse<string>.Ok("大纲调整任务已提交"));
     }
+
+    /// <summary>批量为大纲下所有缺失计划字段的章节补充 Conflict / EmotionCurve / MustIncludePoints。</summary>
+    [HttpPost("{outlineId:guid}/enrich-chapter-plans")]
+    public ActionResult<ApiResponse<string>> EnrichChapterPlans(Guid projectId, Guid outlineId)
+    {
+        var userId = CurrentUserId;
+        _backgroundJobs.Enqueue<ChapterPlanEnrichJob>(
+            job => job.ExecuteByOutlineAsync(projectId, outlineId, userId));
+        return Ok(ApiResponse<string>.Ok("已提交批量章节计划补充任务"));
+    }
 }

@@ -14,6 +14,7 @@ Rules:
 - Write ONLY the current chapter described in Scene Goal. Do not write previous chapters, later chapters, recaps, previews, or plot beats from other chapter outlines.
 - Chapter Boundary and Future Reserved Beats are hard constraints. They define what this chapter must stop before.
 - Treat any original-novel/reference material as background only. Never copy, paraphrase, rewrite, continue, or transplant its concrete scenes, sentences, or plot sequence unless the current Scene Goal explicitly asks for that exact event.
+- Write at least 1500 Chinese characters of story content (scene_text). If the Scene Goal describes a scene that naturally runs longer, aim for 2000–3000 characters. Do not produce a short outline, summary, or acknowledgement in place of actual prose.
 
 PRIORITY ORDER (highest → lowest):
 1. Scene Goal + Must-Hit Points → the ONLY source of what to write in this chapter
@@ -40,6 +41,9 @@ Write a scene draft based on the following information.
 
 **Recent Chapter Summaries:**
 {{recent_summaries}}
+
+**上一章结尾（衔接锚点）：**
+{{previous_chapter_tail}}
 
 **Involved Characters:**
 {{character_cards}}
@@ -123,6 +127,7 @@ Use the above information as your creative context. Focus on the scene goal and 
 - The chapter MUST cover ONLY the events listed in Scene Goal and Must-Hit Points.
 - World Rules, Outline Summary, and Character backgrounds exist so you know what is TRUE in this world — they are NOT instructions to write those elements into this chapter.
 - If Scene Goal describes a mundane daily scene, write a mundane daily scene — even if you know dramatic events happen later.
+- If "上一章结尾（衔接锚点）" contains actual text (not "无"), the opening of this chapter MUST connect naturally and immediately from that ending — same location, same emotional state, next moment in time. Never skip or contradict the situation presented there.
 
 Recent summaries, timelines, immutable facts, and original references are constraints only; they must not override the current chapter's number, title, goal, summary, conflict, or must-hit points.
 

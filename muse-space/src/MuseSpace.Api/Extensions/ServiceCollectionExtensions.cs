@@ -142,6 +142,8 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<PlotThreadSchemaInitializerHostedService>();
         // ── 启动一次性迁移：characters 表新增 StoryOutlineId（角色按大纲隔离） ──
         services.AddHostedService<CharacterOutlineScopeMigrationHostedService>();
+        // ── 批次任务租约恢复器（扫描孤儿 Running 记录，防止永久阻塞） ──────────
+        services.AddHostedService<BatchDraftRecoveryService>();
 
         // 生成日志（不再写入 JSON 文件，仅 Serilog 结构化日志）
         services.AddSingleton<IGenerationLogService, GenerationLogService>();
@@ -149,6 +151,9 @@ public static class ServiceCollectionExtensions
         // ── 功能开关（D4-D3） ───────────────────────────────────────────────────
         services.AddMemoryCache();
         services.AddScoped<IFeatureFlagService, FeatureFlagService>();
+
+        // ── 创作引导会话 ──────────────────────────────────────────────────────
+        services.AddScoped<ICreativeSessionService, CreativeSessionService>();
 
         // ── Agent 运行时 ─────────────────────────────────────────────────────
         // Agent 定义注册（新增 Agent 只需追加一行）

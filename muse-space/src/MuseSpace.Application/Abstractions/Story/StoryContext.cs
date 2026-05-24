@@ -61,7 +61,9 @@ public class StoryContext
     /// </summary>
     public List<string> NovelCharacterEndStates { get; init; } = [];
 
-    /// <summary>当前章节所属大纲摘要，用于追溯生成边界。</summary>
+    /// <summary>
+    /// 当前章节所属大纲摘要，用于追溯生成边界。
+    /// </summary>
     public string? OutlineSummary { get; init; }
 
     // ── P2-⑨ 伏笔作用域注入 ────────────────────────────────────────────────
@@ -71,4 +73,12 @@ public class StoryContext
     /// 格式："[重要度] 标题：描述"。用于 Prompt 中伏笔追踪提示段落。
     /// </summary>
     public List<string> ActivePlotThreads { get; init; } = [];
+
+    // ── 章节衔接锚点 ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 上一章草稿末尾约 400 字原文。仅当前章号 &gt; 1 且上一章已有草稿时填充。
+    /// 注入 Prompt 后强制要求 LLM 从此情境的紧接时刻开始写作，保证叙事连贯。
+    /// </summary>
+    public string? PreviousChapterTail { get; init; }
 }
