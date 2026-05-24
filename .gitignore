@@ -42,3 +42,4 @@ npm-debug.log*
 *.local
 *.user
 /muse-space/data/files/raw
+/file
