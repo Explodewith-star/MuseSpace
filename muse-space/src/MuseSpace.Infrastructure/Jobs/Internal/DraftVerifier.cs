@@ -68,6 +68,10 @@ public sealed class DraftVerificationResult
     }
 }
 
+/// <summary>
+/// RE S2-10: 已被 Pipeline 的 StructuralValidateStep + SemanticJudgeStep 取代。
+/// </summary>
+[Obsolete("RE S2-10: 使用 StructuralValidateStep + SemanticJudgeStep 替代")]
 public static class DraftVerifier
 {
     private static readonly string[] CommonStopTerms =

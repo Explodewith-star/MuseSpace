@@ -1,0 +1,80 @@
+using MuseSpace.Contracts.Chapters;
+
+namespace MuseSpace.Application.Drafting.Pipeline;
+
+/// <summary>
+/// RE S1-4: Pipeline 执行过程中的可变上下文，在各 Step 间传递。
+/// Contract 和 Budget 由 ContractBuildStep / TokenBudgetStep 设置。
+/// </summary>
+public sealed class DraftPipelineContext
+{
+    // ── 输入标识 ──
+
+    public Guid ProjectId { get; init; }
+    public Guid ChapterId { get; init; }
+    public Guid OutlineId { get; init; }
+
+    /// <summary>调用方传入的生成选项（可为 null）</summary>
+    public GenerateChapterDraftRequest? Options { get; init; }
+
+    // ── 由 Steps 逐步填充 ──
+
+    /// <summary>章节契约（由 ContractBuildStep 设置）</summary>
+    public ChapterContract? Contract { get; set; }
+
+    /// <summary>Token 预算分配（由 TokenBudgetStep 设置）</summary>
+    public TokenBudget? Budget { get; set; }
+
+    // ── 流转状态 ──
+
+    /// <summary>当前状态</summary>
+    public DraftState State { get; set; } = DraftState.Created;
+
+    /// <summary>是否应中止 Pipeline</summary>
+    public bool ShouldAbort { get; set; }
+
+    /// <summary>中止原因</summary>
+    public string? AbortReason { get; set; }
+
+    // ── Prompt 段落（由各 ContextStep 填充） ──
+
+    /// <summary>各段落变量字典，最终合并渲染为 Prompt</summary>
+    public Dictionary<string, string> PromptVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>渲染后的 System Prompt（由 PromptCompileStep 设置）</summary>
+    public string? RenderedSystemPrompt { get; set; }
+
+    /// <summary>渲染后的 User Prompt（由 PromptCompileStep 设置）</summary>
+    public string? RenderedUserPrompt { get; set; }
+
+    // ── 草稿输出 ──
+
+    /// <summary>LLM 生成的草稿正文</summary>
+    public string? DraftText { get; set; }
+
+    /// <summary>LLM 自我摘要（经过 Grounding 校正后的）</summary>
+    public string? DraftSummary { get; set; }
+
+    // ── 验证/修复 ──
+
+    /// <summary>验证失败原因列表</summary>
+    public List<string> ValidationIssues { get; } = [];
+
+    /// <summary>已执行的修复轮次</summary>
+    public int RepairRounds { get; set; }
+
+    /// <summary>最大修复轮次</summary>
+    public int MaxRepairRounds { get; set; } = 2;
+
+    // ── 诊断 ──
+
+    /// <summary>各步骤执行耗时 (ms)</summary>
+    public Dictionary<string, long> StepTimings { get; } = [];
+
+    /// <summary>Pipeline 级别的取消令牌</summary>
+    public CancellationToken CancellationToken { get; init; }
+
+    /// <summary>Pipeline 是否因验证失败且修复耗尽而终止</summary>
+    public bool IsTerminalFailure =>
+        State == DraftState.Failed && RepairRounds >= MaxRepairRounds;
+}

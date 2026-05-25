@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Agents;
+using MuseSpace.Application.Abstractions.Features;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Notifications;
 using MuseSpace.Application.Abstractions.Repositories;
@@ -25,6 +26,7 @@ public sealed class ChapterAutoPlanJob
     private readonly ICharacterRepository _characterRepo;
     private readonly IAgentProgressNotifier _progressNotifier;
     private readonly ITaskProgressService _taskProgress;
+    private readonly IFeatureFlagService _featureFlags;
     private readonly LlmProviderSelector _selector;
     private readonly MuseSpaceDbContext _db;
     private readonly ILogger<ChapterAutoPlanJob> _logger;
@@ -35,6 +37,7 @@ public sealed class ChapterAutoPlanJob
         ICharacterRepository characterRepo,
         IAgentProgressNotifier progressNotifier,
         ITaskProgressService taskProgress,
+        IFeatureFlagService featureFlags,
         LlmProviderSelector selector,
         MuseSpaceDbContext db,
         ILogger<ChapterAutoPlanJob> logger)
@@ -44,6 +47,7 @@ public sealed class ChapterAutoPlanJob
         _characterRepo = characterRepo;
         _progressNotifier = progressNotifier;
         _taskProgress = taskProgress;
+        _featureFlags = featureFlags;
         _selector = selector;
         _db = db;
         _logger = logger;
@@ -51,6 +55,13 @@ public sealed class ChapterAutoPlanJob
 
     public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
     {
+        // RE S4-3: Feature Flag 控制开关
+        if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoChapterPlan, defaultValue: true))
+        {
+            _logger.LogInformation("[ChapterAutoPlan] Feature flag disabled, skip");
+            return;
+        }
+
         _logger.LogInformation("[ChapterAutoPlan] Start chapter={ChapterId}", chapterId);
 
         await ApplyUserLlmPreferenceAsync(userId);

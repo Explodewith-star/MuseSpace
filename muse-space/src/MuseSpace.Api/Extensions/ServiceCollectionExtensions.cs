@@ -1,6 +1,7 @@
 using Hangfire;
 using Hangfire.PostgreSql;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MuseSpace.Api.Hangfire;
 using MuseSpace.Api.Hubs;
@@ -15,10 +16,13 @@ using MuseSpace.Application.Abstractions.Prompt;
 using MuseSpace.Application.Abstractions.Skills;
 using MuseSpace.Application.Abstractions.Storage;
 using MuseSpace.Application.Abstractions.Suggestions;
+using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Application.Services;
 using MuseSpace.Application.Services.Agents;
 using MuseSpace.Application.Services.Drafting;
 using MuseSpace.Infrastructure.Agents;
+using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Drafting.Steps;
 using MuseSpace.Infrastructure.Features;
 using MuseSpace.Infrastructure.Jobs.Internal;
 using MuseSpace.Infrastructure.Llm;
@@ -77,10 +81,12 @@ public static class ServiceCollectionExtensions
         // 路由客户端作为 ILlmClient 的实现
         services.AddScoped<ILlmClient, RoutingLlmClient>();
 
-        // Prompt（有构造参数，手动注册）
+        // Prompt（有构造参数，手动注册；RE S4-2: 包装 MemoryCache）
         var promptsPath = Path.GetFullPath(
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "prompts"));
-        services.AddSingleton<IPromptTemplateProvider>(new FileSystemPromptTemplateProvider(promptsPath));
+        var innerProvider = new FileSystemPromptTemplateProvider(promptsPath);
+        services.AddSingleton<IPromptTemplateProvider>(sp =>
+            new CachedPromptTemplateProvider(innerProvider, sp.GetRequiredService<IMemoryCache>()));
         services.AddSingleton<IPromptTemplateRenderer, PromptTemplateRenderer>();
 
         // Data 路径配置（供本地文件存储使用，原著原始文件等）
@@ -133,8 +139,8 @@ public static class ServiceCollectionExtensions
         // ── Task progress service (统一后台任务跟踪) ─────────────────────────
         services.AddScoped<ITaskProgressService, TaskProgressService>();
 
-        // ── 草稿语义对齐验证器 ────────────────────────────────────────────────
-        services.AddScoped<SceneGoalAlignmentChecker>();
+        // ── 草稿语义对齐验证器（RE S2-10: 已被 Pipeline SemanticJudge 取代，保留旧注册以防其他路径使用） ──
+        // services.AddScoped<SceneGoalAlignmentChecker>();
 
         // ── 启动一次性数据迁移（拆分老 Consistency 类目） ──────────────────────
         services.AddHostedService<LegacyConsistencyCategoryMigrationHostedService>();
@@ -220,6 +226,18 @@ public static class ServiceCollectionExtensions
             .AddClasses(c => c.Where(t => t.Name.EndsWith("Job")))
                 .AsSelf()
                 .WithScopedLifetime());
+
+        // RE S2-1: Pipeline 框架注册
+        // IDraftPipelineStep 实现 → Scrutor 自动扫描
+        services.Scan(scan => scan
+            .FromAssemblyOf<ContractBuildStep>()
+            .AddClasses(c => c.AssignableTo<IDraftPipelineStep>())
+                .AsImplementedInterfaces()
+                .WithScopedLifetime());
+        services.AddScoped<DraftPipeline>();
+        services.AddScoped<SemanticJudge>();
+        services.AddScoped<DraftSummaryGrounder>();
+        services.AddSingleton<Application.Abstractions.Llm.ITokenCounter, SharpTokenCounter>();
 
         return services;
     }

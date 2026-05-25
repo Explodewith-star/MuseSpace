@@ -125,8 +125,8 @@ public sealed class CanonFactExtractionJob
                 return false;
             }
 
-            var nameToId = characters.GroupBy(c => c.Name)
-                .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.Ordinal);
+            // RE S4-5: 模糊角色名匹配
+            var charList = characters.ToList();
 
             int created = 0, updated = 0, invalidated = 0;
 
@@ -147,8 +147,8 @@ public sealed class CanonFactExtractionJob
                         StoryProjectId = projectId,
                         StoryOutlineId = chapter.StoryOutlineId,
                         FactType = f.FactType!,
-                        SubjectId = LookupId(f.SubjectName, nameToId),
-                        ObjectId = LookupId(f.ObjectName, nameToId),
+                        SubjectId = Helpers.CharacterNameMatcher.FindBestMatch(f.SubjectName, charList),
+                        ObjectId = Helpers.CharacterNameMatcher.FindBestMatch(f.ObjectName, charList),
                         FactKey = f.FactKey!,
                         FactValue = f.FactValue!,
                         SourceChapterId = chapterId,
@@ -225,9 +225,8 @@ public sealed class CanonFactExtractionJob
         }
     }
 
-    private static Guid? LookupId(string? name, Dictionary<string, Guid> map)
-        => string.IsNullOrWhiteSpace(name) ? null
-           : map.TryGetValue(name.Trim(), out var id) ? id : null;
+    private static Guid? LookupId(string? name, IReadOnlyList<Domain.Entities.Character> chars)
+        => Helpers.CharacterNameMatcher.FindBestMatch(name, chars);
 
     private async Task ApplyUserLlmPreferenceAsync(Guid? userId)
     {

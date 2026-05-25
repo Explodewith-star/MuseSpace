@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Agents;
+using MuseSpace.Application.Abstractions.Features;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Services.Agents;
@@ -22,6 +23,7 @@ public sealed class StyleConsistencyCheckJob
     private readonly IAgentRunner _agentRunner;
     private readonly IStyleProfileRepository _styleRepo;
     private readonly AgentSuggestionAppService _suggestionService;
+    private readonly IFeatureFlagService _featureFlags;
     private readonly LlmProviderSelector _selector;
     private readonly MuseSpaceDbContext _db;
     private readonly ILogger<StyleConsistencyCheckJob> _logger;
@@ -30,6 +32,7 @@ public sealed class StyleConsistencyCheckJob
         IAgentRunner agentRunner,
         IStyleProfileRepository styleRepo,
         AgentSuggestionAppService suggestionService,
+        IFeatureFlagService featureFlags,
         LlmProviderSelector selector,
         MuseSpaceDbContext db,
         ILogger<StyleConsistencyCheckJob> logger)
@@ -37,6 +40,7 @@ public sealed class StyleConsistencyCheckJob
         _agentRunner = agentRunner;
         _styleRepo = styleRepo;
         _suggestionService = suggestionService;
+        _featureFlags = featureFlags;
         _selector = selector;
         _db = db;
         _logger = logger;
@@ -52,6 +56,13 @@ public sealed class StyleConsistencyCheckJob
     /// <returns>true 表示检查流程成功完成，false 表示失败。</returns>
     public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, string draftText, Guid? userId)
     {
+        // RE S4-3: Feature Flag 控制开关
+        if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoStyleConsistency, defaultValue: true))
+        {
+            _logger.LogInformation("[StyleConsistency] Feature flag disabled, skip");
+            return true;
+        }
+
         if (string.IsNullOrWhiteSpace(draftText))
         {
             _logger.LogInformation("[StyleConsistency] Empty draft, skip");

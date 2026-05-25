@@ -18,7 +18,7 @@ namespace MuseSpace.Api.Hangfire;
 /// </summary>
 public sealed class BatchDraftRecoveryService : BackgroundService
 {
-    private const int MaxRecoveryCount = 2;
+    private const int MaxRecoveryCount = 5; // RE S4-4: 从 2 提高至 5，避免短暂抖动导致批量任务过早标记失败
     private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(60);
 
     private readonly IServiceScopeFactory _scopeFactory;

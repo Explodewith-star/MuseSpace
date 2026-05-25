@@ -154,9 +154,8 @@ public sealed class CharacterConsistencyCheckJob
                 WriteIndented = false,
             });
 
-            // 查找涉及的角色实体 ID（用于 TargetEntityId）
-            var matchedChar = characters.FirstOrDefault(c =>
-                string.Equals(c.Name, item.CharacterName, StringComparison.OrdinalIgnoreCase));
+            // RE S4-5: 模糊角色名匹配
+            var matchedCharId = Helpers.CharacterNameMatcher.FindBestMatch(item.CharacterName, characters);
 
             await _suggestionService.CreateAsync(
                 agentRunId: agentContext.RunId,
@@ -164,7 +163,7 @@ public sealed class CharacterConsistencyCheckJob
                 category: SuggestionCategories.CharacterConsistency,
                 title: $"角色冲突：{item.CharacterName} - {item.ConflictType}",
                 contentJson: contentJson,
-                targetEntityId: matchedChar?.Id);
+                targetEntityId: matchedCharId);
 
             _logger.LogDebug("[CharacterConsistency] Saved conflict for character {CharacterName}, severity {Severity}",
                 item.CharacterName, item.Severity);

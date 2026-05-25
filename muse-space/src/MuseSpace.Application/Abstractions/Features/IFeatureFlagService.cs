@@ -27,6 +27,12 @@ public static class FeatureFlagKeys
 
     /// <summary>原著导入完成后是否自动生成结局摘要与角色末态快照（Module E+）。</summary>
     public const string AutoNovelEndingSummary = "auto-novel-ending-summary";
+
+    /// <summary>RE S4-3: 草稿完成后是否自动跑文风一致性检查。</summary>
+    public const string AutoStyleConsistency = "auto-style-consistency";
+
+    /// <summary>RE S4-3: 是否自动生成章节写作计划字段。</summary>
+    public const string AutoChapterPlan = "auto-chapter-plan";
 }
 
 /// <summary>

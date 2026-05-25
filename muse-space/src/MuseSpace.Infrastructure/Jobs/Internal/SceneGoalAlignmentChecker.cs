@@ -5,9 +5,9 @@ namespace MuseSpace.Infrastructure.Jobs.Internal;
 
 /// <summary>
 /// 第2层防御：AI 驱动的语义对齐验证。
-/// 检测生成草稿的主场景/事件是否与 SceneGoal 描述一致。
-/// 比关键词匹配更可靠——能抓住"SceneGoal 说办公室日常，但草稿写了医院场景"这种语义偏离。
+/// RE S2-10: 已被 Pipeline 的 SemanticJudge + SemanticJudgeStep 取代。
 /// </summary>
+[Obsolete("RE S2-10: 使用 SemanticJudge + SemanticJudgeStep 替代")]
 public sealed class SceneGoalAlignmentChecker
 {
     private readonly ILlmClient _llmClient;

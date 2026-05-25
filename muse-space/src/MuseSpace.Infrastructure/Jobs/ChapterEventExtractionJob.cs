@@ -115,9 +115,8 @@ public sealed class ChapterEventExtractionJob
                 return false;
             }
 
-            // 角色名 -> Id 映射（大小写敏感名匹配，找不到的角色名忽略）
-            var nameToId = characters.GroupBy(c => c.Name)
-                .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.Ordinal);
+            // RE S4-5: 模糊角色名匹配
+            var charList = characters.ToList();
 
             var entities = (output.Events ?? new List<EventItem>())
                 .Where(e => !string.IsNullOrWhiteSpace(e.EventType) && !string.IsNullOrWhiteSpace(e.EventText))
@@ -129,8 +128,8 @@ public sealed class ChapterEventExtractionJob
                     Order = e.Order > 0 ? e.Order : idx + 1,
                     EventType = e.EventType!.Trim(),
                     EventText = e.EventText!.Trim(),
-                    ActorCharacterIds = ResolveIds(e.ActorNames, nameToId),
-                    TargetCharacterIds = ResolveIds(e.TargetNames, nameToId),
+                    ActorCharacterIds = Helpers.CharacterNameMatcher.ResolveIds(e.ActorNames, charList),
+                    TargetCharacterIds = Helpers.CharacterNameMatcher.ResolveIds(e.TargetNames, charList),
                     Location = e.Location,
                     TimePoint = e.TimePoint,
                     Importance = string.IsNullOrWhiteSpace(e.Importance) ? "Medium" : e.Importance,

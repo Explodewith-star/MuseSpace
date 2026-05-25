@@ -276,6 +276,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("Conflict")
                         .HasColumnType("text");
 
+                    b.Property<string>("ContractSnapshot")
+                        .HasColumnType("text");
+
                     b.Property<string>("DraftSummary")
                         .HasColumnType("text");
 

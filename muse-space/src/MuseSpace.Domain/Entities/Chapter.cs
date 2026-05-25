@@ -36,6 +36,11 @@ public class Chapter
     public string? DraftSummary { get; set; }
 
     /// <summary>
+    /// RE S1: 生成时的 ChapterContract JSON 快照，用于事后审计与回溯。
+    /// </summary>
+    public string? ContractSnapshot { get; set; }
+
+    /// <summary>
     /// 导入来源的大纲建议 ID（由 OutlineSuggestionApplier 设置）。
     /// 用于在撤回/删除大纲时级联删除此章节。
     /// </summary>

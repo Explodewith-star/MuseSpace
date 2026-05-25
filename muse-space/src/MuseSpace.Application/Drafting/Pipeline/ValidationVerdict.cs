@@ -1,0 +1,29 @@
+namespace MuseSpace.Application.Drafting.Pipeline;
+
+/// <summary>
+/// RE S3-1: SemanticJudge 多维度验证结果。
+/// </summary>
+public sealed class ValidationVerdict
+{
+    /// <summary>各维度评分</summary>
+    public IReadOnlyList<DimensionScore> Scores { get; init; } = [];
+
+    /// <summary>整体加权平均分 (0-1)</summary>
+    public double OverallScore { get; init; }
+
+    /// <summary>是否通过（所有 Blocker 维度均达标 + overall ≥ 0.7）</summary>
+    public bool Passed { get; init; }
+
+    /// <summary>修复指令（当 0.4 ≤ overall < 0.7 时由 Judge 生成）</summary>
+    public string? RepairInstruction { get; init; }
+
+    /// <summary>违规证据摘要</summary>
+    public string? ViolationEvidence { get; init; }
+}
+
+/// <summary>单个维度的评分结果</summary>
+public sealed record DimensionScore(
+    string DimensionName,
+    double Score,
+    bool IsBlocker,
+    string? Evidence);

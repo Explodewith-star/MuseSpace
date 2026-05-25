@@ -86,7 +86,8 @@ public sealed class SceneDraftSkill : ISkill
                 ["conflict"] = storyContext.Conflict ?? string.Empty,
                 ["emotion_curve"] = storyContext.EmotionCurve ?? string.Empty,
                 ["chapter_boundary"] = request.Parameters.GetValueOrDefault("ChapterBoundary", string.Empty),
-                ["reserved_future_beats"] = request.Parameters.GetValueOrDefault("ReservedFutureBeats", string.Empty),
+                // RE S0-1: FutureBeats 不再注入 Prompt（仅供验证器使用）
+                ["reserved_future_beats"] = string.Empty,
                 ["novel_context"] = storyContext.NovelContextSnippets.Count > 0
                     ? string.Join("\n\n---\n\n", storyContext.NovelContextSnippets)
                     : string.Empty,

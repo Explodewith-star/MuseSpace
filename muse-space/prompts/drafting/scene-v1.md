@@ -21,7 +21,7 @@ PRIORITY ORDER (highest → lowest):
 2. Chapter Boundary + Reveal Level → what this chapter must STOP before
 3. Recent Summaries + Timeline Events → what already happened (do NOT repeat or contradict)
 4. Character Cards + World Rules → personality/behavior constraints ONLY; if a concept appears here but NOT in Scene Goal, do NOT introduce it in this chapter
-5. Outline Summary + Future Reserved Beats → background direction ONLY; NEVER use as plot source for this chapter
+5. Outline Summary → background direction ONLY; NEVER use as plot source for this chapter
 
 FORBIDDEN narrative techniques for this chapter (unless Scene Goal explicitly requests them):
 - Do NOT use "in medias res" (starting from a future dramatic moment)
@@ -109,9 +109,6 @@ Reference strength: {{reference_strength}}
 **Chapter Boundary:**
 {{chapter_boundary}}
 
-**Future Chapter Reserved Beats (forbidden to unfold in this chapter):**
-{{reserved_future_beats}}
-
 **Conflict:**
 {{conflict}}
 
@@ -131,9 +128,9 @@ Use the above information as your creative context. Focus on the scene goal and 
 
 Recent summaries, timelines, immutable facts, and original references are constraints only; they must not override the current chapter's number, title, goal, summary, conflict, or must-hit points.
 
-Treat Chapter Boundary and Future Chapter Reserved Beats as a save-time acceptance contract. If the draft would naturally progress into any reserved future beat, stop earlier and end on tension, hesitation, aftermath, or an unresolved beat inside the current chapter.
+Treat Chapter Boundary as a save-time acceptance contract. If the draft would naturally progress beyond the scope described in Scene Goal, stop earlier and end on tension, hesitation, aftermath, or an unresolved beat inside the current chapter.
 
-If a future event, location, monster/ghost entity, death, fight, pursuit, rule explanation, or dimensional transition is not explicitly required by the current Scene Goal or must-hit points, keep it out of this chapter. You may foreshadow it only through ambiguous sensory details.
+If an event, location, entity, death, fight, pursuit, rule explanation, or dimensional transition is not explicitly required by the current Scene Goal or must-hit points, keep it out of this chapter. You may foreshadow it only through ambiguous sensory details.
 
 The current chapter reference, if provided, is soft guidance for this chapter only. Use it only to understand the selected dimension such as emotion, dialogue, rhythm, style texture, scene structure, or interaction tension. Do not copy, paraphrase, rewrite, transplant, or imitate its concrete sentences, unique expressions, plot beats, or distinctive structure. If it conflicts with established project facts, chapter goals, character cards, or world rules, ignore the reference and follow the project facts.
 
