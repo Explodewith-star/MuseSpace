@@ -1,10 +1,19 @@
 # MuseSpace 文档索引
 
-## 快速开始
+## 网页使用
 
-- [GettingStarted.md](GettingStarted.md) — 本地开发环境搭建
-- [WorkflowGuide.md](WorkflowGuide.md) — 开发工作流程指南
-- [PromptConvention.md](PromptConvention.md) — Prompt 模板规范
+- [创作入门](WorkflowGuide.md) — 从创建项目到导出第一章。
+- [项目、大纲与创作资料](user/项目大纲与创作资料.md) — 了解章节、角色池、设定和故事记忆如何组织。
+- [原著导入与续写](user/原著导入与续写.md) — 上传索引、审核资料和开始衍生创作。
+- [任务进度与常见问题](user/任务进度与常见问题.md) — 查看进度、批量生成、重试与导出。
+
+## 本地开发
+
+- [本地开发快速开始](GettingStarted.md) — 准备数据库、运行迁移并启动前后端。
+- [前端开发规范](../../muse-space-web/docs/frontend-guide.md) — 组件、样式和 API 封装约定。
+- [章节草稿 API 与排查](plan/RE/02-DraftGenerationUserGuide.md) — 生成、修改、定稿、导出和批量任务接口。
+- [EF Core 迁移规范](EF-MigrationGuide.md) — 数据库迁移的生成、检查和应用。
+- [Prompt 模板规范](PromptConvention.md) — Prompt 文件的结构与命名约定。
 
 ## 部署
 
@@ -13,12 +22,12 @@
 - [deployment/deployment.md](deployment/deployment.md) — 首次部署指南（GitHub Actions + ghcr.io）
 - [deployment/deployment-ssh.md](deployment/deployment-ssh.md) — SSH 直推部署方案（备选）
 
-## 开发计划
+## 开发计划与历史设计
 
 - [DevelopmentPlan.md](DevelopmentPlan.md) — 总体开发路线
 - [Phase2-Plan.md](Phase2-Plan.md) — 第二阶段计划
 - [Phase3-Plan.md](Phase3-Plan.md) — 第三阶段计划
-- [plan/](plan/) — 分阶段任务清单
+- [分阶段任务清单](plan/README.md)
   - [综合计划大纲.md](plan/综合计划大纲.md)
   - [阶段A — 最小可运行底座](plan/阶段A-最小可运行底座任务清单.md)
   - [阶段B — 原著导入与基础记忆流水线](plan/阶段B-原著导入与基础记忆流水线任务清单.md)
@@ -43,7 +52,7 @@
 
 ## 导出与资产化
 
-- [导入作品与优化.md](导入作品与优化.md)
+- [原著导入优化实现记录](导入作品与优化.md)
 - [exportPlan/](exportPlan/) — 导入资产化与大纲设计
   - [导入资产化与大纲章节一体化实现方案.md](exportPlan/MuseSpace-导入资产化与大纲章节一体化实现方案.md)
   - [导入资产与大纲设计具体实现计划.md](exportPlan/MuseSpace-导入资产与大纲设计具体实现计划.md)
