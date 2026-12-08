@@ -1,5 +1,9 @@
 # MuseSpace 部署指南
 
+> ⚠️ **服务器现状请以 [server-handbook.md](./server-handbook.md) 为准。** 本文是早期的首次部署指南，其中的部分内容已过时：
+> - 服务器部署目录已是 `~/musespace/code/muse-space/deployment`，且 ghcr.io 镜像为**私有**，服务器需 `docker login ghcr.io` 才能拉取；
+> - 国内服务器直连 ghcr.io / GitHub 很慢，已部署代理，拉代码和镜像的写法见手册第 5 节。
+
 > 目标服务器：`152.136.11.140`（腾讯云 Docker CE，ubuntu 用户）  
 > 部署完成后访问地址：`http://152.136.11.140`
 

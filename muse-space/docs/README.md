@@ -8,8 +8,10 @@
 
 ## 部署
 
-- [deployment.md](../deployment/docs/deployment.md) — 生产部署指南（GitHub Actions + ghcr.io）
-- [deployment-ssh.md](../deployment/docs/deployment-ssh.md) — SSH 直推部署方案（备选）
+- [deployment/README.md](deployment/README.md) — 部署与服务器文档总览
+- [deployment/server-handbook.md](deployment/server-handbook.md) — ★ 服务器对接手册（服务器信息、发布流程、代理加速、排查）
+- [deployment/deployment.md](deployment/deployment.md) — 首次部署指南（GitHub Actions + ghcr.io）
+- [deployment/deployment-ssh.md](deployment/deployment-ssh.md) — SSH 直推部署方案（备选）
 
 ## 开发计划
 
