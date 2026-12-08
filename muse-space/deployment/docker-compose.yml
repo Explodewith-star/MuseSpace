@@ -24,8 +24,8 @@ services:
       - Auth__JwtSecret=${AUTH_JWT_SECRET}
       - Auth__UserTokenExpiryDays=${AUTH_USER_TOKEN_EXPIRY_DAYS:-7}
       - Auth__AdminTokenExpiryHours=${AUTH_ADMIN_TOKEN_EXPIRY_HOURS:-24}
-      - Admin__PhoneNumber=${ADMIN_PHONE_NUMBER}
-      - Admin__PasswordHash=${ADMIN_PASSWORD_HASH}
+      - Admin__PhoneNumber=${ADMIN_PHONE_NUMBER:-}
+      - Admin__PasswordHash=${ADMIN_PASSWORD_HASH:-}
     volumes:
       - ./logs:/app/logs
       - musespace-data:/data # 原著文件等用户数据持久化

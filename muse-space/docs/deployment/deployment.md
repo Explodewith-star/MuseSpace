@@ -106,7 +106,7 @@ AUTH_JWT_SECRET=YOUR_RANDOM_32PLUS_CHAR_SECRET
 AUTH_USER_TOKEN_EXPIRY_DAYS=7
 AUTH_ADMIN_TOKEN_EXPIRY_HOURS=24
 
-# ── 管理员账号（首次部署可先留空，见下方说明）────────────────────────────────
+# ── 管理员账号（仅首次初始化或迁移旧账号时填写）────────────────────────────────
 ADMIN_PHONE_NUMBER=
 ADMIN_PASSWORD_HASH=
 ```
@@ -115,30 +115,12 @@ ADMIN_PASSWORD_HASH=
 
 ---
 
-#### 首次配置管理员账号（首次部署后执行一次）
+#### 首次初始化或迁移管理员账号
 
-`ADMIN_PHONE_NUMBER` 和 `ADMIN_PASSWORD_HASH` 首次留空也可以启动，按以下步骤获取密码哈希后再填回：
-
-```bash
-# 1. 先启动服务（ADMIN_* 留空时跳过初始化，不影响启动）
-docker compose up -d
-
-# 2. 触发一次 admin-login，后端会在日志中打印 BCrypt 哈希
-curl -X POST http://localhost/api/auth/admin-login \
-  -H "Content-Type: application/json" \
-  -d '{"phoneNumber":"你的手机号","password":"你想设置的密码"}'
-
-# 3. 查日志拿到哈希
-docker compose logs api --tail=20
-
-# 4. 把哈希填回 .env
-nano .env
-# ADMIN_PHONE_NUMBER=你的手机号
-# ADMIN_PASSWORD_HASH=$2a$11$xxxxxx...（日志里输出的那串）
-
-# 5. 重启让配置生效
-docker compose up -d
-```
+1. 部署更新前，按[数据库迁移说明](#七数据库迁移说明)为目标数据库应用 `AddUserPasswordHash` 迁移。
+2. 在负责迁移的实例中保留已有的 `ADMIN_PHONE_NUMBER` 和 `ADMIN_PASSWORD_HASH`。新环境可离线生成 BCrypt 哈希后提供这两项。在 Compose 的 `.env` 中使用单引号包裹哈希，保留其中的 `$` 字符。
+3. 启动服务，在网页输入管理员手机号，按提示输入原密码。成功登录后，哈希写入数据库，已有账号保留原用户 ID。
+4. 删除实例配置中的两项旧设置，重建 API 容器并再次登录验证。连接同一个数据库的实例会使用这份数据库记录。`AUTH_JWT_SECRET` 仍按部署配置提供。
 
 ---
 

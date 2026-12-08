@@ -295,6 +295,7 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.PhoneNumber).HasMaxLength(20).IsRequired();
             entity.HasIndex(e => e.PhoneNumber).IsUnique();
             entity.Property(e => e.Role).HasMaxLength(10).IsRequired().HasDefaultValue("User");
+            entity.Property(e => e.PasswordHash).HasMaxLength(255);
         });
 
         // ── UserLlmPreference ─────────────────────────────────────────────────

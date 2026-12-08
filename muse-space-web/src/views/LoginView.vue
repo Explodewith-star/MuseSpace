@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, watch } from 'vue'
+import { isAxiosError } from 'axios'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/store/modules/auth'
 import { useToast } from '@/composables/useToast'
@@ -17,9 +18,15 @@ const loading = ref(false)
 const phoneError = ref('')
 const passwordError = ref('')
 
-const isAdminPhone = computed(() => phoneNumber.value.trim() === '15236282685')
+watch(phoneNumber, () => {
+  showAdminLogin.value = false
+  password.value = ''
+  passwordError.value = ''
+})
 
 async function handleLogin() {
+  if (loading.value) return
+
   phoneError.value = ''
   passwordError.value = ''
 
@@ -29,19 +36,15 @@ async function handleLogin() {
     return
   }
 
-  // 管理员手机号第一次点击：展示密码框
-  if (isAdminPhone.value && !showAdminLogin.value) {
-    showAdminLogin.value = true
+  const adminLoginRequired = showAdminLogin.value
+  if (adminLoginRequired && !password.value) {
+    passwordError.value = '请输入管理员密码'
     return
   }
 
   loading.value = true
   try {
-    if (isAdminPhone.value) {
-      if (!password.value) {
-        passwordError.value = '请输入管理员密码'
-        return
-      }
+    if (adminLoginRequired) {
       await authStore.loginAsAdmin({ phoneNumber: phone, password: password.value })
       toast.success('管理员登录成功')
     } else {
@@ -50,13 +53,17 @@ async function handleLogin() {
     }
     router.push('/projects')
   } catch (err: unknown) {
-    // 提取后端返回的错误信息，在表单字段中展示
-    type AxiosLike = { response?: { data?: { errorMessage?: string } }; message?: string }
-    const axiosErr = err as AxiosLike
-    const msg = axiosErr?.response?.data?.errorMessage
-      ?? (err instanceof Error && err.message ? err.message : null)
-      ?? '登录失败，请稍后重试'
-    if (isAdminPhone.value) {
+    const response = isAxiosError<{ errorMessage?: string }>(err) ? err.response : undefined
+    if (!adminLoginRequired && response?.status === 403) {
+      showAdminLogin.value = true
+      return
+    }
+
+    const msg =
+      response?.data?.errorMessage ??
+      (err instanceof Error && err.message ? err.message : null) ??
+      '登录失败，请稍后重试'
+    if (adminLoginRequired) {
       passwordError.value = msg
     } else {
       phoneError.value = msg
@@ -95,8 +102,9 @@ function continueAsGuest() {
             v-model="phoneNumber"
             label="手机号"
             placeholder="请输入手机号"
-            prefixIcon="i-lucide-smartphone"
+            prefix-icon="i-lucide-smartphone"
             :error="phoneError"
+            :disabled="loading"
             @keyup.enter="handleLogin"
           />
 
@@ -107,24 +115,20 @@ function continueAsGuest() {
               type="password"
               label="管理员密码"
               placeholder="请输入管理员密码"
-              prefixIcon="i-lucide-lock"
+              prefix-icon="i-lucide-lock"
               :error="passwordError"
+              :disabled="loading"
               @keyup.enter="handleLogin"
             />
           </Transition>
 
-          <AppButton
-            class="login-btn"
-            size="lg"
-            :loading="loading"
-            @click="handleLogin"
-          >
+          <AppButton class="login-btn" size="lg" :loading="loading" @click="handleLogin">
             <template v-if="!loading">
-              <i v-if="isAdminPhone && !showAdminLogin" class="i-lucide-shield" />
+              <i v-if="showAdminLogin" class="i-lucide-shield" />
               <i v-else class="i-lucide-log-in" />
             </template>
             <span v-if="loading">登录中...</span>
-            <span v-else-if="isAdminPhone && !showAdminLogin">以管理员身份继续</span>
+            <span v-else-if="showAdminLogin">管理员登录</span>
             <span v-else>登录</span>
           </AppButton>
         </div>

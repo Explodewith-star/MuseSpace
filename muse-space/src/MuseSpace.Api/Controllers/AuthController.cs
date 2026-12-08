@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using MuseSpace.Contracts.Auth;
 using MuseSpace.Contracts.Common;
+using MuseSpace.Domain.Entities;
 using MuseSpace.Infrastructure.Persistence;
 
 namespace MuseSpace.Api.Controllers;
@@ -15,8 +16,7 @@ namespace MuseSpace.Api.Controllers;
 [Route("api/auth")]
 public class AuthController(
     MuseSpaceDbContext db,
-    IConfiguration configuration,
-    ILogger<AuthController> logger) : ControllerBase
+    IConfiguration configuration) : ControllerBase
 {
     // ── 普通用户登录（白名单手机号） ──────────────────────────────────────────
     [HttpPost("login")]
@@ -29,6 +29,9 @@ public class AuthController(
             return BadRequest(ApiResponse<LoginResponse>.Fail("手机号不能为空"));
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.PhoneNumber == phone, ct);
+        if (user?.Role == "Admin" || IsConfiguredAdmin(phone))
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<LoginResponse>.Fail("管理员账号需要密码"));
+
         if (user is null)
             return Unauthorized(ApiResponse<LoginResponse>.Fail("手机号未授权，请联系管理员添加"));
 
@@ -61,35 +64,12 @@ public class AuthController(
         if (string.IsNullOrEmpty(phone) || string.IsNullOrEmpty(password))
             return BadRequest(ApiResponse<LoginResponse>.Fail("手机号和密码不能为空"));
 
-        var adminPhone = configuration["Admin:PhoneNumber"];
-        var passwordHash = configuration["Admin:PasswordHash"];
-
-        // 如果是占位符，说明尚未初始化，打印哈希帮助配置
-        if (string.IsNullOrEmpty(passwordHash) || passwordHash == "__BCRYPT_PLACEHOLDER__")
-        {
-            var hash = BCrypt.Net.BCrypt.HashPassword(password, BCrypt.Net.BCrypt.GenerateSalt(12));
-            logger.LogWarning(
-                "管理员密码哈希尚未配置，请将以下哈希填入 appsettings.Development.json 的 Admin:PasswordHash：\n{Hash}",
-                hash);
-            return StatusCode(503, ApiResponse<LoginResponse>.Fail(
-                "管理员尚未初始化，请检查后端日志获取密码哈希并填入配置文件"));
-        }
-
-        if (phone != adminPhone || !BCrypt.Net.BCrypt.Verify(password, passwordHash))
-            return Unauthorized(ApiResponse<LoginResponse>.Fail("手机号或密码错误"));
-
         var admin = await db.Users.FirstOrDefaultAsync(u => u.PhoneNumber == phone, ct);
-        if (admin is null)
-        {
-            // 管理员账号不存在则自动创建
-            admin = new Domain.Entities.User
-            {
-                PhoneNumber = phone,
-                Role = "Admin",
-                CreatedAt = DateTime.UtcNow
-            };
-            db.Users.Add(admin);
-        }
+        if (admin?.PasswordHash is null && IsConfiguredAdmin(phone))
+            admin = await MigrateConfiguredAdminAsync(admin, phone, password, ct);
+
+        if (admin is null || admin.Role != "Admin" || !VerifyPassword(password, admin.PasswordHash))
+            return Unauthorized(ApiResponse<LoginResponse>.Fail("手机号或密码错误"));
 
         admin.LastLoginAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
@@ -106,6 +86,47 @@ public class AuthController(
             PhoneNumber = admin.PhoneNumber,
             ExpiresAt = expiresAt
         }));
+    }
+
+    // 查询手机号是否匹配待迁移的管理员配置。
+    private bool IsConfiguredAdmin(string phone) => phone == configuration["Admin:PhoneNumber"]?.Trim();
+
+    // 在旧密码通过校验后保存哈希，已有数据库哈希由条件更新保护。
+    private async Task<User?> MigrateConfiguredAdminAsync(User? admin, string phone, string password, CancellationToken ct)
+    {
+        var legacyHash = configuration["Admin:PasswordHash"];
+        if (!VerifyPassword(password, legacyHash))
+            return null;
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO users ("Id", "PhoneNumber", "Role", "PasswordHash", "CreatedAt")
+            VALUES ({Guid.NewGuid()}, {phone}, 'Admin', {legacyHash}, {DateTime.UtcNow})
+            ON CONFLICT ("PhoneNumber") DO UPDATE
+            SET "Role" = EXCLUDED."Role", "PasswordHash" = EXCLUDED."PasswordHash"
+            WHERE users."PasswordHash" IS NULL
+            """, ct);
+
+        if (admin is null)
+            return await db.Users.FirstOrDefaultAsync(u => u.PhoneNumber == phone, ct);
+
+        await db.Entry(admin).ReloadAsync(ct);
+        return admin;
+    }
+
+    // 校验 BCrypt 密码，配置缺失或哈希损坏时拒绝登录。
+    private static bool VerifyPassword(string password, string? hash)
+    {
+        if (hash is not { Length: 60 } || !hash.StartsWith("$2", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            return BCrypt.Net.BCrypt.Verify(password, hash);
+        }
+        catch (Exception ex) when (ex is SaltParseException or ArgumentException or FormatException)
+        {
+            return false;
+        }
     }
 
     // ── 验证当前 Token ────────────────────────────────────────────────────────

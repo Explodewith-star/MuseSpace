@@ -44,9 +44,11 @@ docker exec musespace-postgres pg_isready -U musespace -d musespace_dev
 | 游客首章草稿和其他默认走 DeepSeek 的后台生成 | `DeepSeek:ApiKey`，可按需设置 `DeepSeek:BaseUrl`、`DeepSeek:ModelName`。 |
 | 使用 OpenRouter 生成 | `Llm:BaseUrl`、`Llm:ApiKey`、`Llm:ModelName`。登录用户可以在用户菜单保存模型偏好。 |
 | 原著向量索引 | `Embedding:ApiKey`。默认向量模型为 `BAAI/bge-m3`，向量维度须与数据库的 1024 维匹配。 |
-| 管理员登录 | `Admin:PhoneNumber`、`Admin:PasswordHash`。管理员可以开通普通用户。 |
+| 管理员登录 | 已初始化的账号由数据库校验。首次初始化或迁移旧账号时，通过 User Secrets 提供 `Admin:PhoneNumber` 和 `Admin:PasswordHash`，并用现有密码成功登录一次。 |
 
 开发环境可先验证项目、章节和手工定稿导出，再补充模型配置验证 AI 功能。
+
+管理员哈希写入共享数据库后，连接同一数据库的其他实例可以直接用原密码登录。验证迁移成功后，可从本机配置清理这两项旧设置。
 
 ## 4. 应用迁移并启动 API
 
