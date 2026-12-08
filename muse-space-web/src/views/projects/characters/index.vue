@@ -19,7 +19,6 @@ const projectId = route.params.id as string
 const {
   outlines,
   currentOutlineId,
-  currentOutline,
   switchOutline,
   characters,
   loading,

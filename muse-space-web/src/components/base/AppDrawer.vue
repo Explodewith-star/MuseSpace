@@ -25,10 +25,6 @@ function minimize() {
   minimized.value = true
 }
 
-function restore() {
-  minimized.value = false
-}
-
 // 外部关闭时重置 minimized
 watch(
   () => props.modelValue,

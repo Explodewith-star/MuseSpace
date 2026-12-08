@@ -636,7 +636,13 @@ function roleColor(role?: string) {
           placeholder="选择定位"
           label="身份定位"
         />
-        <AppInput v-model.number="createForm.age" label="年龄" type="number" placeholder="如：18" />
+        <AppInput
+          :model-value="createForm.age?.toString() ?? ''"
+          label="年龄"
+          type="number"
+          placeholder="如：18"
+          @update:model-value="(v: string) => (createForm.age = v ? Number(v) : undefined)"
+        />
         <AppTextarea
           v-model="createForm.personalitySummary"
           label="性格概述"

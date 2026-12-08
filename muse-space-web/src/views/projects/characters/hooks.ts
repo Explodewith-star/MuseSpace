@@ -248,13 +248,6 @@ export function initCharactersState() {
   }
 
   // ── 各 mode 角色总数（用于 tab badge） ─────────────────────
-  const ALL_GEN_MODES = [
-    'Original',
-    'ContinueFromOriginal',
-    'SideStoryFromOriginal',
-    'ExpandOrRewrite',
-  ] as const
-
   const modeCharCounts = ref<Record<string, number>>({
     Original: 0,
     ContinueFromOriginal: 0,

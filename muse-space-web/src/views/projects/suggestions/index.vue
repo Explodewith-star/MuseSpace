@@ -25,7 +25,7 @@ import {
   parseOutlineVolumes,
   isExtractedAsset,
 } from './utils'
-import type { AgentSuggestionResponse, SuggestionStatus } from '@/types/models'
+import type { AgentSuggestionResponse } from '@/types/models'
 
 const route = useRoute()
 const router = useRouter()

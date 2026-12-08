@@ -70,7 +70,9 @@ export const SEVERITY_VARIANTS: Record<
   low: 'muted',
 }
 
-export function parseContentJson(raw: string): Record<string, unknown> {
+// contentJson 结构随 category 变化，模板按字段动态访问
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function parseContentJson(raw: string): Record<string, any> {
   try {
     return JSON.parse(raw)
   } catch {
