@@ -37,26 +37,26 @@ public sealed class LegacyConsistencyCategoryMigrationHostedService : IHostedSer
             {
                 // 文风偏离 → StyleConsistency
                 var styleAffected = await ctx.Database.ExecuteSqlRawAsync(
-                    "UPDATE agent_suggestions SET category = 'StyleConsistency' " +
-                    "WHERE category = 'Consistency' AND title LIKE '文风偏离%'",
+                    "UPDATE agent_suggestions SET \"Category\" = 'StyleConsistency' " +
+                    "WHERE \"Category\" = 'Consistency' AND \"Title\" LIKE '文风偏离%'",
                     ct);
 
                 // 大纲冲突 → OutlineConsistency
                 var outlineAffected = await ctx.Database.ExecuteSqlRawAsync(
-                    "UPDATE agent_suggestions SET category = 'OutlineConsistency' " +
-                    "WHERE category = 'Consistency' AND title LIKE '大纲%冲突：%'",
+                    "UPDATE agent_suggestions SET \"Category\" = 'OutlineConsistency' " +
+                    "WHERE \"Category\" = 'Consistency' AND \"Title\" LIKE '大纲%冲突：%'",
                     ct);
 
                 // 其余 Consistency → WorldRuleConsistency
                 var worldAffected = await ctx.Database.ExecuteSqlRawAsync(
-                    "UPDATE agent_suggestions SET category = 'WorldRuleConsistency' " +
-                    "WHERE category = 'Consistency'",
+                    "UPDATE agent_suggestions SET \"Category\" = 'WorldRuleConsistency' " +
+                    "WHERE \"Category\" = 'Consistency'",
                     ct);
 
                 // Character 类目里的角色冲突建议 → CharacterConsistency
                 var charAffected = await ctx.Database.ExecuteSqlRawAsync(
-                    "UPDATE agent_suggestions SET category = 'CharacterConsistency' " +
-                    "WHERE category = 'Character' AND title LIKE '角色冲突：%'",
+                    "UPDATE agent_suggestions SET \"Category\" = 'CharacterConsistency' " +
+                    "WHERE \"Category\" = 'Character' AND \"Title\" LIKE '角色冲突：%'",
                     ct);
 
                 _logger.LogInformation(
