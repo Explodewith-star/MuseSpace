@@ -13,9 +13,9 @@
 
 ### 查询结果
 
-章节 API 的 `status` 是整数。常用值为 `0`（计划中）、`1`（草稿中）、`3`（已定稿）、`4`（待审查）。`draftText` 和 `finalText` 提供正文，`summary` 是章节概要。生成摘要由服务器内部保存，供后续章节组装上下文。
+章节 API 的 `status` 是整数。常用值为 `0`（计划中）、`1`（草稿中）、`3`（已定稿）、`4`（草稿待复核）。`draftText` 和 `finalText` 提供正文，`summary` 是章纲概要，详情响应的 `draftSummary` 来自草稿正文。
 
-草稿语义验证达到终止条件时，任务会把章节标记为 `4` 并清空草稿。应检查本章目标、出场角色、时间边界、上一章衔接和信息揭示范围，然后重新生成。模型调用或契约校验出错时，也可能保留原章节状态，此时查看任务失败信息。
+草稿未通过语义校验时，任务会报告失败并保留原草稿。章节原本没有草稿时会显示草稿待复核。检查本章目标、出场角色、时间边界、上一章衔接和信息揭示范围后重新生成。模型调用或契约校验出错时，查看任务失败信息。
 
 字段以 [`ChapterResponse`](../../../src/MuseSpace.Contracts/Chapters/ChapterResponse.cs)、[`GenerateChapterDraftRequest`](../../../src/MuseSpace.Contracts/Chapters/GenerateChapterDraftRequest.cs) 和 [`ContractBuilder`](../../../src/MuseSpace.Infrastructure/Drafting/ContractBuilder.cs) 为准。
 
@@ -23,7 +23,7 @@
 
 调用 `POST /api/projects/{projectId}/chapters/{chapterId}/adopt-draft`，默认无需覆盖参数。定稿已有内容时接口返回 HTTP 409，响应 `data` 包含 `previousFinalLength` 和 `draftLength`。作者明确确认后，以 `{"overrideExisting":true}` 重试。成功后草稿保留，章节进入已定稿状态。
 
-导出使用 `GET /api/projects/{projectId}/export`。可传 `format=md` 或 `format=txt`、`storyOutlineId`、`from` 和 `to`。默认 `onlyFinal=true`，只选取已定稿且定稿正文非空的章节。需要草稿作为后备时同时传 `onlyFinal=false&includeDraft=true`。
+导出使用 `GET /api/projects/{projectId}/export`。可传 `format=md` 或 `format=txt`、`storyOutlineId`、`from` 和 `to`，也可传 `chapterId` 导出指定章节。默认 `onlyFinal=true`，只选取已定稿且定稿正文非空的章节。需要草稿作为后备时同时传 `onlyFinal=false&includeDraft=true`。
 
 ## 批量草稿
 

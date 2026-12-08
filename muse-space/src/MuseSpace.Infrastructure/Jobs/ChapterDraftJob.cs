@@ -53,7 +53,7 @@ public sealed class ChapterDraftJob
         _logger = logger;
     }
 
-    public async Task ExecuteAsync(
+    public async Task<bool> ExecuteAsync(
         Guid projectId,
         Guid chapterId,
         Guid? userId,
@@ -78,7 +78,7 @@ public sealed class ChapterDraftJob
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在");
                 await _taskProgress.FailAsync(bgTaskId, "章节不存在");
-                return;
+                return false;
             }
 
             var outline = await _outlineRepo.GetByIdAsync(projectId, chapter.StoryOutlineId)
@@ -123,7 +123,7 @@ public sealed class ChapterDraftJob
 
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, reason);
                 await _taskProgress.FailAsync(bgTaskId, reason);
-                return;
+                return false;
             }
 
             // ── 记录生成日志 ──
@@ -170,12 +170,14 @@ public sealed class ChapterDraftJob
                 BackgroundJob.Enqueue<CanonFactExtractionJob>(
                     j => j.ExecuteAsync(projectId, chapterId, userId));
             }
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[ChapterDraft] Unexpected error");
             await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "草稿生成发生意外错误");
             await _taskProgress.FailAsync(bgTaskId, "草稿生成发生意外错误");
+            return false;
         }
     }
 

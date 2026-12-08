@@ -237,13 +237,13 @@ public sealed class BatchChapterDraftJob
                     await RefreshHeartbeatAsync(run, runItem);
 
                     // 直接同步调用 ChapterDraftJob，不入队（保证顺序）；skipEnqueue=true 避免后处理被重复入队
-                    await _chapterDraftJob.ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId, skipEnqueue: true);
+                    var draftSucceeded = await _chapterDraftJob.ExecuteAsync(
+                        run.StoryProjectId, chapter.Id, run.UserId, skipEnqueue: true);
 
-                    // 重新拉取章节判断是否真的写入了 DraftText（ChapterDraftJob 失败时不抛异常，只 NotifyFailed）
-                    var refreshed = await _db.Chapters.AsNoTracking()
-                        .FirstOrDefaultAsync(c => c.Id == chapter.Id);
-                    if (refreshed is null
-                        || (refreshed.Status != ChapterStatus.Drafting && string.IsNullOrWhiteSpace(refreshed.DraftText)))
+                    var refreshed = draftSucceeded
+                        ? await _db.Chapters.AsNoTracking().FirstOrDefaultAsync(c => c.Id == chapter.Id)
+                        : null;
+                    if (string.IsNullOrWhiteSpace(refreshed?.DraftText))
                     {
                         if (runItem != null)
                         {
@@ -257,7 +257,7 @@ public sealed class BatchChapterDraftJob
                     }
 
                     // 步骤 3：同步后处理 — 确保下一章生成时能读到本章的上下文资产
-                    var draftText = refreshed.DraftText!;
+                    var draftText = refreshed.DraftText;
                     var postProcessFailed = false;
 
                     if (runItem != null) runItem.Status = ChapterBatchItemStatus.PostProcessing;
