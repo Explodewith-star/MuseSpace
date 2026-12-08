@@ -43,3 +43,9 @@ npm-debug.log*
 *.user
 /muse-space/data/files/raw
 /file
+
+# 含服务器凭据的本地配置，禁止提交
+.env.cloud
+
+# IDE 生成的构建缓存
+*.lscache

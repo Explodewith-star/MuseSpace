@@ -1,3 +1,10 @@
+> ⚠️ **AI 必读（修改草稿生成相关代码前必须先阅读）**
+> 本计划已于 2026-05-25 完整实现并通过端到端验证。
+> 修改 Pipeline Steps、ChapterDraftJob、SemanticJudge 或任何草稿生成相关代码前，
+> 请先阅读同目录的 **[03-RE-ImplementationGuide.md](./03-RE-ImplementationGuide.md)**。
+> 该文档包含：❌ 不可破坏的核心不变量、步骤间数据流契约、已知坑点及扩展规范。
+> 忽略该文档可能导致 Pipeline 静默失效或历史 P0 问题复现。
+
 # RE: 草稿生成管道重构实施计划
 
 > 代号：RE（Refactor Engine）
