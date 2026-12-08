@@ -37,15 +37,14 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
 
         if (verdict.Passed)
         {
-            // 通过 → 继续到 SummaryGroundStep → CommitStep
+            context.DraftValidated = true;
             return true;
         }
 
-        if (verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
+        if (verdict.Scores.Count > 0 && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
         {
             // 可修复范围 → 交给 TargetedRepairStep 处理
-            context.ValidationIssues.Add(
-                $"SemanticJudge 评分 {verdict.OverallScore:F2} < 0.7, 需要修复: {verdict.RepairInstruction}");
+            context.ValidationIssues.Add($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim());
             context.State = DraftState.Repairing;
             // 不中止，让 TargetedRepairStep 接手
             return true;
@@ -53,7 +52,8 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
 
         // 严重违规 → 拒绝
         context.ShouldAbort = true;
-        context.AbortReason = $"SemanticJudge 评分过低 ({verdict.OverallScore:F2}): {verdict.ViolationEvidence}";
+        context.RequiresReview = true;
+        context.AbortReason = verdict.ViolationEvidence ?? "草稿与章节计划不一致";
         context.State = DraftState.Failed;
         _logger.LogWarning("草稿被拒绝: {Reason}", context.AbortReason);
         return false;

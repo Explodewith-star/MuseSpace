@@ -129,7 +129,11 @@ public sealed class ChapterDraftRevisionJob
                 return;
             }
 
-            chapter.DraftText = result.Output;
+            if (chapter.DraftText != result.Output)
+            {
+                chapter.DraftText = result.Output;
+                chapter.DraftSummary = null;
+            }
             await _chapterRepo.SaveAsync(projectId, chapter);
 
             // 记录生成日志

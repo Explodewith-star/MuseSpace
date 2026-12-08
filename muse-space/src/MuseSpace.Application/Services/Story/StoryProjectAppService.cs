@@ -15,6 +15,7 @@ public sealed class StoryProjectAppService
     public async Task<StoryProjectResponse> CreateAsync(CreateStoryProjectRequest request, Guid? userId, CancellationToken cancellationToken = default)
     {
         var project = request.Adapt<StoryProject>();
+        if (project.OutlineType == "直线番外") project.OutlineType = "支线番外";
         project.Id = Guid.NewGuid();
         project.UserId = userId;
         project.CreatedAt = DateTime.UtcNow;

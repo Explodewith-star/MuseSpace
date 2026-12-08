@@ -10,6 +10,7 @@ import AppInput from '@/components/base/AppInput.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppModal from '@/components/base/AppModal.vue'
+import ChapterExportDialog from './ChapterExportDialog.vue'
 import CreativeGuidanceDrawer from '../outline/components/CreativeGuidanceDrawer.vue'
 import { initChaptersState } from './hooks'
 import { triggerOutlinePlan } from '@/api/suggestions'
@@ -17,7 +18,6 @@ import { getSuggestions } from '@/api/suggestions'
 import { createStoryOutline, getStoryOutlines, deleteStoryOutline, adjustOutline, enrichChapterPlans, updateStoryOutline } from '@/api/outlines'
 import { getCharacters } from '@/api/characters'
 import { getWorldRules } from '@/api/worldRules'
-import { exportProjectChapters, type ExportFormat } from '@/api/export'
 import {
   batchGenerateDrafts,
   batchDeleteChapters,
@@ -216,21 +216,27 @@ const {
 } = initChaptersState({ getSelectedOutlineId: () => selectedOutlineId.value || undefined })
 
 watch(selectedOutlineId, async (id) => {
-  if (!id) {
-    chapters.value = []
-    return
-  }
+  chapters.value = []
   await loadChapters()
-  await refreshPendingOutline()
-}, { flush: 'post' })
+  if (id && selectedOutlineId.value === id) void refreshPendingOutline()
+})
 
 const STATUS_VARIANTS: Record<number, string> = {
   0: 'muted',
   1: 'accent',
   2: 'primary',
   3: 'success',
+  4: 'accent',
+  5: 'accent',
 }
-const STATUS_LABELS: Record<number, string> = { 0: '计划中', 1: '草稿中', 2: '修改中', 3: '已定稿' }
+const STATUS_LABELS: Record<number, string> = {
+  0: '计划中',
+  1: '草稿中',
+  2: '修改中',
+  3: '已定稿',
+  4: '草稿待复核',
+  5: '后处理未完成',
+}
 
 function goDetail(chapterId: string) {
   router.push(`/projects/${route.params.id}/chapters/${chapterId}`)
@@ -355,50 +361,6 @@ async function submitPlan() {
 
 // ── 一键导出 ────────────────────────────────────────────────
 const exportModalOpen = ref(false)
-const exportLoading = ref(false)
-const exportForm = reactive({
-  format: 'md' as ExportFormat,
-  rangeMode: 'all' as 'all' | 'custom',
-  fromNumber: 1,
-  toNumber: 1,
-  onlyFinal: true,
-  includeDraft: false,
-})
-
-const finalChapterCount = computed(() => chapters.value.filter((c) => c.status === 3).length)
-
-function openExportModal() {
-  exportForm.format = 'md'
-  exportForm.rangeMode = 'all'
-  exportForm.onlyFinal = true
-  exportForm.includeDraft = false
-  if (chapters.value.length > 0) {
-    exportForm.fromNumber = chapters.value[0].number
-    exportForm.toNumber = chapters.value[chapters.value.length - 1].number
-  }
-  exportModalOpen.value = true
-}
-
-async function submitExport() {
-  exportLoading.value = true
-  try {
-    await exportProjectChapters(projectId, {
-      storyOutlineId: selectedOutlineId.value || undefined,
-      format: exportForm.format,
-      from: exportForm.rangeMode === 'custom' ? exportForm.fromNumber : undefined,
-      to: exportForm.rangeMode === 'custom' ? exportForm.toNumber : undefined,
-      onlyFinal: exportForm.onlyFinal,
-      includeDraft: !exportForm.onlyFinal && exportForm.includeDraft,
-    })
-    exportModalOpen.value = false
-    toast.success('已开始下载')
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '导出失败'
-    toast.error(msg)
-  } finally {
-    exportLoading.value = false
-  }
-}
 
 // ── SignalR 进度订阅 ──────────────────────────────────────────
 const { latestEvent, joinProject, leaveProject } = useAgentProgress()
@@ -623,10 +585,9 @@ async function refreshPendingOutline() {
 }
 
 onMounted(async () => {
-  joinProject(projectId)
+  void joinProject(projectId)
   await loadOutlines()
-  await loadChapters()
-  refreshPendingOutline()
+  if (route.query.export === '1' && selectedOutlineId.value) exportModalOpen.value = true
   // 恢复可能在进行中的批量任务（防止刷新后丢失轮询）
   try {
     const runs = await listChapterBatchRuns(projectId, 1, selectedOutlineId.value || undefined)
@@ -913,6 +874,14 @@ async function handleEnrichChapterPlans() {
       </div>
       <div class="batch-nav__actions">
         <AppButton
+          size="sm"
+          :disabled="!hasSelectedOutline"
+          @click="exportModalOpen = true"
+        >
+          <i class="i-lucide-download" />
+          导出章节
+        </AppButton>
+        <AppButton
           v-if="chapters.length > 0"
           variant="ghost"
           size="sm"
@@ -922,16 +891,6 @@ async function handleEnrichChapterPlans() {
         >
           <i class="i-lucide-list-ordered" />
           重排编号
-        </AppButton>
-        <AppButton
-          v-if="chapters.length > 0"
-          variant="ghost"
-          size="sm"
-          title="导出已定稿章节为 md / txt"
-          @click="openExportModal"
-        >
-          <i class="i-lucide-download" />
-          导出
         </AppButton>
         <AppButton
           v-if="chapters.length > 0"
@@ -1203,7 +1162,7 @@ async function handleEnrichChapterPlans() {
     </div>
 
     <!-- 骨架屏 -->
-    <div v-if="loading" class="chapter-list">
+    <div v-if="outlinesLoading || loading" class="chapter-list">
       <div v-for="i in 4" :key="i" class="chapter-row skeleton-row">
         <AppSkeleton width="60px" height="14px" />
         <AppSkeleton width="200px" height="14px" />
@@ -1368,96 +1327,14 @@ async function handleEnrichChapterPlans() {
       </template>
     </AppModal>
 
-    <!-- 一键导出 Modal -->
-    <AppModal v-model="exportModalOpen" title="导出章节" width="520px">
-      <div class="export-form">
-        <div class="export-section">
-          <label class="export-label">导出格式</label>
-          <div class="export-options">
-            <button
-              type="button"
-              :class="['export-option', { active: exportForm.format === 'md' }]"
-              @click="exportForm.format = 'md'"
-            >
-              <i class="i-lucide-file-text" /> Markdown (.md)
-              <span class="option-desc">通用、保留章节层次</span>
-            </button>
-            <button
-              type="button"
-              :class="['export-option', { active: exportForm.format === 'txt' }]"
-              @click="exportForm.format = 'txt'"
-            >
-              <i class="i-lucide-file" /> 纯文本 (.txt)
-              <span class="option-desc">兼容 Kindle / 简单阅读器</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="export-section">
-          <label class="export-label">章节范围</label>
-          <div class="export-options export-options--row">
-            <button
-              type="button"
-              :class="['export-option', { active: exportForm.rangeMode === 'all' }]"
-              @click="exportForm.rangeMode = 'all'"
-            >
-              全部章节
-            </button>
-            <button
-              type="button"
-              :class="['export-option', { active: exportForm.rangeMode === 'custom' }]"
-              @click="exportForm.rangeMode = 'custom'"
-            >
-              自定义
-            </button>
-          </div>
-          <div v-if="exportForm.rangeMode === 'custom'" class="range-inputs">
-            <label class="range-input-wrap">
-              <span>起始章号</span>
-              <input
-                v-model.number="exportForm.fromNumber"
-                type="number"
-                min="1"
-                class="range-input"
-              />
-            </label>
-            <label class="range-input-wrap">
-              <span>结束章号</span>
-              <input
-                v-model.number="exportForm.toNumber"
-                type="number"
-                min="1"
-                class="range-input"
-              />
-            </label>
-          </div>
-        </div>
-
-        <div class="export-section">
-          <label class="export-checkbox">
-            <input v-model="exportForm.onlyFinal" type="checkbox" />
-            <span>仅导出已定稿章节（推荐）</span>
-          </label>
-          <label v-if="!exportForm.onlyFinal" class="export-checkbox">
-            <input v-model="exportForm.includeDraft" type="checkbox" />
-            <span>未定稿时使用草稿（带 [草稿] 前缀）</span>
-          </label>
-        </div>
-
-        <p class="export-tip">
-          <i class="i-lucide-info" />
-          当前共 <strong>{{ chapters.length }}</strong> 章，已定稿
-          <strong>{{ finalChapterCount }}</strong> 章。
-        </p>
-      </div>
-      <template #footer>
-        <AppButton variant="ghost" @click="exportModalOpen = false">取消</AppButton>
-        <AppButton :loading="exportLoading" @click="submitExport">
-          <i class="i-lucide-download" />
-          下载
-        </AppButton>
-      </template>
-    </AppModal>
+    <ChapterExportDialog
+      v-model="exportModalOpen"
+      :project-id="projectId"
+      :outline-id="selectedOutlineId || undefined"
+      :outline-name="selectedOutline?.name"
+      :chapters="chapters"
+      :loading="loading"
+    />
 
     <!-- A3 批量生成草稿 Modal -->
     <AppModal v-model="batchModalOpen" title="批量生成章节草稿" width="480px">
@@ -2408,65 +2285,6 @@ async function handleEnrichChapterPlans() {
 }
 
 /* ── 导出 Modal ───────────────────────────────────── */
-.export-form {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.export-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.export-label {
-  font-size: 13px;
-  color: var(--color-text-muted);
-  font-weight: 500;
-}
-
-.export-options {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.export-options--row {
-  grid-template-columns: 1fr 1fr;
-}
-
-.export-option {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-bg-elevated);
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: 13px;
-  transition: all 0.15s;
-  text-align: left;
-}
-
-.export-option:hover {
-  border-color: var(--color-primary);
-}
-
-.export-option.active {
-  border-color: var(--color-primary);
-  background: var(--color-primary-soft, rgba(59, 130, 246, 0.08));
-  color: var(--color-primary);
-}
-
-.option-desc {
-  font-size: 11px;
-  color: var(--color-text-muted);
-}
-
 .range-inputs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2504,15 +2322,6 @@ async function handleEnrichChapterPlans() {
   cursor: pointer;
   color: var(--color-text-primary);
   margin-top: 4px;
-}
-
-.export-tip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-text-muted);
-  margin: 0;
 }
 
 /* A3 批量生成草稿 */

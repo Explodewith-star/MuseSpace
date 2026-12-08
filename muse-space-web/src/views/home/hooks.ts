@@ -1,12 +1,10 @@
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { getProjects, createProject, deleteProject } from '@/api/projects'
 import { useToast } from '@/composables/useToast'
 import type { StoryProjectResponse } from '@/types/models'
 import type { CreateProjectForm } from './types'
 
 export function initHomeState() {
-  const router = useRouter()
   const toast = useToast()
 
   const projects = ref<StoryProjectResponse[]>([])
@@ -90,10 +88,6 @@ export function initHomeState() {
     }
   }
 
-  function navigateTo(id: string): void {
-    router.push(`/projects/${id}/overview`)
-  }
-
   onMounted(loadProjects)
 
   return {
@@ -110,6 +104,5 @@ export function initHomeState() {
     openDelete,
     cancelDelete,
     confirmDelete,
-    navigateTo,
   }
 }

@@ -17,6 +17,7 @@ export function initChaptersState(options?: { getSelectedOutlineId?: () => strin
 
   const chapters = ref<ChapterResponse[]>([])
   const loading = ref(false)
+  let loadVersion = 0
 
   const drawerOpen = ref(false)
   const createLoading = ref(false)
@@ -28,14 +29,22 @@ export function initChaptersState(options?: { getSelectedOutlineId?: () => strin
   const reorderLoading = ref(false)
 
   async function loadChapters(): Promise<void> {
+    const version = ++loadVersion
+    const outlineId = options?.getSelectedOutlineId?.()
+    if (options?.getSelectedOutlineId && !outlineId) {
+      chapters.value = []
+      loading.value = false
+      return
+    }
+
     loading.value = true
     try {
-      const list = await getChapters(projectId, options?.getSelectedOutlineId?.())
-      chapters.value = list.sort((a, b) => a.number - b.number)
+      const list = await getChapters(projectId, outlineId)
+      if (version === loadVersion) chapters.value = list.sort((a, b) => a.number - b.number)
     } catch {
       // handled
     } finally {
-      loading.value = false
+      if (version === loadVersion) loading.value = false
     }
   }
 

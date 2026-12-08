@@ -1,5 +1,5 @@
 ﻿import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   getChapter,
   updateChapter,
@@ -31,11 +31,13 @@ export const CHAPTER_STATUS_LABELS: Record<number, string> = {
   3: '已定稿',
 }
 
-export const CHAPTER_STATUS_VARIANTS: Record<number, string> = {
+export const CHAPTER_STATUS_VARIANTS: Record<number, 'muted' | 'accent' | 'primary' | 'success'> = {
   0: 'muted',
   1: 'accent',
   2: 'primary',
   3: 'success',
+  4: 'accent',
+  5: 'accent',
 }
 
 type EditableSection = 'meta' | 'plan' | 'draft' | 'final' | null
@@ -65,12 +67,15 @@ export function initChapterDetailState() {
   const chapterId = computed(() => route.params.chapterId as string)
 
   const chapter = ref<ChapterResponse | null>(null)
-  const loading = ref(false)
+  const loading = ref(true)
   const saving = ref(false)
   const editingSection = ref<EditableSection>(null)
   const characters = ref<CharacterResponse[]>([])
+  const charactersLoaded = ref(false)
   const outline = ref<StoryOutlineResponse | null>(null)
+  const outlineLoading = ref(true)
   const consistencySuggestions = ref<AgentSuggestionResponse[]>([])
+  let loadVersion = 0
 
   // 自动规划/草稿生成 loading
   const autoPlanLoading = ref(false)
@@ -107,37 +112,48 @@ export function initChapterDetailState() {
   })
 
   async function load() {
-    loading.value = true
+    const version = ++loadVersion
+    const pid = projectId.value
+    const cid = chapterId.value
+    let chapterData: ChapterResponse
     try {
-      const chapterData = await getChapter(projectId.value, chapterId.value)
-      chapter.value = chapterData
-      // 并行加载角色（需要 storyOutlineId）、大纲、一致性建议
-      const [, outlineData] = await Promise.all([
-        characters.value.length === 0
-          ? getCharacters(projectId.value, chapterData.storyOutlineId).then((res) => { characters.value = res }).catch(() => {})
-          : Promise.resolve(),
-        getStoryOutline(projectId.value, chapterData.storyOutlineId).catch(() => null),
-        loadConsistency(),
-      ])
-      outline.value = outlineData ?? null
+      chapterData = await getChapter(pid, cid)
     } catch {
-      router.push(`/projects/${projectId.value}/chapters`)
-    } finally {
+      if (version !== loadVersion) return
       loading.value = false
+      if (!chapter.value) void router.push(`/projects/${pid}/chapters`)
+      return
     }
-  }
+    if (version !== loadVersion) return
 
-  async function loadConsistency() {
-    try {
-      // 直接在服务端按 targetEntityId 过滤，避免全量拉取
-      const list = await getSuggestions(projectId.value, {
-        category: 'Consistency',
-        targetEntityId: chapterId.value,
-      })
-      consistencySuggestions.value = list
-    } catch {
-      consistencySuggestions.value = []
+    const outlineId = chapterData.storyOutlineId
+    if (chapter.value?.storyOutlineId !== outlineId) {
+      characters.value = []
+      charactersLoaded.value = false
+      outline.value = null
     }
+    chapter.value = chapterData
+    loading.value = false
+
+    if (!charactersLoaded.value) {
+      void getCharacters(pid, outlineId).then((result) => {
+        if (version !== loadVersion) return
+        characters.value = result
+        charactersLoaded.value = true
+      }).catch(() => {})
+    }
+
+    if (!outline.value) {
+      outlineLoading.value = true
+      void getStoryOutline(pid, outlineId)
+        .then((result) => { if (version === loadVersion) outline.value = result })
+        .catch(() => {})
+        .finally(() => { if (version === loadVersion) outlineLoading.value = false })
+    }
+
+    void getSuggestions(pid, { category: 'Consistency', targetEntityId: cid })
+      .then((result) => { if (version === loadVersion) consistencySuggestions.value = result })
+      .catch(() => {})
   }
 
   function startEdit(section: EditableSection) {
@@ -330,6 +346,7 @@ export function initChapterDetailState() {
         if (generateDraftTimer) { clearTimeout(generateDraftTimer); generateDraftTimer = null }
         generateDraftLoading.value = false
         toast.error(ev.error ?? '草稿生成失败')
+        void load()
       }
     } else if (ev.taskType === 'draft-revision') {
       if (ev.stage === 'done') {
@@ -343,9 +360,12 @@ export function initChapterDetailState() {
     }
   })
 
-  const statusLabel = computed(() =>
-    chapter.value ? (CHAPTER_STATUS_LABELS[chapter.value.status] ?? '未知') : '',
-  )
+  const statusLabel = computed(() => {
+    const status = chapter.value?.status
+    if (status === 4) return '草稿待复核'
+    if (status === 5) return '草稿已生成，后处理未完成'
+    return status === undefined ? '' : CHAPTER_STATUS_LABELS[status] ?? '未知'
+  })
 
   const characterMap = computed(() => {
     const m: Record<string, CharacterResponse> = {}
@@ -353,33 +373,23 @@ export function initChapterDetailState() {
     return m
   })
 
-  onMounted(async () => {
-    await agentProgress.joinProject(projectId.value)
-    await load()
+  onMounted(() => {
+    void load()
+    void agentProgress.joinProject(projectId.value)
   })
 
   onUnmounted(() => {
+    ++loadVersion
     if (autoPlanTimer) clearTimeout(autoPlanTimer)
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
-    agentProgress.stop()
-  })
-
-  onBeforeRouteUpdate(async (to) => {
-    loading.value = true
-    editingSection.value = null
-    try {
-      chapter.value = await getChapter(to.params.id as string, to.params.chapterId as string)
-    } catch {
-      router.push(`/projects/${String(to.params.id)}/chapters`)
-    } finally {
-      loading.value = false
-    }
   })
 
   return {
     chapter,
     characters,
+    charactersLoaded,
     outline,
+    outlineLoading,
     characterMap,
     consistencySuggestions,
     loading,

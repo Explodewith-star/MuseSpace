@@ -60,6 +60,9 @@ public sealed class DraftPipelineContext
     /// <summary>验证失败原因列表</summary>
     public List<string> ValidationIssues { get; } = [];
 
+    public bool DraftValidated { get; set; }
+    public bool RequiresReview { get; set; }
+
     /// <summary>已执行的修复轮次</summary>
     public int RepairRounds { get; set; }
 
@@ -74,7 +77,4 @@ public sealed class DraftPipelineContext
     /// <summary>Pipeline 级别的取消令牌</summary>
     public CancellationToken CancellationToken { get; init; }
 
-    /// <summary>Pipeline 是否因验证失败且修复耗尽而终止</summary>
-    public bool IsTerminalFailure =>
-        State == DraftState.Failed && RepairRounds >= MaxRepairRounds;
 }

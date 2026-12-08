@@ -19,6 +19,13 @@ public sealed class EfCharacterRepository : ICharacterRepository
                     .Where(c => c.StoryOutlineId == outlineId)
                     .ToListAsync(cancellationToken);
 
+    /// <summary>只查询当前项目中指定角色的名称，用于还原历史章节角色引用。</summary>
+    public Task<Dictionary<Guid, string>> GetNamesByIdsAsync(Guid projectId, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default)
+        => _db.Characters
+              .Where(c => c.StoryProjectId == projectId && ids.Contains(c.Id))
+              .Select(c => new { c.Id, c.Name })
+              .ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
+
     /// <summary>原著角色池：StoryOutlineId IS NULL 且来自原著提取。</summary>
     public async Task<List<Character>> GetPoolByProjectAsync(Guid projectId, CancellationToken cancellationToken = default)
         => await _db.Characters

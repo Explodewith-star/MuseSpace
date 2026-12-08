@@ -33,9 +33,21 @@ public sealed class ChapterExportService : IChapterExportService
         var project = await _projectRepo.GetByIdAsync(projectId, cancellationToken);
         if (project is null) return null;
 
-        var allChapters = options.StoryOutlineId.HasValue
-            ? await _chapterRepo.GetByOutlineAsync(projectId, options.StoryOutlineId.Value, cancellationToken)
-            : await _chapterRepo.GetByProjectAsync(projectId, cancellationToken);
+        List<Chapter> allChapters;
+        if (options.ChapterId is Guid chapterId)
+        {
+            var chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId, cancellationToken);
+            allChapters = chapter is not null &&
+                (options.StoryOutlineId is null || chapter.StoryOutlineId == options.StoryOutlineId)
+                ? [chapter]
+                : [];
+        }
+        else
+        {
+            allChapters = options.StoryOutlineId is Guid outlineId
+                ? await _chapterRepo.GetByOutlineAsync(projectId, outlineId, cancellationToken)
+                : await _chapterRepo.GetByProjectAsync(projectId, cancellationToken);
+        }
         var filtered = allChapters
             .Where(c => options.FromNumber is null || c.Number >= options.FromNumber)
             .Where(c => options.ToNumber is null || c.Number <= options.ToNumber)

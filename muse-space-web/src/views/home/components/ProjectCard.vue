@@ -3,13 +3,15 @@ import AppBadge from '@/components/base/AppBadge.vue'
 import type { StoryProjectResponse } from '@/types/models'
 
 defineProps<{ project: StoryProjectResponse }>()
-defineEmits<{ click: []; delete: [] }>()
+defineEmits<{ delete: [] }>()
 </script>
 
 <template>
-  <div class="project-card" @click="$emit('click')">
+  <article class="project-card">
     <div class="project-card__main">
-      <h3 class="project-card__name">{{ project.name }}</h3>
+      <h3 class="project-card__name">
+        <RouterLink :to="`/projects/${project.id}/overview`">{{ project.name }}</RouterLink>
+      </h3>
       <p v-if="project.description" class="project-card__desc">{{ project.description }}</p>
       <div class="project-card__tags">
         <AppBadge v-if="project.genre" variant="primary">{{ project.genre }}</AppBadge>
@@ -26,11 +28,12 @@ defineEmits<{ click: []; delete: [] }>()
         <i class="i-lucide-trash-2" />
       </button>
     </div>
-  </div>
+  </article>
 </template>
 
 <style scoped>
 .project-card {
+  position: relative;
   background-color: var(--color-bg-surface);
   border: 1px solid var(--color-border);
   border-radius: 12px;
@@ -44,7 +47,8 @@ defineEmits<{ click: []; delete: [] }>()
     box-shadow 0.15s;
 }
 
-.project-card:hover {
+.project-card:hover,
+.project-card:focus-within {
   border-color: var(--color-primary);
   box-shadow: 0 4px 16px rgba(108, 92, 231, 0.1);
 }
@@ -58,6 +62,18 @@ defineEmits<{ click: []; delete: [] }>()
   font-weight: 600;
   color: var(--color-text-primary);
   margin: 0 0 6px;
+}
+
+.project-card__name a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.project-card__name a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  content: '';
 }
 
 .project-card__desc {
@@ -89,6 +105,8 @@ defineEmits<{ click: []; delete: [] }>()
 }
 
 .project-card__delete {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -107,7 +125,8 @@ defineEmits<{ click: []; delete: [] }>()
     color 0.15s;
 }
 
-.project-card:hover .project-card__delete {
+.project-card:hover .project-card__delete,
+.project-card:focus-within .project-card__delete {
   opacity: 1;
 }
 

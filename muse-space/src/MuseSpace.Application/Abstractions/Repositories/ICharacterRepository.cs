@@ -6,6 +6,7 @@ public interface ICharacterRepository
 {
     Task<List<Character>> GetByProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
     Task<List<Character>> GetByOutlineAsync(Guid outlineId, CancellationToken cancellationToken = default);
+    Task<Dictionary<Guid, string>> GetNamesByIdsAsync(Guid projectId, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default);
     /// <summary>获取项目的角色池（StoryOutlineId IS NULL）。</summary>
     Task<List<Character>> GetPoolByProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
     /// <summary>获取多个项目的角色池（全局视图）。</summary>

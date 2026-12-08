@@ -109,17 +109,16 @@ public sealed class ChapterDraftJob
             {
                 var reason = result.AbortReason ?? "Pipeline 执行失败";
 
-                // 终端失败 → AwaitingReview
-                if (result.IsTerminalFailure)
+                if (result.RequiresReview)
                 {
                     chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId);
-                    if (chapter is not null)
+                    if (chapter is not null && string.IsNullOrWhiteSpace(chapter.DraftText)
+                        && chapter.Status != ChapterStatus.Finalized)
                     {
-                        chapter.DraftText = null;
                         chapter.Status = ChapterStatus.AwaitingReview;
                         await _chapterRepo.SaveAsync(projectId, chapter);
                     }
-                    reason = $"草稿验证失败（已标记为待审查）：{reason}";
+                    reason = $"本次草稿未通过校验：{reason}";
                 }
 
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, reason);

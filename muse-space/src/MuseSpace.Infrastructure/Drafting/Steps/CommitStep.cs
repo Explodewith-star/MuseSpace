@@ -26,14 +26,19 @@ public sealed class CommitStep : IDraftPipelineStep
         _logger = logger;
     }
 
-    public bool ShouldExecute(DraftPipelineContext context)
-    {
-        // 仅当有草稿且未被中止时执行
-        return !string.IsNullOrWhiteSpace(context.DraftText) && !context.ShouldAbort;
-    }
+    public bool ShouldExecute(DraftPipelineContext context) => !context.ShouldAbort;
 
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
+        if (!context.DraftValidated || string.IsNullOrWhiteSpace(context.DraftText))
+        {
+            context.ShouldAbort = true;
+            context.RequiresReview = true;
+            context.AbortReason = "草稿尚未通过章节计划校验";
+            context.State = DraftState.Failed;
+            return false;
+        }
+
         var contract = context.Contract!;
         var chapter = await _chapterRepo.GetByIdAsync(contract.ProjectId, contract.ChapterId, ct);
         if (chapter is null)
@@ -53,13 +58,9 @@ public sealed class CommitStep : IDraftPipelineStep
                 new JsonSerializerOptions { WriteIndented = false, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         }
 
-        // DraftSummary 已由 SummaryGroundStep(Order=80) 完成事实性校验，直接写入
-        if (!string.IsNullOrWhiteSpace(context.DraftSummary))
-        {
-            chapter.DraftSummary = context.DraftSummary;
-        }
+        chapter.DraftSummary = context.DraftSummary;
 
-        if (chapter.Status == ChapterStatus.Planned)
+        if (chapter.Status is ChapterStatus.Planned or ChapterStatus.AwaitingReview)
             chapter.Status = ChapterStatus.Drafting;
 
         await _chapterRepo.SaveAsync(contract.ProjectId, chapter, ct);

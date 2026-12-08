@@ -7,7 +7,7 @@ export interface StoryProjectResponse {
   description?: string
   genre?: string
   narrativePerspective?: string
-  /** 项目大类：原创主线 / 原著续写 / 直线番外 / 扩写改写 */
+  /** 项目大类：原创主线 / 原著续写 / 支线番外 / 扩写改写 */
   outlineType?: string
   createdAt: string
 }
@@ -17,7 +17,7 @@ export interface CreateStoryProjectRequest {
   description?: string
   genre?: string
   narrativePerspective?: string
-  /** 项目大类：原创主线 / 原著续写 / 直线番外 / 扩写改写 */
+  /** 项目大类：原创主线 / 原著续写 / 支线番外 / 扩写改写 */
   outlineType?: string
 }
 
@@ -33,10 +33,12 @@ export interface ChapterResponse {
   status: number
   allowedRevealLevel?: number
   draftText?: string
+  draftSummary?: string
   finalText?: string
   conflict?: string
   emotionCurve?: string
   keyCharacterIds: string[]
+  keyCharacterNames?: Record<string, string>
   mustIncludePoints: string[]
   sourceSuggestionId?: string
 }

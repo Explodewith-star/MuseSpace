@@ -27,7 +27,6 @@ const {
   openDelete,
   cancelDelete,
   confirmDelete,
-  navigateTo,
 } = initHomeState()
 </script>
 
@@ -82,7 +81,6 @@ const {
           v-for="project in projects"
           :key="project.id"
           :project="project"
-          @click="navigateTo(project.id)"
           @delete="openDelete(project)"
         />
       </div>
@@ -112,7 +110,7 @@ const {
           <label class="form-label">项目大类</label>
           <div class="outline-type-options">
             <button
-              v-for="t in ['原创主线', '原著续写', '直线番外', '扩写改写']"
+              v-for="t in ['原创主线', '原著续写', '支线番外', '扩写改写']"
               :key="t"
               type="button"
               class="outline-type-btn"

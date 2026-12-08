@@ -15,6 +15,7 @@ const projectId = route.params.id as string
 
 const sections = [
   { label: '章节', desc: '管理故事章节与摘要', icon: 'i-lucide-book-text', to: 'chapters' },
+  { label: '导出章节', desc: '下载大纲下的章节正文', icon: 'i-lucide-download', to: 'chapters?export=1' },
   { label: '角色', desc: '维护角色卡与人物关系', icon: 'i-lucide-users', to: 'characters' },
   { label: '世界观', desc: '定义世界规则与约束', icon: 'i-lucide-globe', to: 'world-rules' },
   { label: '文风配置', desc: '设定语气基调与写作偏好', icon: 'i-lucide-pen-line', to: 'style-profile' },

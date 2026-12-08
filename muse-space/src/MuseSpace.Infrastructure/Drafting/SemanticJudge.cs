@@ -43,17 +43,14 @@ public sealed partial class SemanticJudge
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
             return ParseVerdict(result.Content);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "SemanticJudge LLM 调用失败，降级为通过");
-            // 降级：LLM 不可用时不阻塞流程
-            return new ValidationVerdict
-            {
-                Scores = [],
-                OverallScore = 0.75,
-                Passed = true,
-                ViolationEvidence = "Judge 降级：LLM 调用失败"
-            };
+            _logger.LogError(ex, "SemanticJudge 调用失败");
+            return UnavailableVerdict("草稿校验服务暂不可用");
         }
     }
 
@@ -67,6 +64,9 @@ public sealed partial class SemanticJudge
         3. temporal_boundary (0-1): 时间线是否在当前章节范围内，没有提前写入后续章节内容
         4. continuity (0-1): 开头是否与上一章结尾自然衔接
         5. reveal_compliance (0-1): 信息揭示量是否符合当前章节的允许等级
+
+        按章纲、本章目标和正文的实际结尾逐项核对。只观察异常属于铺垫；主动调查、对抗或掌握能力属于新增事件。
+        如果草稿提前完成了章纲之外的事件，应降低时间边界或揭示量评分并指出证据。
 
         请严格按以下 JSON 格式输出：
         ```json
@@ -93,6 +93,8 @@ public sealed partial class SemanticJudge
             $"- 场景目标: {contract.SceneGoal}",
         };
 
+        if (!string.IsNullOrWhiteSpace(contract.PlanSummary))
+            parts.Add($"- 章纲概要: {contract.PlanSummary}");
         if (contract.MustIncludePoints.Count > 0)
             parts.Add($"- 必中要点: {string.Join("; ", contract.MustIncludePoints)}");
         if (!string.IsNullOrWhiteSpace(contract.Conflict))
@@ -129,29 +131,23 @@ public sealed partial class SemanticJudge
             var json = StripMarkdownCodeFence(rawOutput);
             using var doc = JsonDocument.Parse(json);
 
+            if (!doc.RootElement.TryGetProperty("scores", out var scoresEl) || scoresEl.ValueKind != JsonValueKind.Object)
+                return UnavailableVerdict("草稿校验未返回评分");
+
             var scores = new List<DimensionScore>();
-            double total = 0;
-            int count = 0;
-            bool allBlockersPassed = true;
-
-            if (doc.RootElement.TryGetProperty("scores", out var scoresEl))
+            var allBlockersPassed = true;
+            foreach (var dim in Dimensions)
             {
-                foreach (var dim in Dimensions)
-                {
-                    double score = 0.5; // default
-                    if (scoresEl.TryGetProperty(dim.Name, out var val))
-                        score = val.GetDouble();
+                if (!scoresEl.TryGetProperty(dim.Name, out var value) || value.ValueKind != JsonValueKind.Number
+                    || !value.TryGetDouble(out var score) || !double.IsFinite(score) || score is < 0 or > 1)
+                    return UnavailableVerdict("草稿校验评分不完整或超出范围");
 
-                    scores.Add(new DimensionScore(dim.Name, score, dim.IsBlocker, null));
-                    total += score;
-                    count++;
-
-                    if (dim.IsBlocker && score < dim.Threshold)
-                        allBlockersPassed = false;
-                }
+                scores.Add(new DimensionScore(dim.Name, score, dim.IsBlocker, null));
+                if (dim.IsBlocker && score < dim.Threshold)
+                    allBlockersPassed = false;
             }
 
-            var overall = count > 0 ? total / count : 0.5;
+            var overall = scores.Average(score => score.Score);
             string? violation = doc.RootElement.TryGetProperty("violation_evidence", out var ve)
                 ? ve.GetString() : null;
             string? repair = doc.RootElement.TryGetProperty("repair_instruction", out var ri)
@@ -166,18 +162,17 @@ public sealed partial class SemanticJudge
                 RepairInstruction = repair
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            _logger.LogWarning(ex, "SemanticJudge 输出解析失败，降级为通过");
-            return new ValidationVerdict
-            {
-                Scores = [],
-                OverallScore = 0.75,
-                Passed = true,
-                ViolationEvidence = "Judge 输出解析失败"
-            };
+            _logger.LogWarning(ex, "SemanticJudge 输出解析失败");
+            return UnavailableVerdict("草稿校验结果无法解析");
         }
     }
+
+    private static ValidationVerdict UnavailableVerdict(string reason) => new()
+    {
+        ViolationEvidence = reason,
+    };
 
     private static string StripMarkdownCodeFence(string text)
     {

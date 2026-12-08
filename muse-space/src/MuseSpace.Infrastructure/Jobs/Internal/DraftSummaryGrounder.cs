@@ -14,21 +14,20 @@ public sealed class DraftSummaryGrounder
     private readonly ILogger<DraftSummaryGrounder> _logger;
 
     private const string SystemPrompt = """
-        你是一个摘要质量审查员。你的任务是判断一段小说草稿的"一句话摘要"是否准确反映了草稿的实际内容。
+        核对小说草稿摘要是否准确反映当前正文。没有待核对摘要时，根据正文写一句话，填入 corrected。
 
         判断标准：
         1. 摘要提到的主要事件必须在草稿中实际发生过
         2. 摘要不能包含草稿中未出现的人物、地点或事件
-        3. 摘要不能遗漏草稿中最核心的事件
+        3. 区分人物看到的异常与实际完成的行动。不能把猜测、伏笔或计划写成已发生的事件
 
         只输出 JSON，格式：
         {"accurate": true/false, "corrected": "如果不准确，输出修正后的一句话摘要；如果准确，留空字符串"}
         不要输出任何其他内容。
         """;
 
-    /// <summary>草稿采样长度（取前后各 750 字，覆盖核心内容同时节省 Token）</summary>
-    private const int SampleHeadChars = 750;
-    private const int SampleTailChars = 750;
+    private const int SampleHeadChars = 6000;
+    private const int SampleTailChars = 2000;
 
     public DraftSummaryGrounder(ILlmClient llmClient, ILogger<DraftSummaryGrounder> logger)
     {
@@ -37,24 +36,23 @@ public sealed class DraftSummaryGrounder
     }
 
     /// <summary>
-    /// 校验 DraftSummary 是否与 DraftText 内容一致。不一致时返回修正后的摘要。
+    /// 根据最终草稿核对或创建摘要，无法验证时返回空值。
     /// </summary>
-    public async Task<string> GroundAsync(
+    public async Task<string?> GroundAsync(
         string draftText,
-        string llmSummary,
+        string? llmSummary,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(draftText) || string.IsNullOrWhiteSpace(llmSummary))
-            return llmSummary;
+        if (string.IsNullOrWhiteSpace(draftText)) return null;
 
         var sample = BuildSample(draftText);
 
         var userPrompt = $"""
-            ## 草稿内容（节选）
+            ## 当前草稿正文
             {sample}
 
-            ## LLM 生成的摘要
-            {llmSummary}
+            ## 待核对摘要
+            {llmSummary ?? "（无，请根据正文创建摘要）"}
             """;
 
         try
@@ -67,36 +65,33 @@ public sealed class DraftSummaryGrounder
             using var doc = JsonDocument.Parse(stripped);
             var root = doc.RootElement;
 
-            var accurate = root.TryGetProperty("accurate", out var accProp) && accProp.GetBoolean();
-            if (accurate)
+            if (root.TryGetProperty("accurate", out var accProp) && accProp.ValueKind == JsonValueKind.True
+                && !string.IsNullOrWhiteSpace(llmSummary))
             {
                 _logger.LogDebug("[SummaryGrounder] Summary is accurate");
                 return llmSummary;
             }
 
-            var corrected = root.TryGetProperty("corrected", out var corrProp)
+            var corrected = root.TryGetProperty("corrected", out var corrProp) && corrProp.ValueKind == JsonValueKind.String
                 ? corrProp.GetString()
                 : null;
 
             if (!string.IsNullOrWhiteSpace(corrected))
             {
-                _logger.LogInformation("[SummaryGrounder] Summary corrected: {Old} → {New}",
-                    llmSummary[..Math.Min(80, llmSummary.Length)],
-                    corrected[..Math.Min(80, corrected.Length)]);
-                return corrected;
+                _logger.LogDebug("[SummaryGrounder] Summary updated from the current draft");
+                return corrected.Trim();
             }
 
-            return llmSummary;
+            return null;
         }
-        catch (JsonException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _logger.LogWarning("[SummaryGrounder] Failed to parse JSON response, keeping original summary");
-            return llmSummary;
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[SummaryGrounder] Grounding failed, keeping original summary");
-            return llmSummary;
+            _logger.LogWarning(ex, "[SummaryGrounder] Could not verify a summary for the current draft");
+            return null;
         }
     }
 

@@ -10,6 +10,7 @@ import AppCard from '@/components/base/AppCard.vue'
 import AppConfirm from '@/components/base/AppConfirm.vue'
 import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
+import ChapterExportDialog from '../ChapterExportDialog.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
 
@@ -18,11 +19,14 @@ const route = useRoute()
 
 const draftExpanded = ref(false)
 const finalExpanded = ref(false)
+const exportModalOpen = ref(false)
 
 const {
   chapter,
   characters,
+  charactersLoaded,
   outline,
+  outlineLoading,
   characterMap,
   consistencySuggestions,
   loading,
@@ -52,7 +56,16 @@ const {
   adoptDraftLoading,
   adoptDraftConfirmVisible,
   adoptDraftConfirmInfo,
+  statusLabel,
 } = initChapterDetailState()
+
+const legacyPlanCharacterIds = computed(() =>
+  charactersLoaded.value ? planForm.keyCharacterIds.filter((id) => !characterMap.value[id]) : [],
+)
+
+function characterName(id: string): string {
+  return characterMap.value[id]?.name ?? chapter.value?.keyCharacterNames?.[id] ?? '无法找到角色'
+}
 
 const MODE_LABELS: Record<string, string> = {
   Original: '原创主线',
@@ -129,6 +142,9 @@ function severityLabel(s?: string): string {
         <i class="i-lucide-arrow-left" />
         返回章节列表
       </button>
+      <AppButton v-if="chapter" size="sm" @click="exportModalOpen = true">
+        <i class="i-lucide-download" /> 导出本章
+      </AppButton>
     </div>
 
     <!-- 加载骨架 -->
@@ -145,8 +161,8 @@ function severityLabel(s?: string): string {
           <div class="chapter-title-row">
             <span class="chapter-number">第 {{ chapter.number }} 章</span>
             <h1 class="chapter-title">{{ chapter.title || '（未命名）' }}</h1>
-            <AppBadge :variant="(CHAPTER_STATUS_VARIANTS[chapter.status] as any)">
-              {{ CHAPTER_STATUS_LABELS[chapter.status] }}
+            <AppBadge :variant="CHAPTER_STATUS_VARIANTS[chapter.status]">
+              {{ statusLabel }}
             </AppBadge>
           </div>
           <AppButton v-if="editingSection !== 'meta'" variant="ghost" size="sm" @click="startEdit('meta')">
@@ -161,7 +177,7 @@ function severityLabel(s?: string): string {
             <p class="field-value">{{ chapter.goal }}</p>
           </div>
           <div v-if="chapter.summary" class="field-block">
-            <span class="field-label">章节概要</span>
+            <span class="field-label">章纲概要</span>
             <p class="field-value">{{ chapter.summary }}</p>
           </div>
           <div v-if="!chapter.goal && !chapter.summary" class="empty-hint">
@@ -173,7 +189,7 @@ function severityLabel(s?: string): string {
         <div v-else class="edit-form">
           <AppInput v-model="metaForm.title" label="章节标题" placeholder="第X章标题" />
           <AppTextarea v-model="metaForm.goal" label="本章目标" placeholder="这一章需要完成什么叙事任务？" :rows="2" />
-          <AppTextarea v-model="metaForm.summary" label="章节概要" placeholder="用几句话概括本章内容..." :rows="3" />
+          <AppTextarea v-model="metaForm.summary" label="章纲概要" placeholder="用几句话概括本章计划..." :rows="3" />
           <div class="field-block">
             <span class="field-label">章节状态</span>
             <div class="status-options">
@@ -234,7 +250,7 @@ function severityLabel(s?: string): string {
             <span class="field-label">关键角色</span>
             <div class="tag-list">
               <span v-for="id in chapter.keyCharacterIds" :key="id" class="tag">
-                {{ characterMap[id]?.name ?? id.slice(0, 8) }}
+                {{ characterName(id) }}
               </span>
             </div>
           </div>
@@ -280,7 +296,8 @@ function severityLabel(s?: string): string {
           />
           <div class="field-block">
             <span class="field-label">关键角色（可多选）</span>
-            <div v-if="characters.length === 0" class="empty-hint">项目暂无角色</div>
+            <div v-if="!charactersLoaded" class="empty-hint">暂未取得本大纲的角色列表</div>
+            <div v-else-if="!characters.length && !legacyPlanCharacterIds.length" class="empty-hint">本大纲暂无角色</div>
             <div v-else class="tag-list">
               <button
                 v-for="c in characters"
@@ -290,6 +307,15 @@ function severityLabel(s?: string): string {
                 @click="togglePlanCharacter(c.id)"
               >
                 {{ c.name }}
+              </button>
+              <button
+                v-for="id in legacyPlanCharacterIds"
+                :key="id"
+                type="button"
+                class="tag-toggle active"
+                @click="togglePlanCharacter(id)"
+              >
+                {{ characterName(id) }}（点此移除引用）
               </button>
             </div>
           </div>
@@ -376,12 +402,13 @@ function severityLabel(s?: string): string {
         <div v-if="editingSection !== 'draft'" class="mode-panel">
           <div class="mode-panel__head">
             <span class="field-label">所属大纲</span>
-            <AppBadge v-if="outline" size="sm" variant="default">
-              {{ MODE_LABELS[outline.mode] }}
-            </AppBadge>
+            <strong>{{ outline?.name ?? (outlineLoading ? '加载中…' : '大纲信息暂不可用') }}</strong>
+          </div>
+          <div v-if="outline && MODE_LABELS[outline.mode]" class="mode-panel__head">
+            <span class="field-label">创作模式</span>
+            <AppBadge size="sm" variant="default">{{ MODE_LABELS[outline.mode] }}</AppBadge>
           </div>
           <div class="mode-panel__summary">
-            <strong>{{ outline?.name ?? '默认大纲' }}</strong>
             <span v-if="outline?.outlineSummary">{{ outline.outlineSummary }}</span>
             <span v-else-if="outline?.branchTopic">{{ outline.branchTopic }}</span>
           </div>
@@ -416,11 +443,18 @@ function severityLabel(s?: string): string {
         -->
 
         <template v-if="editingSection !== 'draft'">
+          <div v-if="chapter.draftText && chapter.draftSummary" class="field-block">
+            <span class="field-label">草稿摘要</span>
+            <p class="field-value">{{ chapter.draftSummary }}</p>
+          </div>
           <div v-if="chapter.draftText" :class="['text-content', { 'text-content--collapsed': !draftExpanded }]">{{ chapter.draftText }}</div>
           <button v-if="chapter.draftText" class="expand-toggle" @click="draftExpanded = !draftExpanded">
             <i :class="draftExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
             {{ draftExpanded ? '收起' : '展开全文' }}
           </button>
+          <div v-else-if="chapter.status === 4" class="empty-hint">
+            上次生成的草稿未通过校验。请检查本章计划后重新生成，或手动编写草稿。
+          </div>
           <div v-else-if="chapter.conflict || chapter.emotionCurve" class="empty-hint draft-ready-hint">
             <i class="i-lucide-wand-2" />
             <span>章节计划已就绪，点击「<strong>生成本章草稿</strong>」让 AI 写出完整草稿，完成后将自动进行文风一致性审查。</span>
@@ -517,6 +551,16 @@ function severityLabel(s?: string): string {
       </AppCard>
     </template>
 
+    <ChapterExportDialog
+      v-if="chapter"
+      v-model="exportModalOpen"
+      :project-id="chapter.storyProjectId"
+      :outline-id="chapter.storyOutlineId"
+      :outline-name="outline?.name"
+      :chapter-id="chapter.id"
+      :chapters="[chapter]"
+    />
+
     <!-- Module D 正典事实层 / 章节事件面板 -->
     <ChapterEventsPanel
       v-if="chapter"
@@ -587,6 +631,10 @@ function severityLabel(s?: string): string {
 }
 
 .detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -1017,7 +1065,7 @@ function severityLabel(s?: string): string {
   line-height: 1.5;
 }
 
-.mode-panel__summary strong {
+.mode-panel__head strong {
   color: var(--color-text-primary);
 }
 

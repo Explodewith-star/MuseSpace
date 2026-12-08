@@ -82,7 +82,7 @@ public sealed class ChapterAutoPlanJob
                 return;
             }
 
-            var characters = await _characterRepo.GetByProjectAsync(projectId);
+            var characters = await _characterRepo.GetByOutlineAsync(chapter.StoryOutlineId);
 
             var charText = characters.Count == 0
                 ? "（无）"

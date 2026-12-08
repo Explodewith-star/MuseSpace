@@ -24,7 +24,7 @@ public sealed class SummaryGroundStep : IDraftPipelineStep
 
     public bool ShouldExecute(DraftPipelineContext context)
         => !string.IsNullOrWhiteSpace(context.DraftText)
-           && !string.IsNullOrWhiteSpace(context.DraftSummary)
+           && context.DraftValidated
            && !context.ShouldAbort;
 
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
@@ -32,7 +32,7 @@ public sealed class SummaryGroundStep : IDraftPipelineStep
         context.State = DraftState.Summarizing;
 
         var grounded = await _grounder.GroundAsync(
-            context.DraftText!, context.DraftSummary!, ct);
+            context.DraftText!, context.DraftSummary, ct);
 
         if (grounded != context.DraftSummary)
         {

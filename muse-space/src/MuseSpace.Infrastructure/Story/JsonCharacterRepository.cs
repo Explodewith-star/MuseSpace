@@ -16,6 +16,13 @@ public sealed class JsonCharacterRepository : JsonRepositoryBase, ICharacterRepo
     public Task<List<Character>> GetByProjectAsync(Guid projectId, CancellationToken cancellationToken = default)
         => ReadFileAsync<Character>(FilePath(projectId), cancellationToken);
 
+    public async Task<Dictionary<Guid, string>> GetNamesByIdsAsync(
+        Guid projectId, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default)
+    {
+        var characters = await GetByProjectAsync(projectId, cancellationToken);
+        return characters.Where(c => ids.Contains(c.Id)).ToDictionary(c => c.Id, c => c.Name);
+    }
+
     public async Task<List<Character>> GetByOutlineAsync(Guid outlineId, CancellationToken cancellationToken = default)
     {
         // JSON 存储无法高效按 outlineId 查询，遍历所有项目目录（仅用于本地开发兜底）

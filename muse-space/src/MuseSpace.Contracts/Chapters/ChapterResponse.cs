@@ -8,6 +8,7 @@ public sealed class ChapterResponse
     public int Number { get; init; }
     public string? Title { get; init; }
     public string? Summary { get; init; }
+    public string? DraftSummary { get; init; }
     public string? Goal { get; init; }
     public int Status { get; init; }
     public int? AllowedRevealLevel { get; init; }
@@ -16,6 +17,7 @@ public sealed class ChapterResponse
     public string? Conflict { get; init; }
     public string? EmotionCurve { get; init; }
     public List<Guid> KeyCharacterIds { get; init; } = new();
+    public Dictionary<Guid, string> KeyCharacterNames { get; set; } = new();
     public List<string> MustIncludePoints { get; init; } = new();
     public Guid? SourceSuggestionId { get; init; }
 }

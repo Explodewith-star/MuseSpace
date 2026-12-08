@@ -9,11 +9,13 @@ public sealed class ChapterAppService
 {
     private readonly IChapterRepository _repository;
     private readonly IStoryOutlineRepository _outlineRepository;
+    private readonly ICharacterRepository _characterRepository;
 
-    public ChapterAppService(IChapterRepository repository, IStoryOutlineRepository outlineRepository)
+    public ChapterAppService(IChapterRepository repository, IStoryOutlineRepository outlineRepository, ICharacterRepository characterRepository)
     {
         _repository = repository;
         _outlineRepository = outlineRepository;
+        _characterRepository = characterRepository;
     }
 
     public async Task<ChapterResponse> CreateAsync(Guid projectId, CreateChapterRequest request, CancellationToken cancellationToken = default)
@@ -32,7 +34,7 @@ public sealed class ChapterAppService
         chapter.KeyCharacterIds ??= new List<Guid>();
         chapter.MustIncludePoints ??= new List<string>();
         await _repository.SaveAsync(projectId, chapter, cancellationToken);
-        return chapter.Adapt<ChapterResponse>();
+        return await ToDetailResponseAsync(chapter, cancellationToken);
     }
 
     public async Task<List<ChapterResponse>> GetByProjectAsync(
@@ -49,7 +51,16 @@ public sealed class ChapterAppService
     public async Task<ChapterResponse?> GetByIdAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
     {
         var chapter = await _repository.GetByIdAsync(projectId, chapterId, cancellationToken);
-        return chapter?.Adapt<ChapterResponse>();
+        return chapter is null ? null : await ToDetailResponseAsync(chapter, cancellationToken);
+    }
+
+    /// <summary>按项目查找章节引用的角色名称，包括历史计划引用的其他大纲角色。</summary>
+    private async Task<ChapterResponse> ToDetailResponseAsync(Chapter chapter, CancellationToken cancellationToken)
+    {
+        var response = chapter.Adapt<ChapterResponse>();
+        if (chapter.KeyCharacterIds is { Count: > 0 } ids)
+            response.KeyCharacterNames = await _characterRepository.GetNamesByIdsAsync(chapter.StoryProjectId, ids, cancellationToken);
+        return response;
     }
 
     public async Task<bool> DeleteAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
@@ -96,7 +107,11 @@ public sealed class ChapterAppService
         if (request.Title is not null) existing.Title = request.Title;
         if (request.Summary is not null) existing.Summary = request.Summary;
         if (request.Goal is not null) existing.Goal = request.Goal;
-        if (request.DraftText is not null) existing.DraftText = request.DraftText;
+        if (request.DraftText is not null && request.DraftText != existing.DraftText)
+        {
+            existing.DraftText = request.DraftText;
+            existing.DraftSummary = null;
+        }
         if (request.FinalText is not null) existing.FinalText = request.FinalText;
         if (request.Status.HasValue) existing.Status = (MuseSpace.Domain.Enums.ChapterStatus)request.Status.Value;
         if (request.AllowedRevealLevel.HasValue)
@@ -107,7 +122,7 @@ public sealed class ChapterAppService
         if (request.MustIncludePoints is not null) existing.MustIncludePoints = request.MustIncludePoints;
 
         await _repository.SaveAsync(projectId, existing, cancellationToken);
-        return existing.Adapt<ChapterResponse>();
+        return await ToDetailResponseAsync(existing, cancellationToken);
     }
 
     /// <summary>
