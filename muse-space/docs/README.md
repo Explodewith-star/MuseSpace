@@ -24,20 +24,10 @@
 
 ## 开发计划与历史设计
 
-- [DevelopmentPlan.md](DevelopmentPlan.md) — 总体开发路线
-- [Phase2-Plan.md](Phase2-Plan.md) — 第二阶段计划
-- [Phase3-Plan.md](Phase3-Plan.md) — 第三阶段计划
-- [分阶段任务清单](plan/README.md)
-  - [综合计划大纲.md](plan/综合计划大纲.md)
-  - [阶段A — 最小可运行底座](plan/阶段A-最小可运行底座任务清单.md)
-  - [阶段B — 原著导入与基础记忆流水线](plan/阶段B-原著导入与基础记忆流水线任务清单.md)
-  - [阶段C — 记忆接入生成主链路](plan/阶段C-记忆接入生成主链路任务清单.md)
-  - [阶段C+ — 一致性补强与创作闭环](plan/阶段C+一致性补强与创作闭环任务清单.md)
-  - [阶段D — Agent 化增强接入](plan/阶段D-Agent化增强接入任务清单.md)
-  - [阶段E — 记忆网络深化与工业化扩展](plan/阶段E-记忆网络深化与工业化扩展任务清单.md)
-  - [原著续写与生成质量深化方案](plan/原著续写与生成质量深化方案.md)
-  - [业务过渡 Agent 实现计划](plan/业务过度Agent实现计划.md)
-  - [阶段性完善计划](plan/阶段性完善计划.md)
+- [创作模块重构实施方案](plan/创作模块重构实施方案.md) — 当前创作模块方案、实施顺序及上线门槛。
+- [创作计划索引](plan/README.md) — 实施资料、评估样例和历史设计。
+- [旧阶段计划与设计归档](plan/archive/README.md)
+- 早期项目计划：[总体开发路线](DevelopmentPlan.md)、[第二阶段](Phase2-Plan.md)、[第三阶段](Phase3-Plan.md)。
 
 ## 记忆系统设计
 

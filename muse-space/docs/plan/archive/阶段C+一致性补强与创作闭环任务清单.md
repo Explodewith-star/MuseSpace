@@ -122,7 +122,7 @@
 
 #### C+1.1 修正 `RecentChapterSummaries` 取章窗口
 
-锚点：[`StoryContextBuilder.cs`](../../src/MuseSpace.Infrastructure/Story/StoryContextBuilder.cs#L66-L73)
+锚点：[`StoryContextBuilder.cs`](../../../src/MuseSpace.Infrastructure/Story/StoryContextBuilder.cs#L66-L73)
 
 - `StoryContextRequest` 新增可选 `int? CurrentChapterNumber`。
 - 当前实现按 `Number DESC` 取前 3 章——写中段章节时会把后续未发生章节摘要当成"已发生"塞进 Prompt。
@@ -130,7 +130,7 @@
 
 #### C+1.2 `StoryContext` 新增三个边界字段
 
-锚点：[`StoryContext.cs`](../../src/MuseSpace.Application/Abstractions/Story/StoryContext.cs)
+锚点：[`StoryContext.cs`](../../../src/MuseSpace.Application/Abstractions/Story/StoryContext.cs)
 
 新增：
 
@@ -140,7 +140,7 @@
 
 #### C+1.3 `ChapterDraftJob` 拆分参数传递
 
-锚点：[`ChapterDraftJob.cs`](../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L62-L86)
+锚点：[`ChapterDraftJob.cs`](../../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L62-L86)
 
 - 不再把章节信息全部塞进 `SceneGoal` 字符串。
 - `SceneGoal` 仅保留场景核心目标；`CurrentChapterPlan / PreviousChapterRecap / NextChapterPreview` 通过 `SkillRequest.Parameters` 单独传递。
@@ -148,7 +148,7 @@
 
 #### C+1.4 改写 `scene-v1.md` Prompt 模板
 
-锚点：[`scene-v1.md`](../../prompts/drafting/scene-v1.md)
+锚点：[`scene-v1.md`](../../../prompts/drafting/scene-v1.md)
 
 - 在变量区块新增：
   - `## 本章大纲（强制边界）`
@@ -166,7 +166,7 @@
 
 ### 1.2 验收
 
-- 复用 [`C-4-草稿生成评估样例集.md`](./C-4-草稿生成评估样例集.md) 跑一遍样例，对比启用前后越界次数。
+- 复用 [`C-4-草稿生成评估样例集.md`](../C-4-草稿生成评估样例集.md) 跑一遍样例，对比启用前后越界次数。
 - 至少有一个样例能直观看出 AI 不再写"大纲外事件"。
 
 ---
@@ -186,7 +186,7 @@
 
 #### C+2.2 章节事件抽取 Job
 
-新增 `ExtractChapterEventsJob`，在 [`ChapterDraftJob`](../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L107-L114) 现有链式入队尾部追加：
+新增 `ExtractChapterEventsJob`，在 [`ChapterDraftJob`](../../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L107-L114) 现有链式入队尾部追加：
 
 - 输入：刚生成完成的草稿文本 + 章节标题。
 - 输出：3-8 条结构化事件（JSON），写入 `chapter_events`。
@@ -207,7 +207,7 @@
 
 #### C+2.5 章节详情页暴露事件清单
 
-锚点：[`muse-space-web/src/views/projects/chapters/detail/index.vue`](../../../muse-space-web/src/views/projects/chapters/detail/index.vue)
+锚点：[`muse-space-web/src/views/projects/chapters/detail/index.vue`](../../../../muse-space-web/src/views/projects/chapters/detail/index.vue)
 
 - 章节详情侧栏新增"事件清单"区块，列出从该章抽取的事件。
 - 支持手动新增/编辑/删除事件，便于用户修正 AI 抽取错误。
@@ -241,7 +241,7 @@
 
 #### C+3.2 链式触发
 
-在 [`ChapterDraftJob`](../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L107-L114) 现有 `BackgroundJob.Enqueue` 序列尾部追加 `DraftOutlineComplianceJob`，与 StyleConsistency / CharacterConsistency / PlotThread 并列。
+在 [`ChapterDraftJob`](../../../src/MuseSpace.Infrastructure/Jobs/ChapterDraftJob.cs#L107-L114) 现有 `BackgroundJob.Enqueue` 序列尾部追加 `DraftOutlineComplianceJob`，与 StyleConsistency / CharacterConsistency / PlotThread 并列。
 
 #### C+3.3 复用 `OutlineConsistency` 类目
 
@@ -268,7 +268,7 @@
 
 #### C+4.1 后端接口
 
-锚点：[`ChaptersController.cs`](../../src/MuseSpace.Api/Controllers/ChaptersController.cs)
+锚点：[`ChaptersController.cs`](../../../src/MuseSpace.Api/Controllers/ChaptersController.cs)
 
 新增：
 
@@ -286,7 +286,7 @@ Body: { overrideExisting?: boolean }
 
 #### C+4.2 前端按钮 + 二次确认
 
-锚点：[`muse-space-web/src/views/projects/chapters/detail/index.vue`](../../../muse-space-web/src/views/projects/chapters/detail/index.vue#L296)
+锚点：[`muse-space-web/src/views/projects/chapters/detail/index.vue`](../../../../muse-space-web/src/views/projects/chapters/detail/index.vue#L296)
 
 - 草稿卡片头部新增按钮"采用为定稿"。
 - 点击后：
@@ -342,7 +342,7 @@ Body: { overrideExisting?: boolean }
 
 #### C+5.2 后端接口
 
-锚点：[`ChaptersController.cs`](../../src/MuseSpace.Api/Controllers/ChaptersController.cs)
+锚点：[`ChaptersController.cs`](../../../src/MuseSpace.Api/Controllers/ChaptersController.cs)
 
 ```
 POST   /api/storyprojects/{projectId}/chapters/batch-generate-draft
@@ -391,7 +391,7 @@ foreach (chapter in chapters ordered by Number ASC) {
 
 #### C+5.5 前端入口
 
-锚点：[`muse-space-web/src/views/projects/chapters/index.vue`](../../../muse-space-web/src/views/projects/chapters/index.vue)
+锚点：[`muse-space-web/src/views/projects/chapters/index.vue`](../../../../muse-space-web/src/views/projects/chapters/index.vue)
 
 - 章节列表顶部新增按钮"批量生成草稿"。
 - 弹窗：起止章节号选择、跳过已有草稿勾选、显示"本批将生成 X 章，预计耗时 Y 分钟"。
@@ -466,7 +466,7 @@ Task<ChapterExportResult> ExportAsync(
 
 #### C+6.2 后端接口
 
-锚点：[`ChaptersController.cs`](../../src/MuseSpace.Api/Controllers/ChaptersController.cs) 或新增 `ProjectExportController`。
+锚点：[`ChaptersController.cs`](../../../src/MuseSpace.Api/Controllers/ChaptersController.cs) 或新增 `ProjectExportController`。
 
 ```
 GET /api/storyprojects/{projectId}/export
@@ -481,7 +481,7 @@ UTF-8 + BOM（兼容 Windows 记事本中文）。
 
 #### C+6.3 前端入口
 
-锚点：[`muse-space-web/src/views/projects/chapters/index.vue`](../../../muse-space-web/src/views/projects/chapters/index.vue) 与项目概览页。
+锚点：[`muse-space-web/src/views/projects/chapters/index.vue`](../../../../muse-space-web/src/views/projects/chapters/index.vue) 与项目概览页。
 
 - 章节列表顶部 "导出" 按钮，弹窗包含：
   - 格式（md / txt）单选。
