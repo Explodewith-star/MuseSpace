@@ -60,13 +60,14 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
             if (string.IsNullOrWhiteSpace(result.Content))
             {
-                failureReason = "未获得修复后的草稿正文";
+                failureReason = "未获得修复后的草稿正文。" + failureReason;
                 break;
             }
 
             context.DraftText = result.Content;
             context.DraftSummary = null;
             var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct);
+            context.ValidationScores = verdict.Scores;
             _logger.LogInformation("草稿第 {Round} 次修复后校验: passed={Passed}", context.RepairRounds, verdict.Passed);
 
             if (verdict.Passed)
@@ -81,7 +82,8 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             instruction = $"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim();
         }
 
-        context.RequiresReview = true;
+        context.RequiresReview = context.ValidationScores.Count > 0;
+        context.FailureCode = context.RequiresReview ? "VALIDATION_REJECTED" : "VALIDATION_UNAVAILABLE";
         context.ShouldAbort = true;
         context.AbortReason = failureReason;
         context.State = DraftState.Failed;

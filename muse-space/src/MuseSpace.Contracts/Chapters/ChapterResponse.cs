@@ -10,7 +10,7 @@ public sealed class ChapterResponse
     public string? Summary { get; init; }
     public string? DraftSummary { get; init; }
     public string? Goal { get; init; }
-    public int Status { get; init; }
+    public int Status { get; set; }
     public int? AllowedRevealLevel { get; init; }
     public string? DraftText { get; init; }
     public string? FinalText { get; init; }

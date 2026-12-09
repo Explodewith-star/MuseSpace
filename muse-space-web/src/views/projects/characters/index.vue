@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import type { GenerationMode } from '@/types/models'
+import type { CharacterResponse, GenerationMode } from '@/types/models'
+import { getCharacterPool, importFromPool } from '@/api/characters'
+import { useToast } from '@/composables/useToast'
 import AppButton from '@/components/base/AppButton.vue'
 import AppEmpty from '@/components/base/AppEmpty.vue'
 import AppBadge from '@/components/base/AppBadge.vue'
@@ -10,6 +12,7 @@ import AppConfirm from '@/components/base/AppConfirm.vue'
 import AppInput from '@/components/base/AppInput.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
+import AppModal from '@/components/base/AppModal.vue'
 import PendingSuggestionPanel from '@/components/base/PendingSuggestionPanel.vue'
 import { initCharactersState } from './hooks'
 
@@ -18,6 +21,11 @@ const projectId = route.params.id as string
 
 const {
   outlines,
+  outlinesLoading,
+  outlinesError,
+  loadOutlines,
+  loadCharacters,
+  loadModeCharCounts,
   currentOutlineId,
   switchOutline,
   characters,
@@ -48,6 +56,47 @@ const {
   goToPool,
   modeCharCounts,
 } = initCharactersState()
+
+const toast = useToast()
+const poolOpen = ref(false)
+const poolLoading = ref(false)
+const poolError = ref(false)
+const poolImporting = ref(false)
+const poolCharacters = ref<CharacterResponse[]>([])
+const poolSelection = ref<string[]>([])
+const currentOutline = computed(() => outlines.value.find(o => o.id === currentOutlineId.value))
+const existingPoolIds = computed(() => new Set(characters.value.map(c => c.sourcePoolCharacterId)))
+
+async function openProjectPool() {
+  poolOpen.value = true
+  poolLoading.value = true
+  poolError.value = false
+  poolSelection.value = []
+  try {
+    poolCharacters.value = await getCharacterPool(projectId)
+  } catch {
+    poolError.value = true
+  } finally {
+    poolLoading.value = false
+  }
+}
+
+async function importProjectPool() {
+  if (!currentOutlineId.value || !poolSelection.value.length || poolImporting.value) return
+  poolImporting.value = true
+  try {
+    const inserted = await importFromPool(projectId, currentOutlineId.value, poolSelection.value)
+    poolOpen.value = false
+    toast.success(inserted.length ? `已加入 ${inserted.length} 个角色` : '所选角色已在当前大纲中')
+    await Promise.all([loadCharacters(), loadModeCharCounts()])
+  } finally {
+    poolImporting.value = false
+  }
+}
+
+watch(() => route.query.pool, (open) => {
+  if (open === '1') void openProjectPool()
+}, { immediate: true })
 
 // ── Mode Tab ───────────────────────────────────────────────
 const ALL_MODES: GenerationMode[] = [
@@ -161,7 +210,7 @@ function toggleExpand(id: string) {
             <i class="i-lucide-list" />
           </button>
         </div>
-        <AppButton variant="secondary" @click="goToPool">
+        <AppButton variant="secondary" @click="openProjectPool">
           <i class="i-lucide-users" />
           角色池
         </AppButton>
@@ -173,7 +222,9 @@ function toggleExpand(id: string) {
     </div>
 
     <!-- 引导文案 -->
-    <p class="page__guide">点击 <strong>添加角色</strong> 手动创建，或点击 <strong>角色池</strong> 将已有角色引用到当前大纲。</p>
+    <p class="page__guide">当前列表显示大纲内角色。可从本项目的角色池批量加入角色。</p>
+    <p v-if="outlinesLoading" role="status">正在加载大纲…</p>
+    <p v-else-if="outlinesError">大纲暂未加载。<button type="button" @click="loadOutlines">重试</button></p>
 
     <!-- Mode Tabs（4 分类，始终显示） -->
     <div class="mode-tabs">
@@ -204,7 +255,7 @@ function toggleExpand(id: string) {
             {{ outline.name }}
           </button>
         </template>
-        <span v-else class="outline-sub-empty">该分类暂无大纲</span>
+        <span v-else-if="!outlinesLoading && !outlinesError" class="outline-sub-empty">该分类暂无大纲</span>
       </div>
       <!-- 原著角色池入口已移至顶部「角色池」按钮 -->
     </div>
@@ -648,10 +699,35 @@ function toggleExpand(id: string) {
       @update:model-value="cancelDelete"
       @confirm="confirmDelete"
     />
+    <AppModal v-model="poolOpen" title="本项目角色池" width="540px">
+      <p v-if="poolLoading" role="status">正在加载角色池…</p>
+      <p v-else-if="poolError">暂时无法加载。<button type="button" @click="openProjectPool">重试</button></p>
+      <p v-else-if="!poolCharacters.length">
+        本项目角色池为空。<RouterLink :to="`/projects/${projectId}/suggestions?category=Character&status=Pending`">审核候选角色</RouterLink>
+      </p>
+      <div v-else class="project-pool-options">
+        <p>{{ poolCharacters.length }} 个角色。{{ currentOutline ? `目标大纲：${currentOutline.name}` : '请先选择目标大纲。' }}</p>
+        <label v-for="item in poolCharacters" :key="item.id">
+          <input v-model="poolSelection" type="checkbox" :value="item.id" :disabled="existingPoolIds.has(item.id)" />
+          {{ item.name }}<span v-if="existingPoolIds.has(item.id)"> · 已在当前大纲</span>
+        </label>
+      </div>
+      <template #footer>
+        <AppButton variant="ghost" @click="goToPool">打开全局角色池</AppButton>
+        <AppButton :disabled="!currentOutlineId || !poolSelection.length" :loading="poolImporting"
+          @click="importProjectPool">加入当前大纲</AppButton>
+      </template>
+    </AppModal>
   </div>
 </template>
 
 <style scoped>
+.project-pool-options {
+  display: grid;
+  gap: 10px;
+  max-height: 24rem;
+  overflow: auto;
+}
 .page__header {
   display: flex;
   align-items: center;

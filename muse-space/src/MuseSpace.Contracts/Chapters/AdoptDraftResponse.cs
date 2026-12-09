@@ -11,6 +11,9 @@ public sealed class AdoptDraftResponse
     /// <summary>采用后定稿的字符长度（Adopted=true 时返回）。</summary>
     public int FinalLength { get; set; }
 
+    /// <summary>保存后的章节状态，仅在采纳成功时返回。</summary>
+    public int? Status { get; set; }
+
     /// <summary>原定稿的字符长度（用于冲突场景下的二次确认提示）。</summary>
     public int PreviousFinalLength { get; set; }
 

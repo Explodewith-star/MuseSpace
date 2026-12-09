@@ -2,6 +2,7 @@ namespace MuseSpace.Contracts.Chapters;
 
 public sealed class GenerateChapterDraftRequest
 {
+    public Guid? RequestId { get; init; }
     // ── 局部参考（Module B）──────────────────────────────────────────
     public string? ReferenceText { get; init; }
     public string? ReferenceFocus { get; init; }

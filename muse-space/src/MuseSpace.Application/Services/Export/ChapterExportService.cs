@@ -1,10 +1,11 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using MuseSpace.Application.Abstractions.Export;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Contracts.Export;
 using MuseSpace.Domain.Entities;
-using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Application.Services.Export;
 
@@ -55,10 +56,16 @@ public sealed class ChapterExportService : IChapterExportService
             .ToList();
 
         var rendered = new List<RenderedChapter>();
+        var skipped = new List<SkippedExportChapter>();
         foreach (var c in filtered)
         {
             var (text, isDraft) = SelectBody(c, options);
-            if (text is null) continue;
+            if (text is null)
+            {
+                skipped.Add(new(c.Number, c.Title, string.IsNullOrWhiteSpace(c.DraftText)
+                    ? "暂无正文" : "只有草稿"));
+                continue;
+            }
             rendered.Add(new RenderedChapter(c.Number, c.Title, text, isDraft));
         }
 
@@ -71,6 +78,16 @@ public sealed class ChapterExportService : IChapterExportService
         // UTF-8 + BOM 兼容 Windows 记事本中文
         var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
         var bytes = encoding.GetBytes(content);
+        using var fingerprint = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        fingerprint.AppendData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            project.Name,
+            options,
+            chapterIds = filtered.Select(c => c.Id),
+            skipped
+        }));
+        foreach (var chapter in rendered)
+            fingerprint.AppendData(JsonSerializer.SerializeToUtf8Bytes(chapter));
 
         return new ChapterExportResult
         {
@@ -78,20 +95,15 @@ public sealed class ChapterExportService : IChapterExportService
             ContentType = options.Format == ChapterExportFormat.PlainText ? "text/plain" : "text/markdown",
             Content = bytes,
             ChapterCount = rendered.Count,
+            Preview = new(filtered.Count, rendered.Count, skipped, Convert.ToHexString(fingerprint.GetHashAndReset())),
         };
     }
 
     private static (string? Text, bool IsDraft) SelectBody(Chapter chapter, ChapterExportOptions options)
     {
-        var hasFinal = !string.IsNullOrWhiteSpace(chapter.FinalText)
-            && chapter.Status == ChapterStatus.Finalized;
-
-        if (hasFinal) return (chapter.FinalText, false);
+        if (!string.IsNullOrWhiteSpace(chapter.FinalText)) return (chapter.FinalText, false);
 
         if (options.OnlyFinal) return (null, false);
-
-        // OnlyFinal=false 场景：优先使用 FinalText（即便状态未到 Finalized），其次用 DraftText
-        if (!string.IsNullOrWhiteSpace(chapter.FinalText)) return (chapter.FinalText, false);
 
         if (options.IncludeDraftFallback && !string.IsNullOrWhiteSpace(chapter.DraftText))
             return (chapter.DraftText, true);

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Abstractions.Export;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Contracts.Export;
@@ -10,6 +11,7 @@ namespace MuseSpace.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/projects/{projectId:guid}/export")]
+[ProjectAccess]
 public sealed class ProjectExportController : ControllerBase
 {
     private readonly IChapterExportService _exportService;
@@ -40,6 +42,8 @@ public sealed class ProjectExportController : ControllerBase
         [FromQuery] Guid? chapterId,
         [FromQuery] bool onlyFinal = true,
         [FromQuery(Name = "includeDraft")] bool includeDraft = false,
+        [FromQuery] bool preview = false,
+        [FromQuery] string? previewVersion = null,
         CancellationToken cancellationToken = default)
     {
         var fmt = ParseFormat(format);
@@ -69,6 +73,12 @@ public sealed class ProjectExportController : ControllerBase
         {
             return NotFound(ApiResponse<string>.Fail("项目不存在"));
         }
+
+        if (preview)
+            return Ok(ApiResponse<ChapterExportPreview>.Ok(result.Preview!));
+
+        if (previewVersion is not null && previewVersion != result.Preview?.Version)
+            return Conflict(ApiResponse<string>.Fail("章节内容或范围已变化，请重新确认导出预览。"));
 
         if (result.ChapterCount == 0)
         {

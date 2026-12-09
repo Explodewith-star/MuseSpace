@@ -13,6 +13,11 @@ public sealed class DraftPipelineContext
     public Guid ProjectId { get; init; }
     public Guid ChapterId { get; init; }
     public Guid OutlineId { get; init; }
+    public Guid? TaskId { get; init; }
+    public uint? ExpectedChapterVersion { get; init; }
+    public Func<string, CancellationToken, Task>? ReportStageAsync { get; init; }
+    public string? FailureCode { get; set; }
+    public IReadOnlyList<DimensionScore> ValidationScores { get; set; } = [];
 
     /// <summary>调用方传入的生成选项（可为 null）</summary>
     public GenerateChapterDraftRequest? Options { get; init; }

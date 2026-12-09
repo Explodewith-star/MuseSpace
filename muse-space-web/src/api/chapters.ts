@@ -67,6 +67,7 @@ export function enrichChapterPlan(projectId: string, chapterId: string): Promise
 
 /** 触发章节草稿生成 */
 export interface GenerateChapterDraftRequest {
+  requestId?: string
   referenceText?: string
   referenceFocus?: string
   referenceStrength?: string
@@ -82,18 +83,48 @@ export interface GenerateChapterDraftRequest {
   divergencePolicy?: 'StrictCanon' | 'SoftCanon' | 'AlternateTimeline'
 }
 
+export interface ChapterDraftTask {
+  id: string
+  requestId?: string
+  chapterId: string
+  status: 'Pending' | 'Running' | 'Completed' | 'Failed'
+  stage?: string
+  errorMessage?: string
+  failureCode?: string
+  postProcessingWarning?: string
+  postProcessingPending: boolean
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  durationMs?: number
+  provider?: string
+  model?: string
+  reviewTaskId?: string
+  candidateText?: string
+  candidateLength: number
+  validation: { dimension: string; evidence: string }[]
+}
+
 export function generateChapterDraft(
   projectId: string,
   chapterId: string,
   data?: GenerateChapterDraftRequest,
-): Promise<string> {
+): Promise<ChapterDraftTask> {
   return request.post(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, data ?? {})
+}
+
+export function getChapterDraftTask(projectId: string, chapterId: string, taskId?: string) {
+  return request.get<ChapterDraftTask | null>(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, {
+    params: taskId ? { taskId } : undefined,
+    silent: true,
+  })
 }
 
 /** 一键采用为定稿的响应体 */
 export interface AdoptDraftResponse {
   adopted: boolean
   finalLength: number
+  status?: number
   previousFinalLength: number
   draftLength: number
 }

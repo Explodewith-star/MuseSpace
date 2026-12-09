@@ -16,6 +16,8 @@
 | 代码仓库 | `https://github.com/Explodewith-star/MuseSpace`（服务器用 **HTTPS** 克隆，公开仓库，拉代码无需凭据） |
 | 镜像仓库 | `ghcr.io/explodewith-star/musespace-api`、`musespace-web`（**私有**，服务器必须登录才能拉） |
 | 构建方式 | push 到 `main` → GitHub Actions 构建并推送镜像。**CI 不会自动部署**，服务器要手动更新 |
+
+原著上传支持单文件 50 MiB。Nginx 的原著上传路由和 API 都为 multipart 请求预留至 52 MiB。更新后从公网 HTTPS 入口验证上传，确保服务器上的实际配置生效。
 | 国内网络 | 服务器直连 ghcr.io 极慢（约 60KB/s），**已部署代理加速，见 [第 5 节](#5-代理加速重点)** |
 
 ```

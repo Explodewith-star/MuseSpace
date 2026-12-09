@@ -5,6 +5,11 @@ using MuseSpace.Contracts.Common;
 using Hangfire;
 using MuseSpace.Infrastructure.Jobs;
 using System.Security.Claims;
+using MuseSpace.Api.Authorization;
+using MuseSpace.Api.Middleware;
+using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Drafting;
+using System.Diagnostics;
 
 namespace MuseSpace.Api.Controllers;
 
@@ -14,11 +19,16 @@ public class ChaptersController : ControllerBase
 {
     private readonly ChapterAppService _service;
     private readonly IBackgroundJobClient _backgroundJobs;
+    private readonly ChapterDraftTracker _draftTasks;
+    private readonly ILogger<ChaptersController> _logger;
 
-    public ChaptersController(ChapterAppService service, IBackgroundJobClient backgroundJobs)
+    public ChaptersController(ChapterAppService service, IBackgroundJobClient backgroundJobs,
+        ChapterDraftTracker draftTasks, ILogger<ChaptersController> logger)
     {
         _service = service;
         _backgroundJobs = backgroundJobs;
+        _draftTasks = draftTasks;
+        _logger = logger;
     }
 
     private Guid? CurrentUserId =>
@@ -43,10 +53,14 @@ public class ChaptersController : ControllerBase
     }
 
     [HttpGet("{chapterId:guid}")]
+    [SkipLlmPreference]
     public async Task<ActionResult<ApiResponse<ChapterResponse>>> GetById(
         Guid projectId, Guid chapterId, CancellationToken cancellationToken)
     {
+        var start = Stopwatch.GetTimestamp();
         var result = await _service.GetByIdAsync(projectId, chapterId, cancellationToken);
+        Response.Headers.Append("Server-Timing",
+            FormattableString.Invariant($"chapter;dur={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}"));
         if (result is null) return NotFound(ApiResponse<ChapterResponse>.Fail("Chapter not found"));
         return Ok(ApiResponse<ChapterResponse>.Ok(result));
     }
@@ -106,15 +120,65 @@ public class ChaptersController : ControllerBase
 
     /// <summary>触发本章节草稿生成（基于章节计划字段）。</summary>
     [HttpPost("{chapterId:guid}/generate-draft")]
-    public ActionResult<ApiResponse<string>> GenerateDraft(
+    [ProjectAccess]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse>>> GenerateDraft(
         Guid projectId,
         Guid chapterId,
-        [FromBody] GenerateChapterDraftRequest? request)
+        [FromBody] GenerateChapterDraftRequest? request,
+        CancellationToken ct)
     {
-        var userId = CurrentUserId;
-        _backgroundJobs.Enqueue<ChapterDraftJob>(
-            job => job.ExecuteAsync(projectId, chapterId, userId, request));
-        return Ok(ApiResponse<string>.Ok("已提交章节草稿生成任务"));
+        var chapter = await _draftTasks.ReadChapterAsync(projectId, chapterId, ct);
+        if (chapter is null)
+            return NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("章节不存在"));
+        if (string.IsNullOrWhiteSpace(chapter.Goal) || chapter.Number <= 0)
+            return UnprocessableEntity(ApiResponse<ChapterDraftTaskResponse>.Fail(
+                string.IsNullOrWhiteSpace(chapter.Goal) ? "请先填写并保存本章目标。" : "请先设置有效的章节编号。"));
+
+        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct);
+        if (created)
+        {
+            string? jobId = null;
+            try
+            {
+                jobId = _backgroundJobs.Enqueue<ChapterDraftJob>(
+                    job => job.ExecuteTrackedAsync(task.Id, projectId, chapterId, request, CancellationToken.None));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Enqueue failed for chapter draft task {TaskId}", task.Id);
+                await _draftTasks.FinishAsync(task, BackgroundTaskStatus.Pending,
+                    "ENQUEUE_FAILED", "生成任务未能入队，请重试。", CancellationToken.None);
+            }
+            if (jobId is not null)
+            {
+                try
+                {
+                    await _draftTasks.SetJobIdAsync(task.Id, jobId, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not link Hangfire job {JobId} to draft task {TaskId}", jobId, task.Id);
+                }
+            }
+            task = await _draftTasks.FindAsync(projectId, chapterId, task.Id, ct) ?? task;
+        }
+
+        return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(task)));
+    }
+
+    [HttpGet("{chapterId:guid}/generate-draft")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse?>>> GetDraftGeneration(
+        Guid projectId, Guid chapterId, [FromQuery] Guid? taskId, CancellationToken ct)
+    {
+        var task = await _draftTasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is null && taskId.HasValue)
+            return NotFound(ApiResponse<ChapterDraftTaskResponse?>.Fail("生成任务不存在"));
+
+        var reviewId = task is null ? null : await _draftTasks.FindReviewIdAsync(projectId, chapterId, ct);
+        return Ok(ApiResponse<ChapterDraftTaskResponse?>.Ok(
+            task is null ? null : ChapterDraftTracker.ToResponse(task, reviewId)));
     }
 
     /// <summary>触发本章节草稿修改（基于用户指令对已有草稿进行重写）。</summary>

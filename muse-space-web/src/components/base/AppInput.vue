@@ -1,5 +1,8 @@
 <script setup lang="ts">
 interface Props {
+  id?: string
+  name?: string
+  autocomplete?: string
   modelValue?: string
   placeholder?: string
   disabled?: boolean
@@ -17,13 +20,16 @@ defineEmits<{ 'update:modelValue': [value: string] }>()
 
 <template>
   <div class="app-input-wrap">
-    <label v-if="label" class="app-input-label">{{ label }}</label>
+    <label v-if="label" :for="id" class="app-input-label">{{ label }}</label>
     <div :class="['app-input-box', { 'app-input-box--error': error }]">
       <span v-if="prefixIcon || prefix" class="app-input-prefix">
         <i v-if="prefixIcon" :class="prefixIcon" class="app-input-prefix-icon" />
         <template v-else>{{ prefix }}</template>
       </span>
       <input
+        :id="id"
+        :name="name"
+        :autocomplete="autocomplete"
         class="app-input"
         :type="type ?? 'text'"
         :value="modelValue"

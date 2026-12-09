@@ -65,7 +65,15 @@ public sealed class EfChapterRepository : IChapterRepository
         entry.State = await _db.Chapters.AnyAsync(c => c.Id == chapter.Id, cancellationToken)
             ? EntityState.Modified
             : EntityState.Added;
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            entry.State = EntityState.Detached;
+            throw;
+        }
     }
 
     public async Task DeleteAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)

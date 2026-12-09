@@ -213,7 +213,10 @@ const {
   confirmDelete,
   reorderAll,
   reorderLoading,
-} = initChaptersState({ getSelectedOutlineId: () => selectedOutlineId.value || undefined })
+} = initChaptersState({
+  getSelectedOutlineId: () => selectedOutlineId.value || undefined,
+  onChapterCountChanged: loadOutlines,
+})
 
 watch(selectedOutlineId, async (id) => {
   chapters.value = []
@@ -851,7 +854,7 @@ async function handleEnrichChapterPlans() {
           @click="selectOutline(outline.id)"
         >
           <span class="batch-tab__name">{{ outline.name || `批次 ${idx + 1}` }}</span>
-          <span class="batch-tab__meta">{{ outline.chapterCount }} 章</span>
+          <span class="batch-tab__meta">{{ outline.id === selectedOutlineId && !loading ? chapters.length : outline.chapterCount }} 章</span>
           <i v-if="outline.isDefault" class="i-lucide-star batch-tab__star" />
           <button
             v-if="!outline.isDefault"
@@ -1256,7 +1259,10 @@ async function handleEnrichChapterPlans() {
       </div>
       <template #footer>
         <AppButton variant="secondary" @click="drawerOpen = false">取消</AppButton>
-        <AppButton :loading="createLoading" :disabled="!createForm.number" @click="submitCreate">
+        <AppButton variant="secondary" :disabled="!createForm.number || createLoading" @click="submitCreate(true)">
+          保存并完善计划
+        </AppButton>
+        <AppButton :loading="createLoading" :disabled="!createForm.number" @click="submitCreate()">
           保存
         </AppButton>
       </template>

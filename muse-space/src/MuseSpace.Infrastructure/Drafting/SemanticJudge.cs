@@ -79,6 +79,9 @@ public sealed partial class SemanticJudge
             "reveal_compliance": 0.8
           },
           "violation_evidence": "如有违规，简要描述证据",
+          "dimension_evidence": {
+            "temporal_boundary": "对照章纲指出越界的约束和正文片段"
+          },
           "repair_instruction": "如需修复，给出具体修复指令"
         }
         ```
@@ -134,6 +137,7 @@ public sealed partial class SemanticJudge
             if (!doc.RootElement.TryGetProperty("scores", out var scoresEl) || scoresEl.ValueKind != JsonValueKind.Object)
                 return UnavailableVerdict("草稿校验未返回评分");
 
+            doc.RootElement.TryGetProperty("dimension_evidence", out var evidenceByDimension);
             var scores = new List<DimensionScore>();
             var allBlockersPassed = true;
             foreach (var dim in Dimensions)
@@ -142,7 +146,14 @@ public sealed partial class SemanticJudge
                     || !value.TryGetDouble(out var score) || !double.IsFinite(score) || score is < 0 or > 1)
                     return UnavailableVerdict("草稿校验评分不完整或超出范围");
 
-                scores.Add(new DimensionScore(dim.Name, score, dim.IsBlocker, null));
+                string? evidence = null;
+                if (evidenceByDimension.ValueKind == JsonValueKind.Object
+                    && evidenceByDimension.TryGetProperty(dim.Name, out var detail)
+                    && detail.ValueKind == JsonValueKind.String)
+                    evidence = detail.GetString();
+                if (string.IsNullOrWhiteSpace(evidence) && dim.IsBlocker && score < dim.Threshold)
+                    evidence = dim.Description;
+                scores.Add(new DimensionScore(dim.Name, score, dim.IsBlocker, evidence));
                 if (dim.IsBlocker && score < dim.Threshold)
                     allBlockersPassed = false;
             }

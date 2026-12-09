@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import AppButton from '@/components/base/AppButton.vue'
 import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
-import { exportProjectChapters } from '@/api/export'
+import { exportProjectChapters, previewChapterExport, type ChapterExportPreview, type ExportChaptersOptions } from '@/api/export'
 import { useToast } from '@/composables/useToast'
 import type { ChapterResponse } from '@/types/models'
 
@@ -44,47 +44,63 @@ const validRange = computed(
       from.value >= 1 &&
       to.value >= from.value),
 )
-const hasFinal = (chapter: ChapterResponse) => chapter.status === 3 && !!chapter.finalText?.trim()
-const count = computed(() =>
-  props.chapters.filter((chapter) => {
-    if (customRange.value && (chapter.number < Number(from.value) || chapter.number > Number(to.value)))
-      return false
-    return hasFinal(chapter) || (includeDraft.value && !!(chapter.finalText?.trim() || chapter.draftText?.trim()))
-  }).length,
-)
+const preview = ref<ChapterExportPreview>()
+const previewLoading = ref(false)
+const previewError = ref(false)
+const refresh = ref(0)
+const options = computed<ExportChaptersOptions>(() => ({
+  storyOutlineId: props.outlineId,
+  chapterId: props.chapterId,
+  format: format.value === 'txt' ? 'txt' : 'md',
+  from: customRange.value ? Number(from.value) : undefined,
+  to: customRange.value ? Number(to.value) : undefined,
+  onlyFinal: !includeDraft.value,
+  includeDraft: includeDraft.value,
+}))
 
-watch([open, () => props.loading], ([isOpen, loading], [wasOpen]) => {
+watch(open, (isOpen) => {
   if (!isOpen) return
-  if (!wasOpen) {
-    format.value = 'md'
-    range.value = 'all'
-  }
-  if (loading) return
-
+  format.value = 'md'
+  range.value = 'all'
+  includeDraft.value = false
   const numbers = props.chapters.map((chapter) => chapter.number)
   from.value = numbers.length ? Math.min(...numbers) : 1
   to.value = numbers.length ? Math.max(...numbers) : 1
-  includeDraft.value =
-    !props.chapters.some(hasFinal) &&
-    props.chapters.some((chapter) => !!(chapter.finalText?.trim() || chapter.draftText?.trim()))
+})
+
+watch([open, validRange, options, () => props.projectId, refresh], ([isOpen, valid, selected, projectId], _, onCleanup) => {
+  preview.value = undefined
+  previewError.value = false
+  previewLoading.value = isOpen && valid
+  if (!isOpen || !valid) return
+
+  let current = true
+  const timer = setTimeout(async () => {
+    try {
+      const result = await previewChapterExport(projectId, selected)
+      if (current) preview.value = result
+    } catch {
+      if (current) previewError.value = true
+    } finally {
+      if (current) previewLoading.value = false
+    }
+  }, 180)
+  onCleanup(() => {
+    current = false
+    clearTimeout(timer)
+  })
 })
 
 async function download() {
-  if (downloading.value || props.loading || !validRange.value || count.value === 0) return
+  const snapshot = preview.value
+  if (downloading.value || !validRange.value || !snapshot?.chapterCount) return
   downloading.value = true
   try {
-    await exportProjectChapters(props.projectId, {
-      storyOutlineId: props.outlineId,
-      chapterId: props.chapterId,
-      format: format.value === 'txt' ? 'txt' : 'md',
-      from: customRange.value ? Number(from.value) : undefined,
-      to: customRange.value ? Number(to.value) : undefined,
-      onlyFinal: !includeDraft.value,
-      includeDraft: includeDraft.value,
-    })
+    await exportProjectChapters(props.projectId, { ...options.value, previewVersion: snapshot.version })
     open.value = false
     toast.success('已开始下载')
   } catch (err) {
+    refresh.value++
     toast.error(err instanceof Error ? err.message : '导出失败')
   } finally {
     downloading.value = false
@@ -113,18 +129,25 @@ async function download() {
         包含未定稿正文（草稿会标注）
       </label>
       <p class="export-hint" aria-live="polite">
-        <template v-if="loading">正在加载章节…</template>
-        <template v-else-if="!validRange">请填写有效的章号范围。</template>
-        <template v-else-if="count > 0">本次将导出 {{ count }} 章。</template>
-        <template v-else-if="!includeDraft && chapters.length > 0">没有可导出的定稿。可勾选上方选项包含未定稿正文。</template>
-        <template v-else>所选范围还没有可导出的正文。</template>
+        <template v-if="!validRange">请填写有效的章号范围。</template>
+        <template v-else-if="previewLoading">正在核对导出范围…</template>
+        <template v-else-if="previewError">无法加载预览。<button type="button" @click="refresh++">重试</button></template>
+        <template v-else-if="preview">本次将导出 {{ preview.chapterCount }} / {{ preview.totalCount }} 章。</template>
       </p>
+      <details v-if="preview?.skipped.length" open class="export-skipped">
+        <summary>将跳过 {{ preview.skipped.length }} 章</summary>
+        <ul>
+          <li v-for="(chapter, index) in preview.skipped" :key="index">
+            第 {{ chapter.number }} 章 {{ chapter.title }} · {{ chapter.reason }}
+          </li>
+        </ul>
+      </details>
     </div>
     <template #footer>
       <AppButton variant="ghost" @click="open = false">取消</AppButton>
       <AppButton
         :loading="downloading"
-        :disabled="loading || !validRange || count === 0"
+        :disabled="previewLoading || !validRange || !preview?.chapterCount"
         @click="download"
       >
         <i class="i-lucide-download" /> 下载
@@ -134,6 +157,12 @@ async function download() {
 </template>
 
 <style scoped>
+.export-skipped {
+  max-height: 10rem;
+  overflow: auto;
+  color: var(--color-text-secondary);
+}
+
 .export-form {
   display: grid;
   gap: 16px;

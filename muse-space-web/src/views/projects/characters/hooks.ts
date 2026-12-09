@@ -30,6 +30,8 @@ export function initCharactersState() {
 
   // ── 大纲选择 ──────────────────────────────────────────
   const outlines = ref<StoryOutlineResponse[]>([])
+  const outlinesLoading = ref(true)
+  const outlinesError = ref(false)
   const currentOutlineId = ref<string>('')
 
   const currentOutline = computed(() =>
@@ -37,7 +39,16 @@ export function initCharactersState() {
   )
 
   async function loadOutlines(): Promise<void> {
-    outlines.value = await getStoryOutlines(projectId)
+    outlinesLoading.value = true
+    outlinesError.value = false
+    try {
+      outlines.value = await getStoryOutlines(projectId)
+    } catch {
+      outlinesError.value = true
+      return
+    } finally {
+      outlinesLoading.value = false
+    }
     if (outlines.value.length > 0 && !currentOutlineId.value) {
       // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
       const stored = projectStore.activeOutlineId
@@ -281,6 +292,11 @@ export function initCharactersState() {
   return {
     // 大纲选择
     outlines,
+    outlinesLoading,
+    outlinesError,
+    loadOutlines,
+    loadCharacters,
+    loadModeCharCounts,
     currentOutlineId,
     currentOutline,
     switchOutline,

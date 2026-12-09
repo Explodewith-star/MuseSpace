@@ -32,21 +32,12 @@ export const useTaskStore = defineStore('task', () => {
   /** 由 SignalR 事件驱动更新 */
   function applyEvent(payload: TaskProgressPayload) {
     const idx = tasks.value.findIndex((t) => t.id === payload.id)
-    const updated: BackgroundTaskResponse = {
-      id: payload.id,
-      taskType: payload.taskType,
-      status: payload.status,
-      progress: payload.progress,
-      title: payload.title,
-      statusMessage: payload.statusMessage,
-      errorMessage: payload.errorMessage,
-      createdAt: payload.createdAt,
-      updatedAt: payload.updatedAt,
-    }
     if (idx >= 0) {
-      tasks.value[idx] = updated
+      const existing = tasks.value[idx]
+      if (existing && Date.parse(existing.updatedAt) > Date.parse(payload.updatedAt)) return
+      tasks.value[idx] = payload
     } else {
-      tasks.value.unshift(updated)
+      tasks.value.unshift(payload)
     }
   }
 

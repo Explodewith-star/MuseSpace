@@ -1,0 +1,24 @@
+using Microsoft.EntityFrameworkCore;
+using MuseSpace.Infrastructure.Persistence;
+
+namespace MuseSpace.Api.Hangfire;
+
+public sealed class ChapterDraftSchemaMigrationService(
+    IServiceScopeFactory scopeFactory,
+    ILogger<ChapterDraftSchemaMigrationService> logger) : IHostedService
+{
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MuseSpaceDbContext>();
+        var runner = new SchemaMigrationRunner(db, logger);
+        await runner.RunOnceAsync(ChapterDraftTrackingSchema.Version, async (context, ct) =>
+        {
+            await context.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(hashtext('musespace.chapter_draft_tracking_v1'))", ct);
+            await context.Database.ExecuteSqlRawAsync(ChapterDraftTrackingSchema.UpSql, ct);
+        }, cancellationToken);
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}

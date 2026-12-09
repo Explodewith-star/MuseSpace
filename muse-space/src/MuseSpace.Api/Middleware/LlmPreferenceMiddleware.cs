@@ -6,6 +6,9 @@ using MuseSpace.Infrastructure.Persistence;
 
 namespace MuseSpace.Api.Middleware;
 
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class SkipLlmPreferenceAttribute : Attribute { }
+
 /// <summary>
 /// 在每个请求开始时根据 JWT 用户加载其 LLM 偏好到 Scoped 的 <see cref="LlmProviderSelector"/>。
 /// 游客请求（无 JWT 或非法 userId）保留默认值。
@@ -27,6 +30,12 @@ public sealed class LlmPreferenceMiddleware
         LlmProviderSelector selector,
         MuseSpaceDbContext db)
     {
+        if (context.GetEndpoint()?.Metadata.GetMetadata<SkipLlmPreferenceAttribute>() is not null)
+        {
+            await _next(context);
+            return;
+        }
+
         var userIdStr = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (Guid.TryParse(userIdStr, out var userId))
         {

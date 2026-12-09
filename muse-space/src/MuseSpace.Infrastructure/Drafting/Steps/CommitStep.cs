@@ -49,7 +49,18 @@ public sealed class CommitStep : IDraftPipelineStep
             return false;
         }
 
+        if (context.ExpectedChapterVersion is { } version && chapter.Version != version)
+        {
+            context.ShouldAbort = true;
+            context.FailureCode = "CHAPTER_CHANGED";
+            context.AbortReason = "生成期间章节已修改，请在当前版本上重试。";
+            context.State = DraftState.Failed;
+            return false;
+        }
+
         chapter.DraftText = context.DraftText;
+        chapter.StoryOutlineId = contract.OutlineId;
+        chapter.LastDraftTaskId = context.TaskId;
 
         // RE S1: 持久化 Contract JSON 快照
         if (context.Contract is not null)

@@ -184,8 +184,6 @@ public sealed class ExtractNovelAssetsJob
         _logger.LogInformation("[MenuAgent] Single agent {AgentType} for project {ProjectId}", agentType, projectId);
 
         var effectiveUserId = await ResolveUserIdAsync(projectId, userId);
-        await ApplyUserLlmPreferenceAsync(effectiveUserId);
-
         var novel = await ResolveNovelAsync(projectId, novelId);
         if (novel is null)
         {
@@ -193,9 +191,12 @@ public sealed class ExtractNovelAssetsJob
             return;
         }
 
-        await _progressNotifier.NotifyStartedAsync(projectId, taskType, BuildProgressDetails(novel.Id));
+        var backgroundTask = await _taskProgress.StartAsync(
+            effectiveUserId, projectId, Domain.Enums.BackgroundTaskType.AssetExtraction, $"资产提取《{novel.Title}》");
         try
         {
+            await ApplyUserLlmPreferenceAsync(effectiveUserId);
+            await _progressNotifier.NotifyStartedAsync(projectId, taskType, BuildProgressDetails(novel.Id));
             var sampledText = await BuildSampledTextAsync(novel.Id);
             var ctx = new AgentRunContext { UserId = effectiveUserId, ProjectId = projectId };
             var results = new List<AssetExtractStepResult>(capacity: agentType == "extract-all" ? 3 : 1);
@@ -226,17 +227,21 @@ public sealed class ExtractNovelAssetsJob
             var details = BuildProgressDetails(novel.Id, [.. results]);
             if (results.All(r => r.Success))
             {
+                await _taskProgress.CompleteAsync(backgroundTask, summary);
                 await _progressNotifier.NotifyDoneAsync(projectId, taskType, summary, details);
             }
             else
             {
+                await _taskProgress.FailAsync(backgroundTask, summary);
                 await _progressNotifier.NotifyFailedAsync(projectId, taskType, summary, details);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[MenuAgent] Single agent {AgentType} failed", agentType);
-            await _progressNotifier.NotifyFailedAsync(projectId, taskType, "Agent 任务失败：" + ex.Message, BuildProgressDetails(novel.Id));
+            const string reason = "资产提取遇到执行错误，请重试当前步骤。";
+            await _taskProgress.FailAsync(backgroundTask, reason);
+            await _progressNotifier.NotifyFailedAsync(projectId, taskType, reason, BuildProgressDetails(novel.Id));
         }
     }
 
@@ -311,13 +316,29 @@ public sealed class ExtractNovelAssetsJob
             return AssetStepFailed("character", "角色", "character-extract", "角色提取结果解析失败");
         }
 
+        // 同一本原著的并发提取及重试共用历史候选。内容变化的候选仍供人工比较。
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var lockKey = $"musespace.character-candidates:{novelId}";
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))");
+        var existing = (await _db.AgentSuggestions.AsNoTracking()
+            .Where(s => s.StoryProjectId == projectId && s.SourceNovelId == novelId && s.Category == SuggestionCategories.Character)
+            .Select(s => s.ContentJson).ToListAsync()).ToHashSet(StringComparer.Ordinal);
+        var created = 0;
+        var reused = 0;
         foreach (var item in items.Where(i => !string.IsNullOrWhiteSpace(i.Name)))
         {
+            item.Name = item.Name!.Trim();
             var contentJson = JsonSerializer.Serialize(item, new JsonSerializerOptions
             {
                 PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
                 WriteIndented = false,
             });
+
+            if (!existing.Add(contentJson))
+            {
+                reused++;
+                continue;
+            }
 
             await _suggestionService.CreateAsync(
                 agentRunId: ctx.RunId,
@@ -326,11 +347,13 @@ public sealed class ExtractNovelAssetsJob
                 title: $"候选角色：{item.Name}",
                 contentJson: contentJson,
                 sourceNovelId: novelId);
+            created++;
         }
 
-        _logger.LogInformation("[AssetExtract] Extracted {Count} characters for project {ProjectId}",
-            items.Count, projectId);
-    return AssetStepSucceeded("character", "角色", "character-extract", $"已生成 {items.Count} 条候选角色");
+        await transaction.CommitAsync();
+        _logger.LogInformation("[AssetExtract] Created {Created} and reused {Reused} character candidates for project {ProjectId}",
+            created, reused, projectId);
+        return AssetStepSucceeded("character", "角色", "character-extract", $"新增 {created} 条候选，复用 {reused} 条");
     }
 
     // ── 世界观提取 ────────────────────────────────────────────────────────

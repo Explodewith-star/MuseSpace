@@ -1,3 +1,5 @@
+import request from './http'
+
 export type ExportFormat = 'md' | 'txt'
 
 export interface ExportChaptersOptions {
@@ -8,16 +10,17 @@ export interface ExportChaptersOptions {
   to?: number
   onlyFinal?: boolean
   includeDraft?: boolean
+  previewVersion?: string
 }
 
-/**
- * 触发章节聚合导出，下载到本地。
- * 走原生 fetch，避免被全局 Axios 响应拦截器（ApiResponse 解包）影响 blob 下载。
- */
-export async function exportProjectChapters(
-  projectId: string,
-  options: ExportChaptersOptions = {},
-): Promise<void> {
+export interface ChapterExportPreview {
+  totalCount: number
+  chapterCount: number
+  skipped: { number: number; title?: string; reason: string }[]
+  version: string
+}
+
+function exportParams(options: ExportChaptersOptions) {
   const params = new URLSearchParams()
   params.set('format', options.format ?? 'md')
   if (options.storyOutlineId) params.set('storyOutlineId', options.storyOutlineId)
@@ -26,6 +29,22 @@ export async function exportProjectChapters(
   if (options.to != null) params.set('to', String(options.to))
   params.set('onlyFinal', String(options.onlyFinal ?? true))
   params.set('includeDraft', String(options.includeDraft ?? false))
+  if (options.previewVersion) params.set('previewVersion', options.previewVersion)
+  return params
+}
+
+export function previewChapterExport(projectId: string, options: ExportChaptersOptions) {
+  const params = exportParams(options)
+  params.set('preview', 'true')
+  return request.get<ChapterExportPreview>(`/projects/${projectId}/export?${params}`, { silent: true })
+}
+
+/** 通过原生 fetch 下载，避免 ApiResponse 拦截器处理二进制文件。 */
+export async function exportProjectChapters(
+  projectId: string,
+  options: ExportChaptersOptions = {},
+): Promise<void> {
+  const params = exportParams(options)
 
   const baseURL = import.meta.env.VITE_APP_BASE_API || '/api'
   const token = localStorage.getItem('musespace_token')

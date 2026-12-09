@@ -46,6 +46,16 @@ const {
   triggerGenerateDraft,
   autoPlanLoading,
   generateDraftLoading,
+  goalMissing,
+  draftTask,
+  draftStatusError,
+  reviewTask,
+  reviewLoading,
+  refreshDraftTask,
+  showRejectedDraft,
+  slowLoading,
+  chapterLoadError,
+  retryChapterLoad,
   revisionLoading,
   showRevisionModal,
   revisionForm,
@@ -132,6 +142,13 @@ function severityLabel(s?: string): string {
   if (s === 'low') return '低'
   return s ?? '—'
 }
+const validationLabels: Record<string, string> = {
+  goal_adherence: '章节目标',
+  character_fidelity: '角色设定',
+  temporal_boundary: '时间线边界',
+  continuity: '前章衔接',
+  reveal_compliance: '揭示等级',
+}
 </script>
 
 <template>
@@ -152,7 +169,13 @@ function severityLabel(s?: string): string {
       <AppSkeleton width="30%" height="24px" style="margin-bottom:12px" />
       <AppSkeleton width="100%" height="80px" style="margin-bottom:12px" />
       <AppSkeleton width="100%" height="200px" />
+      <p v-if="slowLoading" role="status">章节正文加载时间比平时长，正在等待服务器响应。</p>
     </div>
+
+    <AppCard v-else-if="chapterLoadError" class="section-card">
+      <p>暂时无法加载章节正文。</p>
+      <AppButton size="sm" @click="retryChapterLoad">重试</AppButton>
+    </AppCard>
 
     <template v-else-if="chapter">
       <!-- 基本信息卡片 -->
@@ -211,7 +234,7 @@ function severityLabel(s?: string): string {
       </AppCard>
 
       <!-- 章节计划卡片 -->
-      <AppCard class="section-card">
+      <AppCard id="chapter-plan" class="section-card">
         <div class="section-header">
           <h2 class="section-title">
             <i class="i-lucide-list-checks" /> 章节计划
@@ -366,6 +389,7 @@ function severityLabel(s?: string): string {
               variant="ghost"
               size="sm"
               :loading="generateDraftLoading"
+              :disabled="generateDraftLoading"
               @click="triggerGenerateDraft"
             >
               <i class="i-lucide-wand-2" /> 生成本章草稿
@@ -398,6 +422,40 @@ function severityLabel(s?: string): string {
             </AppButton>
           </div>
         </div>
+
+        <p v-if="goalMissing" class="empty-hint">
+          生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。
+        </p>
+        <div v-if="draftTask || draftStatusError" class="draft-result" aria-live="polite">
+          <template v-if="draftTask">
+            <strong>{{ draftTask.status === 'Failed' ? '草稿生成失败'
+              : draftTask.status === 'Completed' ? '草稿已保存' : draftTask.stage }}</strong>
+            <span v-if="draftTask.durationMs != null"> · {{ Math.round(draftTask.durationMs / 1000) }} 秒</span>
+            <p v-if="draftTask.errorMessage" class="draft-error">{{ draftTask.errorMessage }}</p>
+            <ul v-if="draftTask.validation.length">
+              <li v-for="item in draftTask.validation" :key="item.dimension">
+                <strong>{{ validationLabels[item.dimension] ?? item.dimension }}</strong> {{ item.evidence }}
+              </li>
+            </ul>
+            <p v-if="draftTask.postProcessingPending">正文可编辑，后台正在提取事件、事实和一致性建议。</p>
+            <p v-if="draftTask.postProcessingWarning" class="draft-error">{{ draftTask.postProcessingWarning }}</p>
+            <details>
+              <summary>任务信息</summary>
+              <p>{{ draftTask.id }} · {{ draftTask.provider }} {{ draftTask.model }}</p>
+              <p v-if="draftTask.failureCode">{{ draftTask.stage }} · {{ draftTask.failureCode }}</p>
+            </details>
+            <AppButton v-if="draftTask.reviewTaskId && !reviewTask?.candidateText"
+              variant="ghost" size="sm" :loading="reviewLoading" @click="showRejectedDraft">
+              查看最近未采用的候选稿
+            </AppButton>
+          </template>
+          <p v-if="draftStatusError">暂时无法确认任务状态。<button type="button" @click="refreshDraftTask()">重查</button></p>
+        </div>
+        <details v-if="reviewTask?.candidateText" class="draft-result">
+          <summary>未采用的候选稿 · {{ reviewTask.candidateLength }} 字</summary>
+          <p v-if="reviewTask.errorMessage">{{ reviewTask.errorMessage }}</p>
+          <pre class="draft-candidate">{{ reviewTask.candidateText }}</pre>
+        </details>
 
         <div v-if="editingSection !== 'draft'" class="mode-panel">
           <div class="mode-panel__head">
@@ -624,6 +682,24 @@ function severityLabel(s?: string): string {
 </template>
 
 <style scoped>
+.draft-result {
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.draft-error,
+.draft-candidate {
+  white-space: pre-wrap;
+}
+
+.draft-candidate {
+  max-height: 24rem;
+  overflow: auto;
+  font-family: inherit;
+}
 .chapter-detail {
   display: flex;
   flex-direction: column;

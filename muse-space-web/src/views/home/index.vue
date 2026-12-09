@@ -2,6 +2,7 @@
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AppButton from '@/components/base/AppButton.vue'
+import { useAuthStore } from '@/store/modules/auth'
 import AppEmpty from '@/components/base/AppEmpty.vue'
 import AppDrawer from '@/components/base/AppDrawer.vue'
 import AppConfirm from '@/components/base/AppConfirm.vue'
@@ -12,6 +13,7 @@ import ProjectCard from './components/ProjectCard.vue'
 import { initHomeState } from './hooks'
 
 const router = useRouter()
+const authStore = useAuthStore()
 
 const {
   projects,
@@ -41,7 +43,8 @@ const {
     <div class="home-page">
       <div class="home-page__header">
         <div>
-          <h1 class="home-page__title">我的创作项目</h1>
+          <h1 class="home-page__title">{{ authStore.isLoggedIn ? '我的创作项目' : '游客共享项目' }}</h1>
+          <p>{{ authStore.isLoggedIn ? '这里显示当前账号的个人项目。' : '这里显示游客共享项目，登录后会切换到个人项目。' }}</p>
           <p class="home-page__subtitle">管理你的小说世界，开始 AI 辅助创作</p>
         </div>
         <AppButton @click="openCreate">

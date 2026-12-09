@@ -10,11 +10,14 @@ public sealed class TaskProgressService : ITaskProgressService
 {
     private readonly IBackgroundTaskRepository _repo;
     private readonly IHubContext<TaskProgressHub> _hub;
+    private readonly ILogger<TaskProgressService> _logger;
 
-    public TaskProgressService(IBackgroundTaskRepository repo, IHubContext<TaskProgressHub> hub)
+    public TaskProgressService(IBackgroundTaskRepository repo, IHubContext<TaskProgressHub> hub,
+        ILogger<TaskProgressService> logger)
     {
         _repo = repo;
         _hub = hub;
+        _logger = logger;
     }
 
     public async Task<Guid> StartAsync(Guid? userId, Guid? projectId, BackgroundTaskType taskType, string title, CancellationToken ct = default)
@@ -81,15 +84,40 @@ public sealed class TaskProgressService : ITaskProgressService
     private Task SendToUserAsync(Guid userId, string method, object payload, CancellationToken ct)
         => _hub.Clients.Group($"user-{userId}").SendAsync(method, payload, ct);
 
+    public async Task PublishAsync(BackgroundTaskRecord record)
+    {
+        if (record.UserId is not { } userId) return;
+        var method = record.Status switch
+        {
+            BackgroundTaskStatus.Completed => "TaskCompleted",
+            BackgroundTaskStatus.Failed => "TaskFailed",
+            BackgroundTaskStatus.Pending => "TaskStarted",
+            _ => "TaskProgress",
+        };
+        try
+        {
+            await SendToUserAsync(userId, method, ToPayload(record), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not publish task {TaskId}", record.Id);
+        }
+    }
+
     private static object ToPayload(BackgroundTaskRecord r) => new
     {
         id = r.Id,
+        projectId = r.StoryProjectId,
+        r.ChapterId,
         taskType = r.TaskType.ToString(),
         status = r.Status.ToString(),
         progress = r.Progress,
         title = r.Title,
-        statusMessage = r.StatusMessage,
+        statusMessage = r.FinishedAt.HasValue ? r.StatusMessage : r.Stage ?? r.StatusMessage,
         errorMessage = r.ErrorMessage,
+        r.FailureCode,
+        r.PostProcessingWarning,
+        durationMs = r.FinishedAt is { } finished ? (long?)(finished - r.CreatedAt).TotalMilliseconds : null,
         createdAt = r.CreatedAt,
         updatedAt = r.UpdatedAt,
     };

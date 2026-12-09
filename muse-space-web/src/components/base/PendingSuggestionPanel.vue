@@ -11,7 +11,7 @@
  *
  * 仅展示 Pending 状态的最近若干条，提供跳转到建议中心的链接。
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSuggestions } from '@/api/suggestions'
 import type { AgentSuggestionResponse } from '@/types/models'
@@ -38,12 +38,14 @@ const props = withDefaults(defineProps<Props>(), {
 const router = useRouter()
 const open = ref(props.defaultOpen)
 const items = ref<AgentSuggestionResponse[]>([])
-const loading = ref(false)
+const loading = ref(true)
+const loadError = ref(false)
 
 const visibleItems = computed(() => items.value.slice(0, props.limit))
 
 async function load() {
   loading.value = true
+  loadError.value = false
   try {
     const all = await Promise.all(
       props.categories.map((c) =>
@@ -53,6 +55,8 @@ async function load() {
     items.value = all.flat().sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     )
+  } catch {
+    loadError.value = true
   } finally {
     loading.value = false
   }
@@ -60,18 +64,24 @@ async function load() {
 
 defineExpose({ refresh: load })
 
-onMounted(load)
+watch(() => [props.projectId, ...props.categories], load, { immediate: true })
 
 function gotoCenter(category?: string) {
   router.push({
     path: `/projects/${props.projectId}/suggestions`,
-    query: category ? { category } : { category: props.categories[0] },
+    query: {
+      category: category ?? (props.categories.length === 1 ? props.categories[0] : undefined),
+      categories: !category && props.categories.length > 1 ? props.categories.join(',') : undefined,
+      status: 'Pending',
+    },
   })
 }
 </script>
 
 <template>
-  <div v-if="items.length > 0" class="pending-suggestion-panel" :class="{ open }">
+  <p v-if="loading" role="status">正在加载{{ title }}…</p>
+  <p v-else-if="loadError">{{ title }}暂未加载。<button type="button" @click="load">重试</button></p>
+  <div v-else-if="items.length > 0" class="pending-suggestion-panel" :class="{ open }">
     <button class="panel-head" type="button" @click="open = !open">
       <i class="i-lucide-alert-triangle" />
       <span class="head-title">{{ title }}</span>

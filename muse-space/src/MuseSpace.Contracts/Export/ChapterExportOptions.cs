@@ -20,7 +20,7 @@ public sealed class ChapterExportOptions
     /// <summary>结束章节号（含），null 表示不限。</summary>
     public int? ToNumber { get; set; }
 
-    /// <summary>仅导出已定稿（Status = Finalized 且 FinalText 非空）。默认 true。</summary>
+    /// <summary>仅导出有非空定稿正文的章节。默认 true。</summary>
     public bool OnlyFinal { get; set; } = true;
 
     /// <summary>

@@ -28,6 +28,7 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
         var verdict = await _judge.JudgeAsync(context.Contract!, context.DraftText!, ct);
+        context.ValidationScores = verdict.Scores;
 
         _logger.LogInformation(
             "SemanticJudge 结果: overall={Score:F2}, passed={Passed}, scores=[{Scores}]",
@@ -46,13 +47,15 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             // 可修复范围 → 交给 TargetedRepairStep 处理
             context.ValidationIssues.Add($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim());
             context.State = DraftState.Repairing;
+            context.RequiresReview = true;
             // 不中止，让 TargetedRepairStep 接手
             return true;
         }
 
         // 严重违规 → 拒绝
         context.ShouldAbort = true;
-        context.RequiresReview = true;
+        context.RequiresReview = verdict.Scores.Count > 0;
+        context.FailureCode = context.RequiresReview ? "VALIDATION_REJECTED" : "VALIDATION_UNAVAILABLE";
         context.AbortReason = verdict.ViolationEvidence ?? "草稿与章节计划不一致";
         context.State = DraftState.Failed;
         _logger.LogWarning("草稿被拒绝: {Reason}", context.AbortReason);

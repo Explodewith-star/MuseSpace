@@ -60,6 +60,7 @@ public sealed class ContractBuildStep : IDraftPipelineStep
         {
             _logger.LogWarning("Contract 校验失败: {Issues}", string.Join(", ", issues));
             context.ShouldAbort = true;
+            context.FailureCode = "MISSING_PLAN";
             context.AbortReason = $"Contract 校验失败: {string.Join(", ", issues)}";
             context.State = DraftState.Failed;
             return false;

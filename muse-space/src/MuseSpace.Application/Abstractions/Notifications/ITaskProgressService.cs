@@ -1,4 +1,5 @@
 using MuseSpace.Domain.Enums;
+using MuseSpace.Domain.Entities;
 
 namespace MuseSpace.Application.Abstractions.Notifications;
 
@@ -18,4 +19,7 @@ public interface ITaskProgressService
 
     /// <summary>标记任务失败。</summary>
     Task FailAsync(Guid taskId, string error, CancellationToken ct = default);
+
+    /// <summary>向当前用户广播已经持久化的任务快照。</summary>
+    Task PublishAsync(BackgroundTaskRecord record);
 }

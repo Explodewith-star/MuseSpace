@@ -1,5 +1,6 @@
 import { ref, reactive } from 'vue'
 import { useRoute } from 'vue-router'
+import { useRouter } from 'vue-router'
 import {
   getChapters,
   createChapter,
@@ -10,8 +11,12 @@ import { useToast } from '@/composables/useToast'
 import type { ChapterResponse } from '@/types/models'
 import type { CreateChapterForm } from './types'
 
-export function initChaptersState(options?: { getSelectedOutlineId?: () => string | undefined }) {
+export function initChaptersState(options?: {
+  getSelectedOutlineId?: () => string | undefined
+  onChapterCountChanged?: () => Promise<void>
+}) {
   const route = useRoute()
+  const router = useRouter()
   const toast = useToast()
   const projectId = route.params.id as string
 
@@ -58,22 +63,27 @@ export function initChaptersState(options?: { getSelectedOutlineId?: () => strin
     createTrigger.value++
   }
 
-  async function submitCreate(): Promise<void> {
+  async function submitCreate(openPlan = false): Promise<void> {
     const num = parseInt(createForm.number)
     if (!num || num < 1) return
     createLoading.value = true
+    const outlineId = options?.getSelectedOutlineId?.()
     try {
       const chapter = await createChapter(projectId, {
         number: num,
-        storyOutlineId: options?.getSelectedOutlineId?.(),
+        storyOutlineId: outlineId,
         title: createForm.title || undefined,
         summary: createForm.summary || undefined,
         goal: createForm.goal || undefined,
       })
-      chapters.value.push(chapter)
-      chapters.value.sort((a, b) => a.number - b.number)
+      if (options?.getSelectedOutlineId?.() === outlineId) {
+        chapters.value.push(chapter)
+        chapters.value.sort((a, b) => a.number - b.number)
+      }
       drawerOpen.value = false
       toast.success('章节添加成功')
+      void options?.onChapterCountChanged?.()
+      if (openPlan) await router.push({ name: 'ChapterDetail', params: { id: projectId, chapterId: chapter.id }, hash: '#chapter-plan' })
     } catch {
       // handled
     } finally {
@@ -93,6 +103,7 @@ export function initChaptersState(options?: { getSelectedOutlineId?: () => strin
       chapters.value = chapters.value.filter((c) => c.id !== deleteTarget.value!.id)
       deleteTarget.value = null
       toast.success('章节已删除')
+      void options?.onChapterCountChanged?.()
     } catch {
       // handled
     } finally {

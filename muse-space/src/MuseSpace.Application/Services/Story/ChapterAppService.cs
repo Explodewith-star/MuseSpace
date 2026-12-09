@@ -45,7 +45,7 @@ public sealed class ChapterAppService
         var chapters = storyOutlineId.HasValue
             ? await _repository.GetByOutlineAsync(projectId, storyOutlineId.Value, cancellationToken)
             : await _repository.GetByProjectAsync(projectId, cancellationToken);
-        return chapters.OrderBy(c => c.Number).Adapt<List<ChapterResponse>>();
+        return chapters.OrderBy(c => c.Number).Select(ToChapterResponse).ToList();
     }
 
     public async Task<ChapterResponse?> GetByIdAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
@@ -57,9 +57,18 @@ public sealed class ChapterAppService
     /// <summary>按项目查找章节引用的角色名称，包括历史计划引用的其他大纲角色。</summary>
     private async Task<ChapterResponse> ToDetailResponseAsync(Chapter chapter, CancellationToken cancellationToken)
     {
-        var response = chapter.Adapt<ChapterResponse>();
+        var response = ToChapterResponse(chapter);
         if (chapter.KeyCharacterIds is { Count: > 0 } ids)
             response.KeyCharacterNames = await _characterRepository.GetNamesByIdsAsync(chapter.StoryProjectId, ids, cancellationToken);
+        return response;
+    }
+
+    private static ChapterResponse ToChapterResponse(Chapter chapter)
+    {
+        var response = chapter.Adapt<ChapterResponse>();
+        if (chapter.Status is ChapterStatus.AwaitingReview or ChapterStatus.PartiallyProcessed
+            && !string.IsNullOrWhiteSpace(chapter.FinalText))
+            response.Status = (int)ChapterStatus.Finalized;
         return response;
     }
 
@@ -162,10 +171,7 @@ public sealed class ChapterAppService
         }
 
         existing.FinalText = existing.DraftText;
-        if (existing.Status < ChapterStatus.Finalized)
-        {
-            existing.Status = ChapterStatus.Finalized;
-        }
+        existing.Status = ChapterStatus.Finalized;
 
         await _repository.SaveAsync(projectId, existing, cancellationToken);
 
@@ -176,6 +182,7 @@ public sealed class ChapterAppService
                 DraftLength = draftLength,
                 PreviousFinalLength = previousFinalLength,
                 FinalLength = existing.FinalText?.Length ?? 0,
+                Status = (int)existing.Status,
             },
             null);
     }

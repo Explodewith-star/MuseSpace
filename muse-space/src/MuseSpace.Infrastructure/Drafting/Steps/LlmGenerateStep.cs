@@ -40,6 +40,7 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         if (string.IsNullOrWhiteSpace(result.Content))
         {
             context.ShouldAbort = true;
+            context.FailureCode = "MODEL_EMPTY";
             context.AbortReason = "LLM 返回空内容";
             context.State = DraftState.Failed;
             return false;

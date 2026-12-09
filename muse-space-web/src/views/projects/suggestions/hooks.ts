@@ -1,4 +1,4 @@
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   getSuggestions,
@@ -28,8 +28,10 @@ export function initSuggestionsState() {
   const projectId = route.params.id as string
 
   const suggestions = ref<AgentSuggestionResponse[]>([])
-  const loading = ref(false)
+  const loading = ref(true)
+  const loadError = ref(false)
   const filterCategory = ref<string>('')
+  const filterCategories = ref<string[]>([])
   const filterStatus = ref<SuggestionStatus | 'AcceptedApplied' | ''>('')
 
   // 选中的建议 ID
@@ -50,6 +52,7 @@ export function initSuggestionsState() {
   const filteredSuggestions = computed(() => {
     return suggestions.value.filter((s) => {
       if (filterCategory.value && s.category !== filterCategory.value) return false
+      if (!filterCategory.value && filterCategories.value.length && !filterCategories.value.includes(s.category)) return false
       if (filterStatus.value === 'AcceptedApplied') return s.status === 'Accepted' || s.status === 'Applied'
       if (filterStatus.value && s.status !== filterStatus.value) return false
       return true
@@ -88,10 +91,11 @@ export function initSuggestionsState() {
 
   async function loadSuggestions(): Promise<void> {
     loading.value = true
+    loadError.value = false
     try {
       suggestions.value = await getSuggestions(projectId)
     } catch {
-      // handled by interceptor
+      loadError.value = true
     } finally {
       loading.value = false
     }
@@ -435,6 +439,13 @@ export function initSuggestionsState() {
     }
   }
 
+  watch(() => [route.query.category, route.query.status, route.query.categories], ([category, status, categories]) => {
+    filterCategory.value = typeof category === 'string' ? category : ''
+    filterCategories.value = typeof categories === 'string' ? categories.split(',') : []
+    filterStatus.value = status === 'Pending' || status === 'AcceptedApplied' || status === 'Ignored' ? status : ''
+    selectedIds.value.clear()
+  }, { immediate: true })
+
   onMounted(() => {
     void loadSuggestions()
   })
@@ -444,7 +455,9 @@ export function initSuggestionsState() {
     suggestions,
     filteredSuggestions,
     loading,
+    loadError,
     filterCategory,
+    filterCategories,
     filterStatus,
     selectedIds,
     allFilteredSelected,

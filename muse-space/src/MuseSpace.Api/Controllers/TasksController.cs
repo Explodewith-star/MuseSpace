@@ -53,12 +53,17 @@ public sealed class TasksController : ControllerBase
     private static BackgroundTaskResponse ToResponse(BackgroundTaskRecord r) => new()
     {
         Id = r.Id,
+        ProjectId = r.StoryProjectId,
+        ChapterId = r.ChapterId,
         TaskType = r.TaskType.ToString(),
         Status = r.Status.ToString(),
         Progress = r.Progress,
         Title = r.Title,
-        StatusMessage = r.StatusMessage,
+        StatusMessage = r.FinishedAt.HasValue ? r.StatusMessage : r.Stage ?? r.StatusMessage,
         ErrorMessage = r.ErrorMessage,
+        FailureCode = r.FailureCode,
+        PostProcessingWarning = r.PostProcessingWarning,
+        DurationMs = r.FinishedAt is { } finished ? (long)(finished - r.CreatedAt).TotalMilliseconds : null,
         CreatedAt = r.CreatedAt,
         UpdatedAt = r.UpdatedAt,
     };

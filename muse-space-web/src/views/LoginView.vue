@@ -97,32 +97,37 @@ function continueAsGuest() {
         <h2 class="login-card__title">欢迎回来</h2>
         <p class="login-card__desc">登录后即可拥有私有项目与个人设置</p>
 
-        <div class="login-form">
+        <form class="login-form" @submit.prevent="handleLogin">
           <AppInput
             v-model="phoneNumber"
+            id="login-phone"
+            name="username"
+            autocomplete="username"
+            type="tel"
             label="手机号"
             placeholder="请输入手机号"
             prefix-icon="i-lucide-smartphone"
             :error="phoneError"
             :disabled="loading"
-            @keyup.enter="handleLogin"
           />
 
           <Transition name="slide-down">
             <AppInput
               v-if="showAdminLogin"
               v-model="password"
+              id="login-password"
+              name="password"
+              autocomplete="current-password"
               type="password"
               label="管理员密码"
               placeholder="请输入管理员密码"
               prefix-icon="i-lucide-lock"
               :error="passwordError"
               :disabled="loading"
-              @keyup.enter="handleLogin"
             />
           </Transition>
 
-          <AppButton class="login-btn" size="lg" :loading="loading" @click="handleLogin">
+          <AppButton class="login-btn" size="lg" type="submit" :loading="loading">
             <template v-if="!loading">
               <i v-if="showAdminLogin" class="i-lucide-shield" />
               <i v-else class="i-lucide-log-in" />
@@ -131,7 +136,7 @@ function continueAsGuest() {
             <span v-else-if="showAdminLogin">管理员登录</span>
             <span v-else>登录</span>
           </AppButton>
-        </div>
+        </form>
 
         <div class="login-divider">
           <span>或者</span>

@@ -1,17 +1,8 @@
 import { ref, onUnmounted } from 'vue'
 import * as signalR from '@microsoft/signalr'
+import type { BackgroundTaskResponse } from '@/api/tasks'
 
-export interface TaskProgressPayload {
-  id: string
-  taskType: string
-  status: string
-  progress: number
-  title: string
-  statusMessage?: string
-  errorMessage?: string
-  createdAt: string
-  updatedAt: string
-}
+export type TaskProgressPayload = BackgroundTaskResponse
 
 export function useTaskProgress() {
   const isConnected = ref(false)
@@ -20,7 +11,9 @@ export function useTaskProgress() {
   let userId: string | null = null
 
   const connection = new signalR.HubConnectionBuilder()
-    .withUrl(`${import.meta.env.VITE_APP_HUB_BASE ?? ''}/hubs/task-progress`)
+    .withUrl(`${import.meta.env.VITE_APP_HUB_BASE ?? ''}/hubs/task-progress`, {
+      accessTokenFactory: () => localStorage.getItem('musespace_token') ?? '',
+    })
     .withAutomaticReconnect()
     .build()
 
@@ -66,6 +59,7 @@ export function useTaskProgress() {
   }
 
   async function stop() {
+    userId = null
     await connection.stop()
     isConnected.value = false
   }

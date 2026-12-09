@@ -148,14 +148,53 @@ namespace MuseSpace.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CandidateText")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ChapterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ChapterVersion")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("text");
 
+                    b.Property<string>("FailureCode")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("HangfireJobId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Model")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("PostProcessingPending")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PostProcessingWarning")
+                        .HasColumnType("text");
+
                     b.Property<int>("Progress")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Provider")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Stage")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -181,9 +220,22 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<Guid?>("UserId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ValidationDetails")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
+                    b.HasIndex("ChapterId")
+                        .IsUnique()
+                        .HasFilter("\"ChapterId\" IS NOT NULL AND \"Status\" IN (0, 1)");
+
                     b.HasIndex("UserId");
+
+                    b.HasIndex("ChapterId", "CreatedAt");
+
+                    b.HasIndex("ChapterId", "RequestId")
+                        .IsUnique()
+                        .HasFilter("\"RequestId\" IS NOT NULL");
 
                     b.HasIndex("UserId", "Status");
 
@@ -297,6 +349,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.PrimitiveCollection<List<Guid>>("KeyCharacterIds")
                         .HasColumnType("uuid[]");
 
+                    b.Property<Guid?>("LastDraftTaskId")
+                        .HasColumnType("uuid");
+
                     b.PrimitiveCollection<List<string>>("MustIncludePoints")
                         .HasColumnType("text[]");
 
@@ -321,6 +376,12 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("Title")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.HasKey("Id");
 
@@ -1386,6 +1447,14 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasForeignKey("StoryProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.BackgroundTaskRecord", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.Chapter", null)
+                        .WithMany()
+                        .HasForeignKey("ChapterId")
+                        .OnDelete(DeleteBehavior.Cascade);
                 });
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.CanonFact", b =>

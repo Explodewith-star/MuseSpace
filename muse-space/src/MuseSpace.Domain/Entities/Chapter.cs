@@ -15,6 +15,8 @@ public class Chapter
     public string? Summary { get; set; }
     public string? DraftText { get; set; }
     public string? FinalText { get; set; }
+    public uint Version { get; set; }
+    public Guid? LastDraftTaskId { get; set; }
 
     /// <summary>核心冲突</summary>
     public string? Conflict { get; set; }

@@ -124,7 +124,6 @@ public static class ServiceCollectionExtensions
             .UseSimpleAssemblyNameTypeSerializer()
             .UseRecommendedSerializerSettings()
             .UsePostgreSqlStorage(c => c.UseNpgsqlConnection(connectionString)));
-        services.AddHangfireServer(options => options.WorkerCount = 4);
 
         // ── SignalR ──────────────────────────────────────────────────────────────
         services.AddSignalR();
@@ -150,6 +149,10 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<CharacterOutlineScopeMigrationHostedService>();
         // ── 批次任务租约恢复器（扫描孤儿 Running 记录，防止永久阻塞） ──────────
         services.AddHostedService<BatchDraftRecoveryService>();
+        services.AddHostedService<ChapterDraftSchemaMigrationService>();
+        services.AddHangfireServer(options => options.WorkerCount = 4);
+        services.AddHostedService<ChapterDraftRecoveryService>();
+        services.AddScoped<ChapterDraftTracker>();
 
         // 生成日志（不再写入 JSON 文件，仅 Serilog 结构化日志）
         services.AddSingleton<IGenerationLogService, GenerationLogService>();

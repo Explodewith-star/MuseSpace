@@ -237,8 +237,9 @@ public sealed class BatchChapterDraftJob
                     await RefreshHeartbeatAsync(run, runItem);
 
                     // 直接同步调用 ChapterDraftJob，不入队（保证顺序）；skipEnqueue=true 避免后处理被重复入队
-                    var draftSucceeded = await _chapterDraftJob.ExecuteAsync(
-                        run.StoryProjectId, chapter.Id, run.UserId, skipEnqueue: true);
+                    var draftSucceeded = await _chapterDraftJob.ExecuteBatchAsync(
+                        run.StoryProjectId, chapter.Id, run.UserId, singleCts.Token);
+                    if (!draftSucceeded) singleCts.Token.ThrowIfCancellationRequested();
 
                     var refreshed = draftSucceeded
                         ? await _db.Chapters.AsNoTracking().FirstOrDefaultAsync(c => c.Id == chapter.Id)
@@ -249,7 +250,12 @@ public sealed class BatchChapterDraftJob
                         {
                             runItem.Status = ChapterBatchItemStatus.Failed;
                             runItem.FinishedAt = DateTime.UtcNow;
-                            runItem.ErrorMessage = "草稿生成失败";
+                            runItem.ErrorMessage = await _db.BackgroundTasks.AsNoTracking()
+                                .Where(t => t.ChapterId == chapter.Id
+                                    && t.TaskType == BackgroundTaskType.ChapterDraftGeneration)
+                                .OrderByDescending(t => t.CreatedAt)
+                                .Select(t => t.ErrorMessage)
+                                .FirstOrDefaultAsync() ?? "草稿生成失败或本章已有生成任务。";
                         }
                         run.FailedCount++;
                         run.FailedChapterIds.Add(chapter.Id);

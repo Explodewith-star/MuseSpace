@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { watch } from 'vue'
 import { useTaskStore } from '@/store/modules/task'
 import { useTaskProgress } from '@/composables/useTaskProgress'
 import { useAuthStore } from '@/store/modules/auth'
 
 const taskStore = useTaskStore()
 const authStore = useAuthStore()
-const { start, joinUser, onTaskEvent } = useTaskProgress()
+const { start, joinUser, stop, isConnected, onTaskEvent } = useTaskProgress()
 
 const taskTypeLabels: Record<string, string> = {
   NovelImport: '原著导入',
@@ -38,30 +38,33 @@ function formatTime(dateStr: string) {
   return `${Math.floor(hrs / 24)} 天前`
 }
 
-onMounted(async () => {
-  if (authStore.user?.id) {
-    await start()
-    await joinUser(authStore.user.id)
-    onTaskEvent((payload) => taskStore.applyEvent(payload))
-    await taskStore.loadRecent(30)
-  }
-})
+onTaskEvent((payload) => taskStore.applyEvent(payload))
 
 watch(
   () => authStore.user?.id,
-  async (uid) => {
-    if (uid) {
+  async (uid, previous) => {
+    if (previous) await stop()
+    taskStore.tasks = []
+    if (!uid) return
+    void taskStore.loadRecent(30)
+    try {
       await start()
       await joinUser(uid)
-      await taskStore.loadRecent(30)
+    } catch {
+      // 面板打开或重连时会从服务器补拉任务。
     }
   },
+  { immediate: true },
 )
+
+watch([() => taskStore.panelOpen, isConnected], ([open, connected]) => {
+  if (authStore.user?.id && (open || connected)) void taskStore.loadRecent(30)
+})
 </script>
 
 <template>
   <!-- 浮动按钮 -->
-  <div class="task-fab" @click="taskStore.togglePanel()">
+  <div v-if="authStore.user?.id" class="task-fab" @click="taskStore.togglePanel()">
     <span class="task-fab__icon">⚙</span>
     <span v-if="taskStore.activeCount > 0" class="task-fab__badge">{{ taskStore.activeCount }}</span>
   </div>
@@ -101,9 +104,17 @@ watch(
 
               <div class="task-item__meta">
                 <span v-if="task.statusMessage" class="task-item__msg">{{ task.statusMessage }}</span>
-                <span v-if="task.errorMessage" class="task-item__err">{{ task.errorMessage }}</span>
+                <span v-if="task.durationMs != null">{{ Math.round(task.durationMs / 1000) }} 秒</span>
                 <span class="task-item__time">{{ formatTime(task.updatedAt) }}</span>
               </div>
+              <details v-if="task.errorMessage || task.postProcessingWarning" class="task-item__details">
+                <summary>查看完整原因</summary>
+                <p>{{ task.errorMessage ?? task.postProcessingWarning }}</p>
+                <small v-if="task.failureCode">{{ task.failureCode }} · {{ task.id }}</small>
+              </details>
+              <RouterLink v-if="task.projectId && task.chapterId" class="task-item__link"
+                :to="{ name: 'ChapterDetail', params: { id: task.projectId, chapterId: task.chapterId }, query: { draftTask: task.id } }"
+                @click="taskStore.panelOpen = false">打开章节任务</RouterLink>
             </div>
           </div>
         </div>
@@ -284,12 +295,11 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.task-item__err {
-  color: #ef4444;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.task-item__details {
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-block: 6px;
 }
 .task-item__time {
   flex-shrink: 0;

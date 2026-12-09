@@ -5,6 +5,7 @@ namespace MuseSpace.Contracts.Export;
 /// </summary>
 public sealed class ChapterExportResult
 {
+    public ChapterExportPreview? Preview { get; init; }
     /// <summary>文件名，例：《我的作品》_第1-10章_20260430-1430.md</summary>
     public string FileName { get; init; } = string.Empty;
 

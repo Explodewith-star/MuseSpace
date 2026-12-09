@@ -1,0 +1,56 @@
+using Hangfire;
+using Microsoft.Extensions.Logging;
+using MuseSpace.Application.Abstractions.Notifications;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.Infrastructure.Jobs;
+
+public sealed class ChapterDraftPostProcessingJob(
+    ChapterDraftTracker tasks,
+    ITaskProgressService taskProgress,
+    ChapterEventExtractionJob events,
+    CanonFactExtractionJob facts,
+    PlotThreadTrackingJob threads,
+    CharacterConsistencyCheckJob characters,
+    StyleConsistencyCheckJob style,
+    ILogger<ChapterDraftPostProcessingJob> logger)
+{
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid taskId, string text, Guid? userId, CancellationToken ct)
+    {
+        (string Name, Func<Task<bool>> Run)[] steps =
+        [
+            ("章节事件", () => events.ExecuteAsync(projectId, chapterId, userId)),
+            ("剧情事实", () => facts.ExecuteAsync(projectId, chapterId, userId)),
+            ("伏笔追踪", () => threads.ExecuteAsync(projectId, chapterId, userId)),
+            ("角色一致性", () => characters.ExecuteAsync(projectId, text, userId)),
+            ("文风一致性", () => style.ExecuteAsync(projectId, chapterId, text, userId)),
+        ];
+        var failures = new List<string>();
+        string? warning = null;
+        foreach (var step in steps)
+        {
+            ct.ThrowIfCancellationRequested();
+            var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
+            if (chapter?.LastDraftTaskId != taskId || chapter.DraftText != text)
+            {
+                warning = "章节正文已更新，旧草稿的剩余后处理已停止。";
+                break;
+            }
+            try
+            {
+                if (!await step.Run()) failures.Add(step.Name);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Post-processing step {Step} failed for draft task {TaskId}", step.Name, taskId);
+                failures.Add(step.Name);
+            }
+        }
+
+        warning ??= failures.Count > 0 ? $"以下后处理未完成：{string.Join("、", failures)}。" : null;
+        await tasks.FinishPostProcessingAsync(taskId, warning, ct);
+        var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is not null) await taskProgress.PublishAsync(task);
+    }
+}

@@ -1,10 +1,12 @@
-﻿import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, reactive, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   getChapter,
   updateChapter,
   autoPlanChapter,
   generateChapterDraft,
+  getChapterDraftTask,
+  type ChapterDraftTask,
   adoptChapterDraft,
   reviseDraft,
   type AdoptDraftResponse,
@@ -59,7 +61,6 @@ export const REFERENCE_STRENGTH_OPTIONS = [
 
 export function initChapterDetailState() {
   const route = useRoute()
-  const router = useRouter()
   const toast = useToast()
   const agentProgress = useAgentProgress()
 
@@ -67,6 +68,8 @@ export function initChapterDetailState() {
   const chapterId = computed(() => route.params.chapterId as string)
 
   const chapter = ref<ChapterResponse | null>(null)
+  const chapterLoadError = ref(false)
+  const slowLoading = ref(false)
   const loading = ref(true)
   const saving = ref(false)
   const editingSection = ref<EditableSection>(null)
@@ -79,7 +82,16 @@ export function initChapterDetailState() {
 
   // 自动规划/草稿生成 loading
   const autoPlanLoading = ref(false)
-  const generateDraftLoading = ref(false)
+  const draftSubmitting = ref(false)
+  const draftTask = ref<ChapterDraftTask | null>(null)
+  const draftStatusError = ref(false)
+  const reviewTask = ref<ChapterDraftTask | null>(null)
+  const reviewLoading = ref(false)
+  const draftActive = computed(() => draftTask.value?.status === 'Pending' || draftTask.value?.status === 'Running')
+  const generateDraftLoading = computed(() => draftSubmitting.value || draftActive.value)
+  const goalMissing = computed(() => !chapter.value?.goal?.trim())
+  let draftStatusVersion = 0
+  let generationRequestId: string | undefined
   let autoPlanTimer: ReturnType<typeof setTimeout> | null = null
   let generateDraftTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -115,13 +127,15 @@ export function initChapterDetailState() {
     const version = ++loadVersion
     const pid = projectId.value
     const cid = chapterId.value
+    chapterLoadError.value = false
+    if (!chapter.value) loading.value = true
     let chapterData: ChapterResponse
     try {
       chapterData = await getChapter(pid, cid)
     } catch {
       if (version !== loadVersion) return
       loading.value = false
-      if (!chapter.value) void router.push(`/projects/${pid}/chapters`)
+      if (!chapter.value) chapterLoadError.value = true
       return
     }
     if (version !== loadVersion) return
@@ -132,8 +146,11 @@ export function initChapterDetailState() {
       charactersLoaded.value = false
       outline.value = null
     }
+    const firstLoad = !chapter.value
     chapter.value = chapterData
     loading.value = false
+    if (firstLoad && route.hash === '#chapter-plan')
+      void nextTick(() => document.getElementById('chapter-plan')?.scrollIntoView({ block: 'start' }))
 
     if (!charactersLoaded.value) {
       void getCharacters(pid, outlineId).then((result) => {
@@ -151,8 +168,10 @@ export function initChapterDetailState() {
         .finally(() => { if (version === loadVersion) outlineLoading.value = false })
     }
 
-    void getSuggestions(pid, { category: 'Consistency', targetEntityId: cid })
-      .then((result) => { if (version === loadVersion) consistencySuggestions.value = result })
+    void getSuggestions(pid, { targetEntityId: cid })
+      .then((result) => {
+        if (version === loadVersion) consistencySuggestions.value = result.filter(s => s.category.endsWith('Consistency'))
+      })
       .catch(() => {})
   }
 
@@ -242,21 +261,79 @@ export function initChapterDetailState() {
   }
 
   // ── 草稿生成 ────────────────────────────────────────────────
+  async function refreshDraftTask(taskId?: string) {
+    if (generateDraftTimer) clearTimeout(generateDraftTimer)
+    const version = ++draftStatusVersion
+    try {
+      const task = await getChapterDraftTask(projectId.value, chapterId.value, taskId)
+      if (version !== draftStatusVersion) return
+      const previous = draftTask.value
+      draftTask.value = task
+      draftStatusError.value = false
+      if (task?.candidateText) reviewTask.value = task
+      else if (reviewTask.value?.id !== task?.reviewTaskId) reviewTask.value = null
+      if (task?.status === 'Completed' && previous && (previous.id !== task.id || previous.status !== 'Completed'))
+        void load()
+    } catch {
+      if (version !== draftStatusVersion) return
+      draftStatusError.value = true
+    } finally {
+      if (version === draftStatusVersion && (draftActive.value || draftTask.value?.postProcessingPending || draftStatusError.value)) {
+        generateDraftTimer = setTimeout(() => void refreshDraftTask(taskId ?? draftTask.value?.id),
+          draftStatusError.value || draftTask.value?.status === 'Completed' ? 5000 : 2000)
+      }
+    }
+  }
+
+  async function showRejectedDraft() {
+    const taskId = draftTask.value?.reviewTaskId
+    if (!taskId || reviewTask.value?.id === taskId || reviewLoading.value) return
+    const pid = projectId.value
+    const cid = chapterId.value
+    reviewLoading.value = true
+    try {
+      const candidate = await getChapterDraftTask(pid, cid, taskId)
+      if (pid === projectId.value && cid === chapterId.value) reviewTask.value = candidate
+    } catch {
+      toast.error('未能读取候选草稿，请重试。')
+    } finally {
+      reviewLoading.value = false
+    }
+  }
+
   async function triggerGenerateDraft() {
     if (generateDraftLoading.value) return
-    generateDraftLoading.value = true
+    if (goalMissing.value) {
+      startEdit('meta')
+      toast.error('请先填写并保存本章目标。')
+      return
+    }
+    const pid = projectId.value
+    const cid = chapterId.value
+    draftSubmitting.value = true
+    generationRequestId ??= crypto.randomUUID()
     try {
-      const payload: GenerateChapterDraftRequest = {}
+      const payload: GenerateChapterDraftRequest = { requestId: generationRequestId }
       const referenceText = referenceForm.text.trim()
       if (referenceText) {
         payload.referenceText = referenceText
         payload.referenceFocus = referenceForm.focus
         payload.referenceStrength = referenceForm.strength
       }
-      await generateChapterDraft(projectId.value, chapterId.value, payload)
-      toast.success('已提交草稿生成任务，请稍候...')
+      const submitted = await generateChapterDraft(pid, cid, payload)
+      if (pid !== projectId.value || cid !== chapterId.value) return
+      generationRequestId = undefined
+      draftTask.value = submitted
+      if (draftActive.value) toast.success('已提交草稿生成任务')
+      if (submitted.status === 'Completed') void load()
+      await refreshDraftTask(submitted.id)
     } catch {
-      generateDraftLoading.value = false
+      if (pid === projectId.value && cid === chapterId.value) {
+        await refreshDraftTask()
+        if (draftActive.value || draftTask.value?.requestId === generationRequestId) generationRequestId = undefined
+      }
+    } finally {
+      if (pid === projectId.value && cid === chapterId.value) draftSubmitting.value = false
     }
   }
 
@@ -291,6 +368,9 @@ export function initChapterDetailState() {
     adoptDraftLoading.value = true
     try {
       const res = await adoptChapterDraft(projectId.value, chapterId.value, overrideExisting)
+      if (chapter.value && res.status !== undefined) {
+        chapter.value = { ...chapter.value, status: res.status }
+      }
       // 成功：刷新章节、关闭确认框
       adoptDraftConfirmVisible.value = false
       adoptDraftConfirmInfo.value = null
@@ -336,18 +416,6 @@ export function initChapterDetailState() {
         autoPlanLoading.value = false
         toast.error(ev.error ?? '自动规划失败')
       }
-    } else if (ev.taskType === 'chapter-draft') {
-      if (ev.stage === 'done') {
-        if (generateDraftTimer) { clearTimeout(generateDraftTimer); generateDraftTimer = null }
-        generateDraftLoading.value = false
-        toast.success(ev.summary ?? '章节草稿已生成')
-        void load()
-      } else if (ev.stage === 'failed') {
-        if (generateDraftTimer) { clearTimeout(generateDraftTimer); generateDraftTimer = null }
-        generateDraftLoading.value = false
-        toast.error(ev.error ?? '草稿生成失败')
-        void load()
-      }
     } else if (ev.taskType === 'draft-revision') {
       if (ev.stage === 'done') {
         revisionLoading.value = false
@@ -374,12 +442,38 @@ export function initChapterDetailState() {
   })
 
   onMounted(() => {
-    void load()
-    void agentProgress.joinProject(projectId.value)
+    agentProgress.onReconnected(() => void refreshDraftTask(draftTask.value?.id))
   })
+
+  watch([projectId, chapterId], ([pid]) => {
+    if (generateDraftTimer) clearTimeout(generateDraftTimer)
+    ++draftStatusVersion
+    generationRequestId = undefined
+    draftTask.value = null
+    draftSubmitting.value = false
+    reviewTask.value = null
+    chapter.value = null
+    editingSection.value = null
+    loading.value = true
+    void load()
+    void refreshDraftTask(typeof route.query.draftTask === 'string' ? route.query.draftTask : undefined)
+    void agentProgress.joinProject(pid)
+  }, { immediate: true })
+
+  watch(() => route.query.draftTask, (id) => {
+    if (typeof id === 'string') void refreshDraftTask(id)
+  })
+
+  watch(loading, (pending, _, onCleanup) => {
+    slowLoading.value = false
+    if (!pending) return
+    const timer = setTimeout(() => { slowLoading.value = true }, 3000)
+    onCleanup(() => clearTimeout(timer))
+  }, { immediate: true })
 
   onUnmounted(() => {
     ++loadVersion
+    ++draftStatusVersion
     if (autoPlanTimer) clearTimeout(autoPlanTimer)
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
   })
@@ -393,6 +487,9 @@ export function initChapterDetailState() {
     characterMap,
     consistencySuggestions,
     loading,
+    slowLoading,
+    chapterLoadError,
+    retryChapterLoad: load,
     saving,
     editingSection,
     metaForm,
@@ -412,6 +509,13 @@ export function initChapterDetailState() {
     triggerGenerateDraft,
     autoPlanLoading,
     generateDraftLoading,
+    goalMissing,
+    draftTask,
+    draftStatusError,
+    reviewTask,
+    reviewLoading,
+    refreshDraftTask,
+    showRejectedDraft,
     revisionLoading,
     showRevisionModal,
     revisionForm,

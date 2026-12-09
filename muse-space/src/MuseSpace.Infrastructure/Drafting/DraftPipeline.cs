@@ -41,6 +41,8 @@ public sealed class DraftPipeline
                 continue;
             }
 
+            if (context.ReportStageAsync is not null)
+                await context.ReportStageAsync(step.Name, ct);
             _logger.LogDebug("Step [{Order}] {Name} 开始", step.Order, step.Name);
             var sw = Stopwatch.StartNew();
 
@@ -49,7 +51,7 @@ public sealed class DraftPipeline
             {
                 continueNext = await step.ExecuteAsync(context, ct);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 context.State = DraftState.Failed;
                 _logger.LogWarning("Pipeline 被取消 | Step={Name}", step.Name);
@@ -60,6 +62,20 @@ public sealed class DraftPipeline
                 sw.Stop();
                 context.StepTimings[step.Name] = sw.ElapsedMilliseconds;
                 context.State = DraftState.Failed;
+                if (ct.IsCancellationRequested)
+                    ct.ThrowIfCancellationRequested();
+                (context.FailureCode, context.AbortReason) = ex switch
+                {
+                    Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException =>
+                        ("CHAPTER_CHANGED", "生成期间章节已修改，请在当前版本上重试。"),
+                    _ when step.Name == "Commit" =>
+                        ("SAVE_FAILED", "草稿未能保存，请稍后重试。"),
+                    _ when ex.GetBaseException() is OperationCanceledException or TimeoutException =>
+                        ("MODEL_TIMEOUT", "模型响应超时，请重试。"),
+                    _ when step.Name is "LlmGenerate" or "TargetedRepair" =>
+                        ("MODEL_ERROR", "模型调用失败，请检查模型渠道后重试。"),
+                    _ => ("PIPELINE_ERROR", "草稿生成步骤执行失败，请稍后重试。")
+                };
                 _logger.LogError(ex, "Step [{Order}] {Name} 异常", step.Order, step.Name);
                 return context;
             }

@@ -7,7 +7,9 @@ import AppBadge from '@/components/base/AppBadge.vue'
 import AppConfirm from '@/components/base/AppConfirm.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import { triggerAgentTask, type AgentType } from '@/api/agentTasks'
-import { getNovels, uploadNovel, deleteNovel, getNovelStatus } from '@/api/novels'
+import { isAxiosError } from 'axios'
+import { useToast } from '@/composables/useToast'
+import { getNovels, uploadNovel, deleteNovel, getNovelStatus, NOVEL_MAX_FILE_BYTES, NOVEL_FILE_TOO_LARGE } from '@/api/novels'
 import { useNovelImportProgress } from '@/composables/useNovelImportProgress'
 import { useAgentProgress, type AgentProgressAsset } from '@/composables/useAgentProgress'
 import type { NovelResponse } from '@/types/models'
@@ -362,6 +364,11 @@ async function onFileSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  if (file.size > NOVEL_MAX_FILE_BYTES) {
+    useToast().error(NOVEL_FILE_TOO_LARGE)
+    input.value = ''
+    return
+  }
 
   const task = createImportTask(file)
   activeImportTasks.value.unshift(task)
@@ -387,9 +394,12 @@ async function onFileSelected(event: Event) {
       await beginImportTracking(task.localId, novel.id)
     }
   } catch (error) {
+    const response = isAxiosError<{ errorMessage?: string; message?: string }>(error) ? error.response : undefined
+    const message = response?.status === 413 ? NOVEL_FILE_TOO_LARGE
+      : response?.data?.errorMessage ?? response?.data?.message ?? '上传失败，请检查连接后重试。'
     updateImportTask(task.localId, (current) => {
       current.status = 'failed'
-      current.errorMessage = error instanceof Error ? error.message : '上传失败，请稍后重试。'
+      current.errorMessage = message
     })
   } finally {
     uploading.value = false
@@ -509,6 +519,7 @@ onUnmounted(() => {
       <input
         ref="fileInputRef"
         type="file"
+        aria-label="选择原著文件，单文件上限 50 MiB"
         accept=".txt"
         class="hidden-input"
         @change="onFileSelected"
@@ -621,7 +632,7 @@ onUnmounted(() => {
       v-else-if="!visibleNovels.length && !activeImportTasks.length"
       icon="i-lucide-book-open"
       title="还没有导入原著"
-      description="上传 TXT 格式原著后，AI 将自动切片并向量化，随后可一键提取角色、世界观与文风档案，为 AI 写作提供参考素材"
+      description="支持 TXT 格式，单文件上限 50 MiB。上传后会自动切片和建立索引。"
     >
       <template #action>
         <AppButton @click="fileInputRef?.click()">

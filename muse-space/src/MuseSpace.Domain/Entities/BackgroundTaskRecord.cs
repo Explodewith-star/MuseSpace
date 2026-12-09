@@ -8,6 +8,20 @@ public class BackgroundTaskRecord
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? UserId { get; set; }
     public Guid? StoryProjectId { get; set; }
+    public Guid? ChapterId { get; set; }
+    public Guid? RequestId { get; set; }
+    public long? ChapterVersion { get; set; }
+    public string? HangfireJobId { get; set; }
+    public DateTime? StartedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+    public string? Stage { get; set; }
+    public string? FailureCode { get; set; }
+    public string? CandidateText { get; set; }
+    public string? ValidationDetails { get; set; }
+    public string? Provider { get; set; }
+    public string? Model { get; set; }
+    public string? PostProcessingWarning { get; set; }
+    public bool PostProcessingPending { get; set; }
     public BackgroundTaskType TaskType { get; set; }
     public BackgroundTaskStatus Status { get; set; } = BackgroundTaskStatus.Pending;
 

@@ -113,6 +113,7 @@ public class MuseSpaceDbContext : DbContext
         {
             entity.ToTable("chapters");
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.Version).IsRowVersion();
             entity.Property(e => e.Title).HasMaxLength(500);
             entity.Property(e => e.Status).HasConversion<int>();
             entity.Property(e => e.AllowedRevealLevel).HasConversion<int>();
@@ -434,6 +435,13 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.ErrorMessage).HasColumnType("text");
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => new { e.UserId, e.Status });
+            entity.HasIndex(e => new { e.ChapterId, e.CreatedAt });
+            entity.HasIndex(e => e.ChapterId).IsUnique()
+                .HasFilter("\"ChapterId\" IS NOT NULL AND \"Status\" IN (0, 1)");
+            entity.HasIndex(e => new { e.ChapterId, e.RequestId }).IsUnique()
+                .HasFilter("\"RequestId\" IS NOT NULL");
+            entity.HasOne<Chapter>().WithMany().HasForeignKey(e => e.ChapterId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ── ChapterBatchDraftRun ──────────────────────────────────────────────

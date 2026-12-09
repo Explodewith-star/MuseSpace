@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Hangfire;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Abstractions.Storage;
 using MuseSpace.Contracts.Common;
@@ -17,6 +18,8 @@ namespace MuseSpace.Api.Controllers;
 [Route("api/projects/{projectId:guid}/novels")]
 public sealed class NovelsController : ControllerBase
 {
+    private const long MaxFileBytes = 50 * 1024 * 1024;
+    private const long MaxRequestBytes = 52 * 1024 * 1024;
     private readonly INovelRepository _novelRepo;
     private readonly INovelChunkRepository _chunkRepo;
     private readonly IAgentSuggestionRepository _suggestionRepo;
@@ -47,7 +50,8 @@ public sealed class NovelsController : ControllerBase
 
     /// <summary>上传并导入小说文件（支持 .txt / .md）</summary>
     [HttpPost]
-    [RequestSizeLimit(50 * 1024 * 1024)] // 50 MB
+    [ProjectAccess]
+    [RequestSizeLimit(MaxRequestBytes)]
     public async Task<IActionResult> Upload(
         Guid projectId,
         IFormFile file,
@@ -57,16 +61,18 @@ public sealed class NovelsController : ControllerBase
         if (file is null || file.Length == 0)
             return BadRequest(new { message = "No file uploaded." });
 
+        if (file.Length > MaxFileBytes)
+            return StatusCode(StatusCodes.Status413PayloadTooLarge,
+                ApiResponse<NovelResponse>.Fail("原著文件过大，单文件上限为 50 MiB。"));
+
         var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
         if (ext is not ".txt" and not ".md")
             return BadRequest(new { message = "Only .txt and .md files are supported." });
 
-        // Read bytes and compute SHA-256 for deduplication
-        await using (var ms = new MemoryStream())
+        // IFormFile 已由框架缓冲，可直接读流计算摘要并保存，避免再创建整本原著的内存副本。
+        await using (var stream = file.OpenReadStream())
         {
-            await file.CopyToAsync(ms, ct);
-            var buffer = ms.GetBuffer().AsSpan(0, checked((int)ms.Length));
-            var hash = Convert.ToHexString(SHA256.HashData(buffer)).ToLowerInvariant();
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).ToLowerInvariant();
 
             var existing = await _novelRepo.GetByProjectAndHashAsync(projectId, hash, ct);
             if (existing is not null)
@@ -75,8 +81,8 @@ public sealed class NovelsController : ControllerBase
             var novelId = Guid.NewGuid();
             var fileKey = $"raw/{novelId}{ext}";
 
-            ms.Position = 0;
-            await _storage.SaveAsync(fileKey, ms, ct);
+            stream.Position = 0;
+            await _storage.SaveAsync(fileKey, stream, ct);
 
             // Create novel record
             var novel = new Novel

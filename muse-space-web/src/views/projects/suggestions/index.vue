@@ -7,7 +7,8 @@ import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { getNovels } from '@/api/novels'
 import { useRoute, useRouter } from 'vue-router'
 import { initSuggestionsState } from './hooks'
 import {
@@ -35,7 +36,9 @@ const {
   suggestions,
   filteredSuggestions,
   loading,
+  loadError,
   filterCategory,
+  filterCategories,
   filterStatus,
   selectedIds,
   hasPendingSelected,
@@ -89,23 +92,70 @@ const checkTypeOptions = [
 ] as const
 
 const scopedSuggestions = computed(() => filteredSuggestions.value)
+const pendingCharacters = computed(() =>
+  suggestions.value.filter(s => s.category === 'Character' && s.status === 'Pending'))
+const characterReview = computed(() => filterCategory.value === 'Character' && filterStatus.value === 'Pending')
+const sourceNovels = ref<Record<string, string>>({})
+const characterGroups = computed(() => {
+  const groups = new Map<string, { name: string; items: AgentSuggestionResponse[] }>()
+  for (const suggestion of pendingCharacters.value) {
+    const name = String(getContent(suggestion).name || suggestion.title).trim()
+    const key = name.normalize('NFKC').toLocaleLowerCase()
+    const group = groups.get(key) ?? { name, items: [] }
+    group.items.push(suggestion)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+})
+
+onMounted(async () => {
+  try {
+    const novels = await getNovels(projectId)
+    sourceNovels.value = Object.fromEntries(novels.map(novel => [novel.id, novel.title]))
+  } catch {
+    // 候选仍可审核，来源名称可以留待原著列表恢复后查看。
+  }
+})
+
+function selectCharacter(items: AgentSuggestionResponse[], chosen: string) {
+  for (const item of items) {
+    if (selectedIds.value.has(item.id) !== (item.id === chosen)) toggleSelect(item.id)
+  }
+}
+
+function resetFilters() {
+  filterCategory.value = ''
+  filterStatus.value = ''
+  filterCategories.value = []
+  selectedIds.value.clear()
+  void router.replace({ query: {} })
+}
+
+const statusFiltered = computed(() => suggestions.value.filter(s =>
+  !filterStatus.value || (filterStatus.value === 'AcceptedApplied'
+    ? s.status === 'Accepted' || s.status === 'Applied' : s.status === filterStatus.value),
+))
+const categoryFiltered = computed(() => suggestions.value.filter(s =>
+  filterCategory.value ? s.category === filterCategory.value
+    : !filterCategories.value.length || filterCategories.value.includes(s.category),
+))
 
 const categoryCounts = computed(() => {
-  return suggestions.value.reduce<Record<string, number>>((map, s) => {
+  return statusFiltered.value.reduce<Record<string, number>>((map, s) => {
     map[s.category] = (map[s.category] ?? 0) + 1
     return map
   }, {})
 })
 
 const statusCounts = computed(() => {
-  return suggestions.value.reduce<Record<string, number>>((map, s) => {
+  return categoryFiltered.value.reduce<Record<string, number>>((map, s) => {
     map[s.status] = (map[s.status] ?? 0) + 1
     return map
   }, {})
 })
 
 const typeSelectOptions = computed(() => [
-  { value: '', label: `全部类型 (${suggestions.value.length})` },
+  { value: '', label: `全部类型 (${statusFiltered.value.length})` },
   { value: 'CanonFact', label: `剧情事实 (${categoryCounts.value['CanonFact'] ?? 0})` },
   { value: 'CanonEvent', label: `章节事件 (${categoryCounts.value['CanonEvent'] ?? 0})` },
   { value: 'PlotThread', label: `伏笔追踪 (${categoryCounts.value['PlotThread'] ?? 0})` },
@@ -121,7 +171,7 @@ const typeSelectOptions = computed(() => [
 const statusSelectOptions = computed(() => {
   const acceptedAppliedCount = (statusCounts.value['Accepted'] ?? 0) + (statusCounts.value['Applied'] ?? 0)
   return [
-    { value: '', label: `全部状态 (${suggestions.value.length})` },
+    { value: '', label: `全部状态 (${categoryFiltered.value.length})` },
     { value: 'Pending', label: `待处理 (${statusCounts.value['Pending'] ?? 0})` },
     { value: 'AcceptedApplied', label: `已接受应用 (${acceptedAppliedCount})` },
     { value: 'Ignored', label: `已忽略 (${statusCounts.value['Ignored'] ?? 0})` },
@@ -303,8 +353,8 @@ function toggleGroupExpanded(key: string) {
 
     <section class="review-summary">
       <div class="review-metric review-metric--primary">
-        <span class="review-metric__value">{{ pendingCount }}</span>
-        <span class="review-metric__label">待处理</span>
+        <span class="review-metric__value">{{ loading || loadError ? '—' : pendingCount }}</span>
+        <span class="review-metric__label">项目待处理</span>
       </div>
       <div class="review-metric">
         <span class="review-metric__value">{{ highRiskCount }}</span>
@@ -347,16 +397,20 @@ function toggleGroupExpanded(key: string) {
           待处理 {{ statusCounts['Pending'] ?? 0 }}
         </button>
         <AppButton
-          v-if="filterCategory || filterStatus"
+          v-if="filterCategory || filterCategories.length || filterStatus"
           variant="ghost"
           size="sm"
-          @click="filterCategory = ''; filterStatus = ''"
+          @click="resetFilters"
         >
           <i class="i-lucide-x" />
           清除筛选
         </AppButton>
       </div>
-      <span class="filter-bar__count">共 {{ scopedSuggestions.length }} 条</span>
+      <span v-if="!loading && !loadError" class="filter-bar__count">当前范围 {{ scopedSuggestions.length }} 条</span>
+      <AppButton v-if="!characterReview && pendingCharacters.length" variant="ghost" size="sm"
+        @click="router.replace({ query: { category: 'Character', status: 'Pending' } })">
+        按角色审核 {{ pendingCharacters.length }} 条候选
+      </AppButton>
     </section>
 
     <div v-if="selectedIds.size > 0" class="batch-bar">
@@ -400,6 +454,31 @@ function toggleGroupExpanded(key: string) {
         </div>
       </div>
     </div>
+
+    <div v-else-if="loadError" class="empty-wrapper">
+      <AppEmpty icon="i-lucide-circle-alert" title="暂时无法加载建议">
+        <template #action><AppButton @click="loadSuggestions">重试</AppButton></template>
+      </AppEmpty>
+    </div>
+
+    <section v-else-if="characterReview && characterGroups.length" class="character-candidate-groups">
+      <p>{{ characterGroups.length }} 组同名候选。展开比较各卷记录，再勾选每组要采用的版本。</p>
+      <details v-for="group in characterGroups" :key="group.name" class="suggestion-card" :open="group.items.length === 1">
+        <summary>{{ group.name }} · {{ group.items.length }} 条</summary>
+        <div v-for="candidate in group.items" :key="candidate.id" class="character-candidate">
+          <label>
+            <input type="radio" :name="`candidate-${group.name}`" :checked="selectedIds.has(candidate.id)"
+              @change="selectCharacter(group.items, candidate.id)" />
+            {{ candidate.sourceNovelId ? sourceNovels[candidate.sourceNovelId] || '原著候选' : 'AI 候选' }}
+            · {{ new Date(candidate.createdAt).toLocaleString() }}
+          </label>
+          <p v-if="getContent(candidate).role">{{ getContent(candidate).role }}</p>
+          <p v-if="getContent(candidate).personalitySummary">{{ getContent(candidate).personalitySummary }}</p>
+          <p v-if="getContent(candidate).motivation">{{ getContent(candidate).motivation }}</p>
+        </div>
+      </details>
+      <RouterLink :to="`/projects/${projectId}/characters?pool=1`">查看已采用角色并加入当前大纲</RouterLink>
+    </section>
 
     <div v-else-if="!scopedSuggestions.length" class="empty-wrapper">
       <AppEmpty
@@ -814,6 +893,17 @@ function toggleGroupExpanded(key: string) {
 </template>
 
 <style scoped>
+.character-candidate-groups {
+  display: grid;
+  gap: 12px;
+}
+
+.character-candidate {
+  padding: 12px;
+  margin-block: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
 .page {
   padding: 24px;
   max-width: 1180px;

@@ -1,6 +1,6 @@
+﻿using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using Hangfire;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Notifications;
 using MuseSpace.Application.Abstractions.Repositories;
@@ -13,183 +13,206 @@ using MuseSpace.Infrastructure.Persistence;
 
 namespace MuseSpace.Infrastructure.Jobs;
 
-/// <summary>
-/// RE S2-8: Hangfire Job — 通过 DraftPipeline 生成章节草稿。
-/// 保持原有 ExecuteAsync 签名以兼容所有调用方。
-/// </summary>
-public sealed class ChapterDraftJob
+public sealed class ChapterDraftJob(
+    DraftPipeline pipeline,
+    ChapterDraftTracker tasks,
+    IStoryOutlineRepository outlines,
+    ITaskProgressService taskProgress,
+    IGenerationRecordRepository generations,
+    LlmProviderSelector selector,
+    MuseSpaceDbContext db,
+    ILogger<ChapterDraftJob> logger)
 {
-    private const string TaskType = "chapter-draft";
+    // 已入队的历史 Hangfire 调用仍使用此签名。
+    public Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId,
+        GenerateChapterDraftRequest? options = null, bool skipEnqueue = false) =>
+        ExecuteForChapterAsync(projectId, chapterId, userId, options, skipEnqueue, CancellationToken.None);
 
-    private readonly DraftPipeline _pipeline;
-    private readonly IChapterRepository _chapterRepo;
-    private readonly IStoryOutlineRepository _outlineRepo;
-    private readonly IAgentProgressNotifier _progressNotifier;
-    private readonly ITaskProgressService _taskProgress;
-    private readonly IGenerationRecordRepository _generationRepo;
-    private readonly LlmProviderSelector _selector;
-    private readonly MuseSpaceDbContext _db;
-    private readonly ILogger<ChapterDraftJob> _logger;
+    public Task<bool> ExecuteBatchAsync(Guid projectId, Guid chapterId, Guid? userId, CancellationToken ct) =>
+        ExecuteForChapterAsync(projectId, chapterId, userId, null, true, ct);
 
-    public ChapterDraftJob(
-        DraftPipeline pipeline,
-        IChapterRepository chapterRepo,
-        IStoryOutlineRepository outlineRepo,
-        IAgentProgressNotifier progressNotifier,
-        ITaskProgressService taskProgress,
-        IGenerationRecordRepository generationRepo,
-        LlmProviderSelector selector,
-        MuseSpaceDbContext db,
-        ILogger<ChapterDraftJob> logger)
+    private async Task<bool> ExecuteForChapterAsync(Guid projectId, Guid chapterId, Guid? userId,
+        GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken ct)
     {
-        _pipeline = pipeline;
-        _chapterRepo = chapterRepo;
-        _outlineRepo = outlineRepo;
-        _progressNotifier = progressNotifier;
-        _taskProgress = taskProgress;
-        _generationRepo = generationRepo;
-        _selector = selector;
-        _db = db;
-        _logger = logger;
+        var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
+        if (chapter is null) return false;
+        var (task, created) = await tasks.CreateAsync(chapter, userId, options?.RequestId, ct);
+        return created && await RunAsync(task, options, skipEnqueue, ct);
     }
 
-    public async Task<bool> ExecuteAsync(
-        Guid projectId,
-        Guid chapterId,
-        Guid? userId,
-        GenerateChapterDraftRequest? options = null,
-        bool skipEnqueue = false)
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteTrackedAsync(Guid taskId, Guid projectId, Guid chapterId,
+        GenerateChapterDraftRequest? options, CancellationToken ct)
     {
-        _logger.LogInformation("[ChapterDraft] Start chapter={ChapterId}", chapterId);
+        var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is not null)
+            await RunAsync(task, options, skipEnqueue: false, ct);
+    }
 
-        await ApplyUserLlmPreferenceAsync(userId);
-        await _progressNotifier.NotifyStartedAsync(projectId, TaskType);
+    private async Task<bool> RunAsync(BackgroundTaskRecord task,
+        GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken)
+    {
+        var projectId = task.StoryProjectId!.Value;
+        var chapterId = task.ChapterId!.Value;
+        using var scope = logger.BeginScope("Draft task {TaskId} for project {ProjectId} chapter {ChapterId}",
+            task.Id, projectId, chapterId);
+        if (!await tasks.StartAsync(task.Id, stoppingToken)) return false;
 
-        var bgTaskId = await _taskProgress.StartAsync(
-            userId, projectId,
-            BackgroundTaskType.ChapterDraftGeneration,
-            $"生成章节草稿");
-
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        timeout.CancelAfter(ChapterDraftTracker.RunTimeout);
+        var ct = timeout.Token;
+        DraftPipelineContext? result = null;
         try
         {
-            // ── 确定 OutlineId ──
-            var chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId);
+            await PublishAsync(task, ct);
+            await ApplyUserLlmPreferenceAsync(task.UserId, ct);
+            await tasks.SetModelAsync(task.Id, selector.Active.ToString(), selector.ActiveModel, ct);
+            var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
             if (chapter is null)
-            {
-                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在");
-                await _taskProgress.FailAsync(bgTaskId, "章节不存在");
-                return false;
-            }
+                return await FailAsync(task, "CHAPTER_NOT_FOUND", "章节已删除。");
+            if (chapter.Version != task.ChapterVersion)
+                return await FailAsync(task, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
 
-            var outline = await _outlineRepo.GetByIdAsync(projectId, chapter.StoryOutlineId)
-                ?? await _outlineRepo.GetOrCreateDefaultAsync(projectId);
-            if (chapter.StoryOutlineId == Guid.Empty || chapter.StoryOutlineId != outline.Id)
-            {
-                chapter.StoryOutlineId = outline.Id;
-                await _chapterRepo.SaveAsync(projectId, chapter);
-            }
-
-            // ── 构造 Pipeline 上下文 & 执行 ──
-            await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
-            await _taskProgress.ReportProgressAsync(bgTaskId, 20, "Pipeline 准备中...");
-
+            var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)
+                ?? await outlines.GetOrCreateDefaultAsync(projectId, ct);
+            string? reportedStage = null;
             var context = new DraftPipelineContext
             {
                 ProjectId = projectId,
                 ChapterId = chapterId,
                 OutlineId = outline.Id,
+                TaskId = task.Id,
+                ExpectedChapterVersion = chapter.Version,
                 Options = options,
+                ReportStageAsync = async (step, token) =>
+                {
+                    var (stage, progress) = DescribeStage(step);
+                    if (stage == reportedStage) return;
+                    await tasks.SetStageAsync(task.Id, stage, progress, token);
+                    reportedStage = stage;
+                    await PublishAsync(task, token);
+                },
             };
 
-            await _taskProgress.ReportProgressAsync(bgTaskId, 30, "正在调用 AI 生成...");
-            var result = await _pipeline.RunAsync(context, CancellationToken.None);
-
-            // ── 处理结果 ──
-            if (result.State == DraftState.Failed || result.ShouldAbort)
+            result = await pipeline.RunAsync(context, ct);
+            if (result.ShouldAbort || result.State != DraftState.Completed || string.IsNullOrWhiteSpace(result.DraftText))
             {
-                var reason = result.AbortReason ?? "Pipeline 执行失败";
-
-                if (result.RequiresReview)
-                {
-                    chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId);
-                    if (chapter is not null && string.IsNullOrWhiteSpace(chapter.DraftText)
-                        && chapter.Status != ChapterStatus.Finalized)
-                    {
-                        chapter.Status = ChapterStatus.AwaitingReview;
-                        await _chapterRepo.SaveAsync(projectId, chapter);
-                    }
-                    reason = $"本次草稿未通过校验：{reason}";
-                }
-
-                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, reason);
-                await _taskProgress.FailAsync(bgTaskId, reason);
-                return false;
+                var code = result.FailureCode ?? (result.RequiresReview ? "VALIDATION_REJECTED" : "PIPELINE_ERROR");
+                var reason = result.AbortReason ?? "未能生成草稿，请稍后重试。";
+                return await FailAsync(task, code, reason, result);
             }
-
-            // ── 记录生成日志 ──
-            var totalMs = result.StepTimings.Values.Sum();
-            await _generationRepo.AddAsync(new GenerationRecord
-            {
-                RequestId = Guid.NewGuid().ToString("N")[..12],
-                StoryProjectId = projectId,
-                TaskType = TaskType,
-                SkillName = "DraftPipeline",
-                PromptVersion = "RE-v1",
-                ModelName = _selector.ActiveModel ?? "default",
-                DurationMs = totalMs,
-                Success = true,
-                InputPreview = result.RenderedUserPrompt?.Length > 2000
-                    ? result.RenderedUserPrompt[..2000] + "...[truncated]"
-                    : result.RenderedUserPrompt ?? string.Empty,
-                OutputPreview = result.DraftText?.Length > 500
-                    ? result.DraftText[..500] + "..."
-                    : result.DraftText ?? string.Empty,
-            });
-
-            // ── 通知完成 ──
-            var ch = await _chapterRepo.GetByIdAsync(projectId, chapterId);
-            var chapterNum = ch?.Number ?? 0;
-            _logger.LogInformation("[ChapterDraft] Pipeline completed chapter={ChapterId}, len={Len}, timings={Timings}",
-                chapterId, result.DraftText?.Length ?? 0,
-                string.Join(", ", result.StepTimings.Select(kv => $"{kv.Key}={kv.Value}ms")));
-            await _progressNotifier.NotifyDoneAsync(projectId, TaskType,
-                $"第 {chapterNum} 章 草稿已生成");
-            await _taskProgress.CompleteAsync(bgTaskId, $"第 {chapterNum} 章 草稿已生成");
-
-            // ── 链式触发后处理 Jobs ──
-            if (!skipEnqueue && !string.IsNullOrWhiteSpace(result.DraftText))
-            {
-                BackgroundJob.Enqueue<StyleConsistencyCheckJob>(
-                    j => j.ExecuteAsync(projectId, chapterId, result.DraftText, userId));
-                BackgroundJob.Enqueue<CharacterConsistencyCheckJob>(
-                    j => j.ExecuteAsync(projectId, result.DraftText, userId));
-                BackgroundJob.Enqueue<PlotThreadTrackingJob>(
-                    j => j.ExecuteAsync(projectId, chapterId, userId));
-                BackgroundJob.Enqueue<ChapterEventExtractionJob>(
-                    j => j.ExecuteAsync(projectId, chapterId, userId));
-                BackgroundJob.Enqueue<CanonFactExtractionJob>(
-                    j => j.ExecuteAsync(projectId, chapterId, userId));
-            }
-            return true;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            if (!await DraftWasSavedAsync(task))
+                return await FailAsync(task, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
+                    stoppingToken.IsCancellationRequested ? "执行服务中断，请重试。" : "生成超过执行时限，请重试。", result);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[ChapterDraft] Unexpected error");
-            await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "草稿生成发生意外错误");
-            await _taskProgress.FailAsync(bgTaskId, "草稿生成发生意外错误");
-            return false;
+            logger.LogError(ex, "Chapter draft execution failed");
+            if (!await DraftWasSavedAsync(task))
+                return await FailAsync(task, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
+        }
+
+        // 草稿与任务标记在同一次章节保存中写入。若此处进程退出，恢复器可据此确认成功。
+        await tasks.FinishAsync(task, BackgroundTaskStatus.Running, null, null, CancellationToken.None,
+            postProcessingPending: !skipEnqueue);
+        await PublishAsync(task, CancellationToken.None);
+        if (result is { DraftText: { } text } && !skipEnqueue)
+        {
+            try
+            {
+                BackgroundJob.Enqueue<ChapterDraftPostProcessingJob>(
+                    job => job.ExecuteAsync(projectId, chapterId, task.Id, text, task.UserId, CancellationToken.None));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not enqueue chapter post-processing");
+                await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理未能入队。", CancellationToken.None);
+                await PublishAsync(task, CancellationToken.None);
+            }
+        }
+        else if (result is null && !skipEnqueue)
+        {
+            await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理未启动。", CancellationToken.None);
+            await PublishAsync(task, CancellationToken.None);
+        }
+        if (result is not null)
+            await LogGenerationAsync(projectId, result);
+        return true;
+    }
+
+    private async Task<bool> FailAsync(BackgroundTaskRecord task, string code, string reason, DraftPipelineContext? result = null)
+    {
+        var reviewable = result?.RequiresReview == true || code is "VALIDATION_REJECTED" or "VALIDATION_UNAVAILABLE" or "CHAPTER_CHANGED";
+        var evidence = result?.ValidationScores
+            .Where(score => score.IsBlocker && !string.IsNullOrWhiteSpace(score.Evidence))
+            .Select(score => new ChapterDraftValidationDetail(score.DimensionName, score.Evidence!))
+            .ToList();
+        await tasks.FinishAsync(task, BackgroundTaskStatus.Running, code, reason, CancellationToken.None,
+            reviewable ? result?.DraftText : null, evidence);
+        await PublishAsync(task, CancellationToken.None);
+        return false;
+    }
+
+    private async Task<bool> DraftWasSavedAsync(BackgroundTaskRecord task)
+    {
+        var chapter = await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, CancellationToken.None);
+        return chapter?.LastDraftTaskId == task.Id;
+    }
+
+    private async Task PublishAsync(BackgroundTaskRecord task, CancellationToken ct)
+    {
+        if (task.UserId is null) return;
+        var current = await tasks.FindAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, task.Id, ct);
+        if (current is not null)
+            await taskProgress.PublishAsync(current);
+    }
+
+    private async Task LogGenerationAsync(Guid projectId, DraftPipelineContext result)
+    {
+        try
+        {
+            await generations.AddAsync(new GenerationRecord
+            {
+                RequestId = result.TaskId?.ToString("N") ?? Guid.NewGuid().ToString("N"),
+                StoryProjectId = projectId,
+                TaskType = "chapter-draft",
+                SkillName = "DraftPipeline",
+                PromptVersion = "RE-v1",
+                ModelName = selector.ActiveModel ?? "default",
+                DurationMs = result.StepTimings.Values.Sum(),
+                Success = true,
+                InputPreview = (result.RenderedUserPrompt ?? string.Empty)[..Math.Min(2000, result.RenderedUserPrompt?.Length ?? 0)],
+                OutputPreview = (result.DraftText ?? string.Empty)[..Math.Min(500, result.DraftText?.Length ?? 0)],
+            });
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not record generation statistics");
         }
     }
 
-    private async Task ApplyUserLlmPreferenceAsync(Guid? userId)
+    private async Task ApplyUserLlmPreferenceAsync(Guid? userId, CancellationToken ct)
     {
         if (userId is null) return;
-        var pref = await _db.UserLlmPreferences.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.UserId == userId.Value);
-        if (pref is null) return;
-        if (Enum.TryParse<LlmProviderType>(pref.Provider, ignoreCase: true, out var provider))
-            _selector.Active = provider;
-        if (!string.IsNullOrWhiteSpace(pref.ModelId))
-            _selector.ActiveModel = pref.ModelId;
+        var preference = await db.UserLlmPreferences.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
+        if (preference is null) return;
+        if (Enum.TryParse<LlmProviderType>(preference.Provider, ignoreCase: true, out var provider))
+            selector.Active = provider;
+        if (!string.IsNullOrWhiteSpace(preference.ModelId))
+            selector.ActiveModel = preference.ModelId;
     }
+
+    private static (string Stage, int Progress) DescribeStage(string step) => step switch
+    {
+        "LlmGenerate" => ("正在生成正文", 35),
+        "StructuralValidate" or "SemanticJudge" => ("正在校验草稿", 60),
+        "TargetedRepair" => ("正在修复并重新校验", 75),
+        "SummaryGround" => ("正在核对摘要", 80),
+        "Commit" => ("正在保存草稿", 95),
+        _ => ("正在准备章节上下文", 15),
+    };
 }

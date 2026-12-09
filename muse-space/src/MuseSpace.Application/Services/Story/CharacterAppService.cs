@@ -108,7 +108,10 @@ public sealed class CharacterAppService
         Guid projectId, Guid outlineId, List<Guid> characterIds, CancellationToken cancellationToken = default)
     {
         var copies = new List<Character>();
-        foreach (var charId in characterIds)
+        var existing = (await _repository.GetByOutlineAsync(outlineId, cancellationToken))
+            .Where(character => character.StoryProjectId == projectId)
+            .Select(character => character.SourcePoolCharacterId).ToHashSet();
+        foreach (var charId in characterIds.Distinct().Where(id => !existing.Contains(id)))
         {
             var source = await _repository.GetByIdAsync(projectId, charId, cancellationToken);
             // 只允许从池（null）引入
