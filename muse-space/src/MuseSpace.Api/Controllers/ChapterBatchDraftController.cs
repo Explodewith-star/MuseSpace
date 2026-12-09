@@ -195,23 +195,18 @@ public class ChapterBatchDraftController : ControllerBase
         dto.IsHeartbeatStale = run.LastHeartbeatAt.HasValue &&
             (DateTime.UtcNow - run.LastHeartbeatAt.Value) > HeartbeatStaleThreshold;
 
-        // 仅对活跃批次加载 RunItems，终态批次可不加载（节省查询）
-        if (run.Status == ChapterBatchDraftStatus.Running
-            || run.Status == ChapterBatchDraftStatus.Pending
-            || run.Status == ChapterBatchDraftStatus.Recovering)
+        // 终态也保留章节级结果，便于刷新后检查具体的失败原因。
+        var items = await _runRepo.GetItemsAsync(run.Id, ct);
+        dto.Items = items.Select(i => new ChapterBatchDraftRunItemResponse
         {
-            var items = await _runRepo.GetItemsAsync(run.Id, ct);
-            dto.Items = items.Select(i => new ChapterBatchDraftRunItemResponse
-            {
-                Id = i.Id,
-                ChapterId = i.ChapterId,
-                ChapterNumber = i.ChapterNumber,
-                Status = i.Status.ToString(),
-                StartedAt = i.StartedAt,
-                FinishedAt = i.FinishedAt,
-                ErrorMessage = i.ErrorMessage,
-            }).ToList();
-        }
+            Id = i.Id,
+            ChapterId = i.ChapterId,
+            ChapterNumber = i.ChapterNumber,
+            Status = i.Status.ToString(),
+            StartedAt = i.StartedAt,
+            FinishedAt = i.FinishedAt,
+            ErrorMessage = i.ErrorMessage,
+        }).ToList();
 
         return dto;
     }
