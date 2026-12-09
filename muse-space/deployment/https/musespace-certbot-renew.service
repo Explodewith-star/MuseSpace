@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew Let's Encrypt certificate for MuseSpace (IP certificate)
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=HTTP_PROXY=@PROXY@
+Environment=HTTPS_PROXY=@PROXY@
+ExecStart=@CERTBOT@ renew --quiet

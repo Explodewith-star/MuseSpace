@@ -13,11 +13,17 @@ RUN npm run build
 # ── Runtime Stage ─────────────────────────────────────────────────────────────
 FROM nginx:stable-alpine AS runtime
 
+RUN apk add --no-cache openssl
+
 # Copy built assets
 COPY --from=build /app/dist /usr/share/nginx/html
 
 # Copy custom nginx config
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+# 没有证书时自动生成临时自签名证书（nginx 官方镜像会执行 /docker-entrypoint.d 下的可执行脚本）
+COPY docker/40-selfsigned-cert.sh /docker-entrypoint.d/40-selfsigned-cert.sh
+RUN chmod +x /docker-entrypoint.d/40-selfsigned-cert.sh
+
+EXPOSE 80 443
 CMD ["nginx", "-g", "daemon off;"]

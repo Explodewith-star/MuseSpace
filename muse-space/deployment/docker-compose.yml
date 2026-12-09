@@ -41,6 +41,10 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
+    volumes:
+      - ./certs:/etc/nginx/certs # HTTPS 证书（certbot 签发后复制到这里；缺失时容器启动会生成临时自签名证书）
+      - ./acme-webroot:/var/www/acme:ro # Let's Encrypt HTTP-01 验证文件
     depends_on:
       - api
     networks:

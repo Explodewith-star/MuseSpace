@@ -1,0 +1,4 @@
+# shell 脚本必须是 LF，否则在 Linux 容器 / 服务器上会因 \r 无法执行
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf

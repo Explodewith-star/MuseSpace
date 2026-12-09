@@ -47,5 +47,9 @@ npm-debug.log*
 # 含服务器凭据的本地配置，禁止提交
 .env.cloud
 
+# 服务器上的 HTTPS 证书与验证目录（含私钥，禁止提交）
+/muse-space/deployment/certs/
+/muse-space/deployment/acme-webroot/
+
 # IDE 生成的构建缓存
 *.lscache

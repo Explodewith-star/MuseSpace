@@ -1,0 +1,10 @@
+[Unit]
+Description=Twice-daily renewal check for the MuseSpace certificate
+
+[Timer]
+OnCalendar=*-*-* 03,15:00:00
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target
