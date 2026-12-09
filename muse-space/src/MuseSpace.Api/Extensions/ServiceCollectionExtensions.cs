@@ -5,6 +5,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MuseSpace.Api.Hangfire;
 using MuseSpace.Api.Hubs;
+using MuseSpace.Api.Services;
 using MuseSpace.Application.Abstractions.Agents;
 using MuseSpace.Application.Abstractions.Export;
 using MuseSpace.Application.Abstractions.Features;
@@ -119,10 +120,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<NovelTextChunker>();
 
         // ── Hangfire (PostgreSQL persistent job storage) ─────────────────────────
-        services.AddHangfire(config => config
+        services.AddHangfire((provider, config) => config
             .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
             .UseSimpleAssemblyNameTypeSerializer()
             .UseRecommendedSerializerSettings()
+            .UseFilter(new ProjectJobOwnershipFilter(provider.GetRequiredService<IServiceScopeFactory>()))
             .UsePostgreSqlStorage(c => c.UseNpgsqlConnection(connectionString)));
 
         // ── SignalR ──────────────────────────────────────────────────────────────
@@ -150,8 +152,11 @@ public static class ServiceCollectionExtensions
         // ── 批次任务租约恢复器（扫描孤儿 Running 记录，防止永久阻塞） ──────────
         services.AddHostedService<BatchDraftRecoveryService>();
         services.AddHostedService<ChapterDraftSchemaMigrationService>();
+        services.AddHostedService<ProjectDeletionSchemaMigrationService>();
         services.AddHangfireServer(options => options.WorkerCount = 4);
+        services.AddHostedService<ProjectCleanupService>();
         services.AddHostedService<ChapterDraftRecoveryService>();
+        services.AddScoped<ProjectDeletionService>();
         services.AddScoped<ChapterDraftTracker>();
 
         // 生成日志（不再写入 JSON 文件，仅 Serilog 结构化日志）

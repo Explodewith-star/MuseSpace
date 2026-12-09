@@ -11,11 +11,15 @@ namespace MuseSpace.Infrastructure.Storage;
 public sealed class LocalStorageService : IStorageService
 {
     private readonly string _basePath;
+    private readonly Lazy<Guid> _storageId;
+
+    public Guid StorageId => _storageId.Value;
 
     public LocalStorageService(IOptions<DataOptions> options)
     {
-        _basePath = Path.Combine(options.Value.BasePath, "files");
+        _basePath = Path.GetFullPath(Path.Combine(options.Value.BasePath, "files"));
         Directory.CreateDirectory(Path.Combine(_basePath, "raw"));
+        _storageId = new Lazy<Guid>(ReadOrCreateStorageId);
     }
 
     public async Task SaveAsync(string key, Stream content, CancellationToken ct = default)
@@ -41,17 +45,41 @@ public sealed class LocalStorageService : IStorageService
     public Task DeleteAsync(string key, CancellationToken ct = default)
     {
         var fullPath = GetFullPath(key);
-        if (File.Exists(fullPath))
-            File.Delete(fullPath);
+        File.Delete(fullPath);
         return Task.CompletedTask;
     }
 
     private string GetFullPath(string key)
     {
-        // Sanitize to prevent path traversal
-        var safeParts = key.Split('/', '\\')
-            .Where(p => !string.IsNullOrEmpty(p) && p != ".." && p != ".")
-            .ToArray();
-        return Path.Combine([_basePath, .. safeParts]);
+        var fullPath = Path.GetFullPath(Path.Combine(_basePath, key));
+        var relativePath = Path.GetRelativePath(_basePath, fullPath);
+        if (relativePath is "." or ".." || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relativePath))
+            throw new ArgumentException("Storage key must resolve to a file inside the storage directory.", nameof(key));
+        return fullPath;
+    }
+
+    private Guid ReadOrCreateStorageId()
+    {
+        var marker = Path.Combine(_basePath, ".storage-id");
+        if (File.Exists(marker))
+            return Guid.Parse(File.ReadAllText(marker));
+
+        var id = Guid.NewGuid();
+        var temporaryMarker = marker + "." + id;
+        try
+        {
+            File.WriteAllText(temporaryMarker, id.ToString());
+            File.Move(temporaryMarker, marker);
+            return id;
+        }
+        catch (IOException) when (File.Exists(marker))
+        {
+            return Guid.Parse(File.ReadAllText(marker));
+        }
+        finally
+        {
+            File.Delete(temporaryMarker);
+        }
     }
 }

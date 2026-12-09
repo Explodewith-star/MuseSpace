@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
+using MuseSpace.Api.Services;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Services.Story;
 using MuseSpace.Contracts.Common;
@@ -13,13 +14,16 @@ public class StoryProjectsController : ControllerBase
 {
     private readonly StoryProjectAppService _service;
     private readonly IGenerationRecordRepository _generationRepo;
+    private readonly ProjectDeletionService _deletion;
 
     public StoryProjectsController(
         StoryProjectAppService service,
-        IGenerationRecordRepository generationRepo)
+        IGenerationRecordRepository generationRepo,
+        ProjectDeletionService deletion)
     {
         _service = service;
         _generationRepo = generationRepo;
+        _deletion = deletion;
     }
 
     /// <summary>解析当前请求的 userId：有 JWT 则取其 NameIdentifier，无 JWT 则返回 null（游客）</summary>
@@ -54,9 +58,18 @@ public class StoryProjectsController : ControllerBase
     [HttpDelete("{id:guid}")]
     public async Task<ActionResult<ApiResponse<bool>>> Delete(Guid id, CancellationToken cancellationToken)
     {
-        var deleted = await _service.DeleteAsync(id, cancellationToken);
-        if (!deleted) return NotFound(ApiResponse<bool>.Fail("Project not found"));
-        return Ok(ApiResponse<bool>.Ok(true));
+        var requesterId = CurrentUserId;
+        if (User.Identity?.IsAuthenticated == true && requesterId is null)
+            return Unauthorized(ApiResponse<bool>.Fail("Invalid user identity"));
+
+        var result = await _deletion.DeleteAsync(id, requesterId, isAdmin: false, cancellationToken);
+        return result switch
+        {
+            ProjectDeletionResult.Deleted => Ok(ApiResponse<bool>.Ok(true)),
+            ProjectDeletionResult.Forbidden => StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<bool>.Fail("无权删除该项目")),
+            _ => NotFound(ApiResponse<bool>.Fail("Project not found"))
+        };
     }
 
     [HttpGet("{id:guid}/generation-stats")]

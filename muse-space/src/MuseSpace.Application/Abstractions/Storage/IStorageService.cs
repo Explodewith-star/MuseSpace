@@ -5,6 +5,7 @@ namespace MuseSpace.Application.Abstractions.Storage;
 /// </summary>
 public interface IStorageService
 {
+    Guid StorageId { get; }
     Task SaveAsync(string key, Stream content, CancellationToken ct = default);
     Task<Stream> OpenReadAsync(string key, CancellationToken ct = default);
     Task<bool> ExistsAsync(string key, CancellationToken ct = default);

@@ -16,6 +16,7 @@ public class Novel
 
     /// <summary>逻辑存储路径，如 raw/novels/xxx.txt</summary>
     public string? FileKey { get; set; }
+    public Guid? StorageId { get; set; }
 
     /// <summary>SHA-256 文件哈希，用于去重</summary>
     public string? FileHash { get; set; }

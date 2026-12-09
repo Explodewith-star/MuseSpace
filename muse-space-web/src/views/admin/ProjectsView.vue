@@ -30,7 +30,7 @@ async function handleDelete(project: AdminProject) {
   if (!confirm(`确认删除项目「${project.name}」吗？此操作不可撤销。`)) return
   await deleteAdminProject(project.id)
   projects.value = projects.value.filter(p => p.id !== project.id)
-  toast.success('删除成功')
+  toast.success('项目已删除，关联文件和任务由后台清理')
 }
 
 onMounted(fetchData)

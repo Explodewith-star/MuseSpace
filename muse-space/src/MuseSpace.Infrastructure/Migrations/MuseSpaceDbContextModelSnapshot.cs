@@ -81,6 +81,8 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.HasIndex("AgentName");
 
+                    b.HasIndex("ProjectId");
+
                     b.HasIndex("StartedAt");
 
                     b.HasIndex("UserId");
@@ -228,6 +230,8 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("ChapterId")
                         .IsUnique()
                         .HasFilter("\"ChapterId\" IS NOT NULL AND \"Status\" IN (0, 1)");
+
+                    b.HasIndex("StoryProjectId");
 
                     b.HasIndex("UserId");
 
@@ -893,6 +897,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("StorageId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("StoryProjectId")
                         .HasColumnType("uuid");
 
@@ -1440,6 +1447,14 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.ToTable("chunk_embeddings", "memory");
                 });
 
+            modelBuilder.Entity("MuseSpace.Domain.Entities.AgentRun", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
             modelBuilder.Entity("MuseSpace.Domain.Entities.AgentSuggestion", b =>
                 {
                     b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
@@ -1454,6 +1469,11 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasOne("MuseSpace.Domain.Entities.Chapter", null)
                         .WithMany()
                         .HasForeignKey("ChapterId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
+                        .WithMany()
+                        .HasForeignKey("StoryProjectId")
                         .OnDelete(DeleteBehavior.Cascade);
                 });
 
@@ -1602,6 +1622,21 @@ namespace MuseSpace.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MuseSpace.Domain.Entities.NovelChunk", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.Novel", null)
+                        .WithMany()
+                        .HasForeignKey("NovelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
+                        .WithMany()
+                        .HasForeignKey("StoryProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("MuseSpace.Domain.Entities.OutlineChain", b =>
                 {
                     b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
@@ -1670,6 +1705,21 @@ namespace MuseSpace.Infrastructure.Migrations
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.WorldRule", b =>
                 {
+                    b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
+                        .WithMany()
+                        .HasForeignKey("StoryProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MuseSpace.Infrastructure.Persistence.Entities.NovelChunkEmbedding", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.NovelChunk", null)
+                        .WithMany()
+                        .HasForeignKey("ChunkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("MuseSpace.Domain.Entities.StoryProject", null)
                         .WithMany()
                         .HasForeignKey("StoryProjectId")

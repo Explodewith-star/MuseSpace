@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using MuseSpace.Api.Services;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Contracts.Story;
 using MuseSpace.Infrastructure.Persistence;
@@ -10,7 +11,7 @@ namespace MuseSpace.Api.Controllers;
 [ApiController]
 [Route("api/admin/projects")]
 [Authorize(Roles = "Admin")]
-public class AdminProjectsController(MuseSpaceDbContext db) : ControllerBase
+public class AdminProjectsController(MuseSpaceDbContext db, ProjectDeletionService deletion) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<AdminProjectResponse>>>> GetAll(CancellationToken ct)
@@ -57,11 +58,9 @@ public class AdminProjectsController(MuseSpaceDbContext db) : ControllerBase
     [HttpDelete("{projectId:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> Delete(Guid projectId, CancellationToken ct)
     {
-        var project = await db.StoryProjects.FindAsync([projectId], ct);
-        if (project is null) return NotFound(ApiResponse<object>.Fail("项目不存在"));
-
-        db.StoryProjects.Remove(project);
-        await db.SaveChangesAsync(ct);
+        var result = await deletion.DeleteAsync(projectId, requesterId: null, isAdmin: true, ct);
+        if (result != ProjectDeletionResult.Deleted)
+            return NotFound(ApiResponse<object>.Fail("项目不存在"));
         return Ok(ApiResponse<object>.Ok(new { }));
     }
 }

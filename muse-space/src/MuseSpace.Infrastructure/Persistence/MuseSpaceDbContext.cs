@@ -256,6 +256,10 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.Content).HasColumnType("text").IsRequired();
             entity.HasIndex(e => new { e.NovelId, e.ChunkIndex }).IsUnique();
             entity.HasIndex(e => new { e.StoryProjectId, e.IsEmbedded });
+            entity.HasOne<Novel>().WithMany().HasForeignKey(e => e.NovelId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ── NovelChunkEmbedding（memory schema）──────────────────────────────
@@ -268,6 +272,10 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.Embedding).HasColumnType("vector(1024)");
             entity.HasIndex(e => e.ChunkId);
             entity.HasIndex(e => new { e.StoryProjectId, e.ModelName });
+            entity.HasOne<NovelChunk>().WithMany().HasForeignKey(e => e.ChunkId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
+                  .OnDelete(DeleteBehavior.Cascade);
             // HNSW 余弦索引请在 Migration 生成后，手动在 Up() 中追加：
             // migrationBuilder.Sql(
             //   "CREATE INDEX idx_chunk_embeddings_hnsw " +
@@ -327,6 +335,8 @@ public class MuseSpaceDbContext : DbContext
             entity.HasIndex(e => e.AgentName);
             entity.HasIndex(e => e.UserId);
             entity.HasIndex(e => e.StartedAt);
+            entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.ProjectId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ── AgentSuggestion ───────────────────────────────────────────────────
@@ -441,6 +451,8 @@ public class MuseSpaceDbContext : DbContext
             entity.HasIndex(e => new { e.ChapterId, e.RequestId }).IsUnique()
                 .HasFilter("\"RequestId\" IS NOT NULL");
             entity.HasOne<Chapter>().WithMany().HasForeignKey(e => e.ChapterId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

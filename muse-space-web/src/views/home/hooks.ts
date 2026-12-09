@@ -80,7 +80,7 @@ export function initHomeState() {
       await deleteProject(deleteTarget.value.id)
       projects.value = projects.value.filter((p) => p.id !== deleteTarget.value!.id)
       deleteTarget.value = null
-      toast.success('项目已删除')
+      toast.success('项目已删除，关联文件和任务由后台清理')
     } catch {
       // handled
     } finally {

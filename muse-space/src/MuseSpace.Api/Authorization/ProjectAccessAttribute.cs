@@ -41,6 +41,11 @@ public sealed class ProjectAccessAttribute : Attribute, IAsyncAuthorizationFilte
 
         Guid? currentUserId = Guid.TryParse(
             context.HttpContext.User.FindFirstValue(ClaimTypes.NameIdentifier), out var u) ? u : null;
+        if (context.HttpContext.User.Identity?.IsAuthenticated == true && currentUserId is null)
+        {
+            context.Result = new UnauthorizedObjectResult(ApiResponse<object>.Fail("无法识别当前用户"));
+            return;
+        }
 
         // 登录用户访问别人的项目 → 403；游客访问个人项目 → 403。
         // 双方都为 null（游客访问游客项目）允许通过。

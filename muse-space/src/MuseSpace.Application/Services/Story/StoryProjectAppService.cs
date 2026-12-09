@@ -41,12 +41,4 @@ public sealed class StoryProjectAppService
         var projects = await _repository.GetByUserIdAsync(userId, cancellationToken);
         return projects.Adapt<List<StoryProjectResponse>>();
     }
-
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
-    {
-        var existing = await _repository.GetByIdAsync(id, cancellationToken);
-        if (existing is null) return false;
-        await _repository.DeleteAsync(id, cancellationToken);
-        return true;
-    }
 }

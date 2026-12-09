@@ -21,23 +21,23 @@ public sealed class NovelsController : ControllerBase
     private const long MaxFileBytes = 50 * 1024 * 1024;
     private const long MaxRequestBytes = 52 * 1024 * 1024;
     private readonly INovelRepository _novelRepo;
-    private readonly INovelChunkRepository _chunkRepo;
     private readonly IAgentSuggestionRepository _suggestionRepo;
     private readonly IStorageService _storage;
     private readonly MuseSpaceDbContext _db;
+    private readonly ILogger<NovelsController> _logger;
 
     public NovelsController(
         INovelRepository novelRepo,
-        INovelChunkRepository chunkRepo,
         IAgentSuggestionRepository suggestionRepo,
         IStorageService storage,
-        MuseSpaceDbContext db)
+        MuseSpaceDbContext db,
+        ILogger<NovelsController> logger)
     {
         _novelRepo = novelRepo;
-        _chunkRepo = chunkRepo;
         _suggestionRepo = suggestionRepo;
         _storage = storage;
         _db = db;
+        _logger = logger;
     }
 
     /// <summary>列出项目下所有已导入的小说</summary>
@@ -73,6 +73,12 @@ public sealed class NovelsController : ControllerBase
         await using (var stream = file.OpenReadStream())
         {
             var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).ToLowerInvariant();
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+            var projects = await _db.Database.SqlQuery<Guid>($"""
+                SELECT "Id" FROM public.story_projects WHERE "Id" = {projectId} FOR NO KEY UPDATE
+                """).ToListAsync(ct);
+            if (projects.Count == 0)
+                return NotFound(ApiResponse<NovelResponse>.Fail("Project not found"));
 
             var existing = await _novelRepo.GetByProjectAndHashAsync(projectId, hash, ct);
             if (existing is not null)
@@ -81,10 +87,6 @@ public sealed class NovelsController : ControllerBase
             var novelId = Guid.NewGuid();
             var fileKey = $"raw/{novelId}{ext}";
 
-            stream.Position = 0;
-            await _storage.SaveAsync(fileKey, stream, ct);
-
-            // Create novel record
             var novel = new Novel
             {
                 Id = novelId,
@@ -92,6 +94,7 @@ public sealed class NovelsController : ControllerBase
                 Title = title ?? Path.GetFileNameWithoutExtension(file.FileName),
                 FileName = file.FileName,
                 FileKey = fileKey,
+                StorageId = _storage.StorageId,
                 FileHash = hash,
                 FileSize = file.Length,
                 Status = NovelStatus.Pending,
@@ -103,7 +106,25 @@ public sealed class NovelsController : ControllerBase
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
-            await _novelRepo.AddAsync(novel, ct);
+            try
+            {
+                stream.Position = 0;
+                await _storage.SaveAsync(fileKey, stream, ct);
+                await _novelRepo.AddAsync(novel, ct);
+            }
+            catch
+            {
+                try
+                {
+                    await _storage.DeleteAsync(fileKey, CancellationToken.None);
+                }
+                catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(cleanupError, "Could not remove incomplete upload {NovelId}", novelId);
+                }
+                throw;
+            }
+            await transaction.CommitAsync(ct);
 
             // Enqueue Hangfire job chain: Chunking → Embedding
             var jobId = BackgroundJob.Enqueue<ChunkNovelJob>(j => j.ExecuteAsync(novelId, null));
@@ -126,23 +147,20 @@ public sealed class NovelsController : ControllerBase
 
     /// <summary>删除小说及其切片、向量数据，以及本书产出的未应用建议</summary>
     [HttpDelete("{novelId:guid}")]
+    [ProjectAccess]
     public async Task<ActionResult<ApiResponse<bool>>> Delete(Guid projectId, Guid novelId, CancellationToken ct)
     {
-        var novel = await _novelRepo.GetByIdAsync(novelId, ct);
-        if (novel is null || novel.StoryProjectId != projectId)
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        var novels = await _db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" FROM public.novels WHERE "Id" = {novelId} AND "StoryProjectId" = {projectId} FOR UPDATE
+            """).ToListAsync(ct);
+        if (novels.Count == 0)
             return NotFound(ApiResponse<bool>.Fail("Novel not found"));
-
-        if (novel.FileKey is not null)
-            await _storage.DeleteAsync(novel.FileKey, ct);
 
         // 1. 清理本书产出的未应用建议（Applied 的已转为正式资产，保留）
         await _suggestionRepo.DeleteBySourceNovelIdAsync(novelId, ct);
-
-        // 2. 清 embeddings（跨 schema，raw SQL），再清 chunks，最后删主记录
-        await _db.Database.ExecuteSqlRawAsync(
-            "DELETE FROM memory.chunk_embeddings WHERE \"ChunkId\" IN (SELECT \"Id\" FROM novel_chunks WHERE \"NovelId\" = {0})", novelId);
-        await _chunkRepo.DeleteByNovelAsync(novelId, ct);
         await _novelRepo.DeleteAsync(novelId, ct);
+        await transaction.CommitAsync(ct);
         return Ok(ApiResponse<bool>.Ok(true));
     }
 
