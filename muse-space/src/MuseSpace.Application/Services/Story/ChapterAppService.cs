@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Mapster;
 using MuseSpace.Application.Abstractions.Repositories;
+using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
@@ -7,6 +9,7 @@ namespace MuseSpace.Application.Services.Story;
 
 public sealed class ChapterAppService
 {
+    private static readonly JsonSerializerOptions SnapshotJson = new(JsonSerializerDefaults.Web);
     private readonly IChapterRepository _repository;
     private readonly IStoryOutlineRepository _outlineRepository;
     private readonly ICharacterRepository _characterRepository;
@@ -60,7 +63,29 @@ public sealed class ChapterAppService
         var response = ToChapterResponse(chapter);
         if (chapter.KeyCharacterIds is { Count: > 0 } ids)
             response.KeyCharacterNames = await _characterRepository.GetNamesByIdsAsync(chapter.StoryProjectId, ids, cancellationToken);
+        if (ReadContinuationSource(chapter) is { } source)
+        {
+            var previous = await _repository.GetSnapshotAsync(chapter.StoryProjectId, source.ChapterId, cancellationToken);
+            var changed = previous is null || previous.StoryOutlineId != source.OutlineId || previous.Number != source.Number
+                || !ChapterStoryText.Matches(previous, source.TextHash);
+            response.DraftContinuation = new(source.ChapterId, source.Number, source.Title, source.IsFinal, changed);
+        }
         return response;
+    }
+
+    private static ChapterContinuationSource? ReadContinuationSource(Chapter chapter)
+    {
+        if (string.IsNullOrWhiteSpace(chapter.ContractSnapshot) || string.IsNullOrWhiteSpace(chapter.DraftText))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize<ChapterContract>(chapter.ContractSnapshot, SnapshotJson)?.ContinuationSource;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static ChapterResponse ToChapterResponse(Chapter chapter)
@@ -120,6 +145,8 @@ public sealed class ChapterAppService
         {
             existing.DraftText = request.DraftText;
             existing.DraftSummary = null;
+            existing.ContractSnapshot = null;
+            existing.LastDraftTaskId = null;
         }
         if (request.FinalText is not null) existing.FinalText = request.FinalText;
         if (request.Status.HasValue) existing.Status = (MuseSpace.Domain.Enums.ChapterStatus)request.Status.Value;

@@ -18,6 +18,12 @@ public sealed class ChapterDraftSchemaMigrationService(
                 "SELECT pg_advisory_xact_lock(hashtext('musespace.chapter_draft_tracking_v1'))", ct);
             await context.Database.ExecuteSqlRawAsync(ChapterDraftTrackingSchema.UpSql, ct);
         }, cancellationToken);
+        await runner.RunOnceAsync(ChapterMemoryTextProvenanceSchema.Version, async (context, ct) =>
+        {
+            await context.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(hashtext('musespace.chapter_memory_text_provenance_v1'))", ct);
+            await context.Database.ExecuteSqlRawAsync(ChapterMemoryTextProvenanceSchema.UpSql, ct);
+        }, cancellationToken);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

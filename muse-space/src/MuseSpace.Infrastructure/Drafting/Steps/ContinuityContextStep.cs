@@ -1,35 +1,41 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Domain.Entities;
+using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
 /// <summary>
 /// RE S2-4 (Order=33): 加载近期章节摘要 + 上一章结尾锚点 + 大纲/项目摘要。
 /// </summary>
-public sealed class ContinuityContextStep : IDraftPipelineStep
+public sealed partial class ContinuityContextStep : IDraftPipelineStep
 {
     public string Name => "ContinuityContext";
     public int Order => 33;
 
     private const int RecentChapterCount = 3;
-    private const int PreviousChapterTailLength = 400;
+    private const int MaxEvidenceTokens = 2200;
 
     private readonly IChapterRepository _chapterRepo;
     private readonly IStoryOutlineRepository _outlineRepo;
     private readonly IStoryProjectRepository _projectRepo;
+    private readonly ITokenCounter _tokenCounter;
     private readonly ILogger<ContinuityContextStep> _logger;
 
     public ContinuityContextStep(
         IChapterRepository chapterRepo,
         IStoryOutlineRepository outlineRepo,
         IStoryProjectRepository projectRepo,
+        ITokenCounter tokenCounter,
         ILogger<ContinuityContextStep> logger)
     {
         _chapterRepo = chapterRepo;
         _outlineRepo = outlineRepo;
         _projectRepo = projectRepo;
+        _tokenCounter = tokenCounter;
         _logger = logger;
     }
 
@@ -37,32 +43,36 @@ public sealed class ContinuityContextStep : IDraftPipelineStep
     {
         var contract = context.Contract!;
         var chapters = await _chapterRepo.GetByOutlineAsync(contract.ProjectId, contract.OutlineId, ct);
+        var outline = await _outlineRepo.GetByIdAsync(contract.ProjectId, contract.OutlineId, ct);
         var priorChapters = chapters
             .Where(c => c.Number < contract.ChapterNumber)
             .OrderByDescending(c => c.Number)
             .ToList();
 
-        // ── 近期摘要（DraftSummary 优先） ──
+        // A planning summary is not evidence of what happened in the preceding chapter.
         var summaries = priorChapters
-            .Where(c => !string.IsNullOrWhiteSpace(c.DraftSummary) || !string.IsNullOrWhiteSpace(c.Summary))
+            .Where(c => !string.IsNullOrWhiteSpace(c.DraftSummary) && ChapterStoryText.Matches(c, null))
             .Take(RecentChapterCount)
-            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.DraftSummary ?? c.Summary}")
+            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.DraftSummary}")
             .ToList();
         context.PromptVariables["recent_summaries"] = string.Join("\n", summaries);
 
-        // ── 上一章结尾锚点 ──
-        if (contract.ChapterNumber > 1)
+        var previous = priorChapters.FirstOrDefault();
+        if (previous is null && outline?.Mode == GenerationMode.Original)
+            previous = await FindPreviousOutlineChapterAsync(outline, ct);
+
+        if (previous is not null && ChapterStoryText.GetCurrent(previous) is { } text && !string.IsNullOrWhiteSpace(text))
         {
-            var prevChapter = priorChapters.FirstOrDefault(c => c.Number == contract.ChapterNumber - 1);
-            if (prevChapter is not null && !string.IsNullOrWhiteSpace(prevChapter.DraftText))
+            var isFinal = !string.IsNullOrWhiteSpace(previous.FinalText);
+            var limit = Math.Min(MaxEvidenceTokens, context.Budget?.PreviousChapterTail ?? MaxEvidenceTokens);
+            var evidence = SelectEvidence(text.Trim(), contract, limit);
+            context.Contract = contract with
             {
-                var tail = prevChapter.DraftText.Trim();
-                var tailSnippet = tail.Length <= PreviousChapterTailLength
-                    ? tail
-                    : tail[^PreviousChapterTailLength..];
-                context.PromptVariables["previous_chapter_tail"] =
-                    $"【衔接指令】请从以下内容自然接续，不要重复上一章结尾：\n\n{tailSnippet}";
-            }
+                ContinuationSource = new(previous.Id, previous.StoryOutlineId, previous.Number, previous.Title,
+                    isFinal, ChapterStoryText.Fingerprint(text))
+            };
+            context.PromptVariables["previous_chapter_tail"] =
+                $"第 {previous.Number} 章《{previous.Title ?? "无标题"}》（{(isFinal ? "定稿" : "草稿")}）\n\n{evidence}";
         }
 
         // ── 项目摘要 ──
@@ -71,10 +81,10 @@ public sealed class ContinuityContextStep : IDraftPipelineStep
         {
             context.PromptVariables["project_summary"] =
                 $"《{project.Name}》{(project.Genre is not null ? $"【{project.Genre}】" : "")}：{project.Description}";
+            context.PromptVariables["narrative_perspective"] = project.NarrativePerspective ?? string.Empty;
         }
 
         // ── 大纲摘要 ──
-        var outline = await _outlineRepo.GetByIdAsync(contract.ProjectId, contract.OutlineId, ct);
         if (outline is not null)
         {
             var outlineSummary = BuildOutlineSummary(outline);
@@ -86,6 +96,104 @@ public sealed class ContinuityContextStep : IDraftPipelineStep
             summaries.Count, context.PromptVariables.ContainsKey("previous_chapter_tail"));
         return true;
     }
+
+    private async Task<Chapter?> FindPreviousOutlineChapterAsync(StoryOutline outline, CancellationToken ct)
+    {
+        var visited = new HashSet<Guid> { outline.Id };
+        var previousId = outline.PreviousOutlineId;
+        while (previousId is Guid id && visited.Add(id))
+        {
+            var previous = await _outlineRepo.GetByIdAsync(outline.StoryProjectId, id, ct);
+            if (previous is null || previous.Mode != outline.Mode || previous.ChainId != outline.ChainId)
+                return null;
+
+            var chapters = await _chapterRepo.GetByOutlineAsync(outline.StoryProjectId, id, ct);
+            var last = chapters.MaxBy(chapter => chapter.Number);
+            if (last is not null) return last;
+            previousId = previous.PreviousOutlineId;
+        }
+
+        return null;
+    }
+
+    private string SelectEvidence(string text, ChapterContract contract, int tokenLimit)
+    {
+        if (_tokenCounter.CountTokens(text) <= tokenLimit) return text;
+
+        var paragraphs = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var selected = new SortedSet<int>();
+        var remaining = tokenLimit;
+        var closingBudget = tokenLimit * 2 / 3;
+        for (var i = paragraphs.Length - 1; i >= 0; i--)
+        {
+            var size = _tokenCounter.CountTokens(paragraphs[i]) + 3;
+            if (size > closingBudget) break;
+            selected.Add(i);
+            closingBudget -= size;
+            remaining -= size;
+        }
+
+        if (selected.Count == 0)
+            return TakeTail(text, tokenLimit);
+
+        var terms = SearchTerms(string.Join("\n", new[] { contract.SceneGoal, contract.PlanSummary, contract.Conflict }
+            .Concat(contract.MustIncludePoints)));
+        var related = Enumerable.Range(0, selected.Min)
+            .Select(i => (Index: i, Score: terms.Count(term => paragraphs[i].Contains(term, StringComparison.OrdinalIgnoreCase))))
+            .Where(item => item.Score > 0)
+            .OrderByDescending(item => item.Score)
+            .ThenByDescending(item => item.Index);
+        foreach (var item in related)
+        {
+            var size = _tokenCounter.CountTokens(paragraphs[item.Index]) + 3;
+            if (size > remaining) continue;
+            selected.Add(item.Index);
+            remaining -= size;
+        }
+
+        var snippets = new List<string>();
+        var previousIndex = -1;
+        foreach (var index in selected)
+        {
+            if (index > previousIndex + 1) snippets.Add("…");
+            snippets.Add(paragraphs[index]);
+            previousIndex = index;
+        }
+        return string.Join("\n\n", snippets);
+    }
+
+    private string TakeTail(string text, int tokenLimit)
+    {
+        var low = 0;
+        var high = text.Length;
+        while (low < high)
+        {
+            var position = low + (high - low) / 2;
+            if (_tokenCounter.CountTokens(text[position..]) > tokenLimit) low = position + 1;
+            else high = position;
+        }
+
+        if (low < text.Length && char.IsLowSurrogate(text[low])) low++;
+        return text[low..].TrimStart();
+    }
+
+    private static HashSet<string> SearchTerms(string plan)
+    {
+        var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match run in SearchRuns().Matches(plan))
+        {
+            if (char.IsAscii(run.Value[0])) terms.Add(run.Value);
+            else
+            {
+                for (var i = 0; i < run.Length - 1; i++)
+                    terms.Add(run.Value.Substring(i, 2));
+            }
+        }
+        return terms;
+    }
+
+    [GeneratedRegex(@"[\u3400-\u9FFF]{2,}|[A-Za-z0-9]{3,}")]
+    private static partial Regex SearchRuns();
 
     private static string BuildOutlineSummary(StoryOutline outline)
     {

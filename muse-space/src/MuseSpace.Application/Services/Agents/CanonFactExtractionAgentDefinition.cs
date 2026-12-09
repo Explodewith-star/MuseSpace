@@ -30,7 +30,6 @@ public static class CanonFactExtractionAgentDefinition
                   "factKey": "短而稳定的 key，例：Relationship:A-B、Identity:A、LifeStatus:A、UniqueEvent:proposal:A-B",
                   "factValue": "Engaged | Married | Broken | Exposed | Hidden | Alive | Dead | Awakened | Happened …",
                   "confidence": 0.0~1.0,
-                  "isLocked": true|false,
                   "notes": "出处片段，1 句话"
                 }
               ],
@@ -58,15 +57,14 @@ public static class CanonFactExtractionAgentDefinition
                - 渐进过程中的阶段描述（"逐渐冷漠"、"越来越信任"、"慢慢放弃"等）。
                以上内容属于事件流，由 ChapterEventExtraction 负责记录；Canon Ledger 只记录客观、可核查、已完成的终态事实。
 
-            isLocked 锁定标准（严格执行）：
-            满足以下任意一条，设 isLocked=true（自动生效，直接参与后续章节生成上下文）：
+            重点核对下列有正文依据的事实。输出是供作者确认的候选，锁定只由作者操作：
             - LifeStatus：角色死亡 / 确认失踪 / 确认复活，正文有直接描写，非预告或回忆。
             - Identity：角色身份被明确揭露、记忆被明确恢复或抹除，正文有直接描写。
             - Relationship：双方当面完成的关键关系节点（当面求婚/订婚/退婚/决裂宣言），场景完整描写。
             - UniqueEvent：不可逆事件已在正文中完整发生（非预告、非闪回）。
             - WorldState：世界级设定变化（封印解除/力量觉醒），正文直接描写。
 
-            以下情况必须设 isLocked=false（留待人工确认，不自动参与后续章节生成）：
+            以下情况不能作为客观事实：
             - 情感或心理变化（"开始喜欢"、"产生怀疑"、"逐渐信任"等主观推测）。
             - 关系由第三方转述、回忆或暗示，非当事双方当面确认。
             - 事件只有预兆或铺垫，尚未完整发生。

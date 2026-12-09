@@ -52,6 +52,12 @@ public sealed class DraftPipelineContext
     /// <summary>渲染后的 User Prompt（由 PromptCompileStep 设置）</summary>
     public string? RenderedUserPrompt { get; set; }
 
+    /// <summary>Evidence selected for both drafting and every review or repair of this candidate.</summary>
+    public string? ReviewContext { get; set; }
+
+    public int WriterInputTokens { get; set; }
+    public int WriterOutputTokens { get; set; }
+
     // ── 草稿输出 ──
 
     /// <summary>LLM 生成的草稿正文</summary>
@@ -72,7 +78,7 @@ public sealed class DraftPipelineContext
     public int RepairRounds { get; set; }
 
     /// <summary>最大修复轮次</summary>
-    public int MaxRepairRounds { get; set; } = 2;
+    public int MaxRepairRounds { get; set; } = 1;
 
     // ── 诊断 ──
 

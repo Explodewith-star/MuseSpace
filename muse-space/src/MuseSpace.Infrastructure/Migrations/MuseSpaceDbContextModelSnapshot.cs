@@ -277,6 +277,7 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<bool>("IsLocked")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
 
                     b.Property<string>("Notes")
@@ -287,6 +288,10 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<Guid?>("SourceChapterId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("SourceTextHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("StoryOutlineId")
                         .HasColumnType("uuid");
@@ -580,6 +585,10 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<int>("Order")
                         .HasColumnType("integer");
+
+                    b.Property<string>("SourceTextHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("StoryOutlineId")
                         .HasColumnType("uuid");

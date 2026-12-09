@@ -36,6 +36,8 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
 
         var result = await _llmClient.ChatAsync(
             context.RenderedSystemPrompt, context.RenderedUserPrompt, ct);
+        if (result.InputTokens > 0) context.WriterInputTokens = result.InputTokens;
+        context.WriterOutputTokens = result.OutputTokens;
 
         if (string.IsNullOrWhiteSpace(result.Content))
         {

@@ -35,7 +35,8 @@ public sealed class FileSystemPromptTemplateProvider : IPromptTemplateProvider
 
         foreach (var line in content.Split('\n'))
         {
-            var match = Regex.Match(line.Trim(), @"^##\s+(\w+)\s*$");
+            var match = Regex.Match(line.Trim(), @"^##\s+(system|instruction|context|output_format)\s*$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (match.Success)
             {
                 if (!string.IsNullOrEmpty(currentSection))

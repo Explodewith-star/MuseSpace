@@ -7,6 +7,8 @@ public interface IChapterRepository
     Task<List<Chapter>> GetByProjectAsync(Guid projectId, CancellationToken cancellationToken = default);
     Task<List<Chapter>> GetByOutlineAsync(Guid projectId, Guid outlineId, CancellationToken cancellationToken = default);
     Task<Chapter?> GetByIdAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default);
+    Task<Chapter?> GetSnapshotAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
+        => GetByIdAsync(projectId, chapterId, cancellationToken);
     Task SaveAsync(Guid projectId, Chapter chapter, CancellationToken cancellationToken = default);
     Task DeleteAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default);
     /// <summary>批量删除指定 ID 的章节（级联删除关联 Scene）。</summary>

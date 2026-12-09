@@ -133,6 +133,8 @@ public sealed class ChapterDraftRevisionJob
             {
                 chapter.DraftText = result.Output;
                 chapter.DraftSummary = null;
+                chapter.ContractSnapshot = null;
+                chapter.LastDraftTaskId = null;
             }
             await _chapterRepo.SaveAsync(projectId, chapter);
 

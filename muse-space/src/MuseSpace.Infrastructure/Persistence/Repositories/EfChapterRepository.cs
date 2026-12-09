@@ -53,6 +53,10 @@ public sealed class EfChapterRepository : IChapterRepository
         return chapter;
     }
 
+    public Task<Chapter?> GetSnapshotAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
+        => _db.Chapters.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == chapterId && c.StoryProjectId == projectId, cancellationToken);
+
     public async Task SaveAsync(Guid projectId, Chapter chapter, CancellationToken cancellationToken = default)
     {
         chapter.StoryProjectId = projectId;

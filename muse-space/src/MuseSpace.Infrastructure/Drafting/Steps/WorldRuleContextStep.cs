@@ -22,45 +22,29 @@ public sealed class WorldRuleContextStep : IDraftPipelineStep
         _logger = logger;
     }
 
-    public bool ShouldExecute(DraftPipelineContext context)
-    {
-        // 纯日常章节不注入任何世界规则
-        var level = context.Contract?.AllowedRevealLevel;
-        return level is null or > ChapterRevealLevel.DailyOnly;
-    }
-
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
         var contract = context.Contract!;
         var rules = await _worldRuleRepo.GetByProjectAsync(contract.ProjectId, ct);
 
-        // 原创模式排除原著提取的规则
-        if (contract.GenerationMode == GenerationMode.Original)
-            rules = rules.Where(r => r.SourceNovelId == null).ToList();
-
-        List<string> worldRuleLines;
+        rules = rules.Where(r => r.SourceNovelId is null
+            || (contract.GenerationMode != GenerationMode.Original && r.SourceNovelId == contract.SourceNovelId))
+            .OrderByDescending(r => r.Priority)
+            .ToList();
+        var hardRules = rules.Where(r => r.IsHardConstraint);
+        var softRules = rules.Where(r => !r.IsHardConstraint);
         var revealLevel = contract.AllowedRevealLevel;
 
-        if (revealLevel == ChapterRevealLevel.ForeshadowOnly)
+        if (revealLevel is ChapterRevealLevel.DailyOnly or ChapterRevealLevel.ForeshadowOnly)
         {
-            // 铺垫章节：仅保留社会/日常类规则
             var allowedCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 { "社会制度", "社会", "制度", "日常", "组织", "地理", "历史" };
-            worldRuleLines = rules
-                .Where(r => r.Category is not null && allowedCategories.Contains(r.Category))
-                .OrderByDescending(r => r.Priority)
-                .Take(4)
-                .Select(r => $"[{r.Category}] {r.Title}：{r.Description}")
-                .ToList();
+            softRules = softRules.Where(r => r.Category is not null && allowedCategories.Contains(r.Category));
         }
-        else
-        {
-            worldRuleLines = rules
-                .OrderByDescending(r => r.Priority)
-                .Take(8)
-                .Select(r => $"[{r.Category ?? "通用"}]{(r.IsHardConstraint ? "【强制】" : "")} {r.Title}：{r.Description}")
-                .ToList();
-        }
+
+        var worldRuleLines = hardRules.Concat(softRules.Take(revealLevel <= ChapterRevealLevel.ForeshadowOnly ? 4 : 8))
+            .Select(r => $"[{r.Category ?? "通用"}]{(r.IsHardConstraint ? "【强制】" : "")} {r.Title}：{r.Description}")
+            .ToList();
 
         context.PromptVariables["world_rules"] = string.Join("\n", worldRuleLines);
         _logger.LogDebug("世界规则注入: {Count} 条, 揭示等级={Level}", worldRuleLines.Count, revealLevel);

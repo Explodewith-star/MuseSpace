@@ -383,6 +383,7 @@ public class MuseSpaceDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.EventType).HasMaxLength(60).IsRequired();
             entity.Property(e => e.EventText).HasColumnType("text").IsRequired();
+            entity.Property(e => e.SourceTextHash).HasMaxLength(64);
             entity.Property(e => e.ActorCharacterIds).HasColumnType("uuid[]").IsRequired(false);
             entity.Property(e => e.TargetCharacterIds).HasColumnType("uuid[]").IsRequired(false);
             entity.Property(e => e.Location).HasMaxLength(200);
@@ -410,6 +411,8 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.FactType).HasMaxLength(60).IsRequired();
             entity.Property(e => e.FactKey).HasMaxLength(300).IsRequired();
             entity.Property(e => e.FactValue).HasMaxLength(500).IsRequired();
+            entity.Property(e => e.SourceTextHash).HasMaxLength(64);
+            entity.Property(e => e.IsLocked).IsConcurrencyToken();
             entity.Property(e => e.Notes).HasColumnType("text");
             entity.HasIndex(e => e.StoryProjectId);
             entity.HasIndex(e => e.StoryOutlineId);

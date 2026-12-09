@@ -73,11 +73,13 @@ public sealed class ChapterEventExtractionJob
         try
         {
             var chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId);
-            if (chapter is null || string.IsNullOrWhiteSpace(chapter.DraftText))
+            var text = chapter is null ? null : ChapterStoryText.GetCurrent(chapter);
+            if (chapter is null || string.IsNullOrWhiteSpace(text))
             {
-                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
+                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无正文");
                 return false;
             }
+            var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
             var charsText = characters.Count == 0
@@ -91,7 +93,7 @@ public sealed class ChapterEventExtractionJob
 
                 ## 待分析章节正文（第 {{chapter.Number}} 章 {{chapter.Title}}）
 
-                {{chapter.DraftText}}
+                {{text}}
                 """;
 
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
@@ -125,6 +127,7 @@ public sealed class ChapterEventExtractionJob
                     StoryProjectId = projectId,
                     StoryOutlineId = chapter.StoryOutlineId,
                     ChapterId = chapterId,
+                    SourceTextHash = sourceTextHash,
                     Order = e.Order > 0 ? e.Order : idx + 1,
                     EventType = e.EventType!.Trim(),
                     EventText = e.EventText!.Trim(),
@@ -136,6 +139,14 @@ public sealed class ChapterEventExtractionJob
                     IsIrreversible = e.IsIrreversible,
                 })
                 .ToList();
+
+            var current = await _chapterRepo.GetSnapshotAsync(projectId, chapterId);
+            if (current is null || current.StoryOutlineId != chapter.StoryOutlineId
+                || !ChapterStoryText.Matches(current, sourceTextHash))
+            {
+                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "正文已更新，旧版本的事件未写入");
+                return false;
+            }
 
             await _eventRepo.ReplaceForChapterAsync(projectId, chapterId, entities);
 

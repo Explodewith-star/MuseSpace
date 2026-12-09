@@ -466,6 +466,16 @@ const validationLabels: Record<string, string> = {
             <span class="field-label">创作模式</span>
             <AppBadge size="sm" variant="default">{{ MODE_LABELS[outline.mode] }}</AppBadge>
           </div>
+          <div v-if="chapter.draftContinuation" class="mode-panel__head">
+            <span class="field-label">草稿承接依据</span>
+            <strong>
+              第 {{ chapter.draftContinuation.number }} 章
+              {{ chapter.draftContinuation.title }} · {{ chapter.draftContinuation.isFinal ? '定稿' : '草稿' }}
+            </strong>
+          </div>
+          <p v-if="chapter.draftContinuation?.hasChanged" class="draft-error">
+            前章依据已变更。重新生成时将使用当前可用正文。
+          </p>
           <div class="mode-panel__summary">
             <span v-if="outline?.outlineSummary">{{ outline.outlineSummary }}</span>
             <span v-else-if="outline?.branchTopic">{{ outline.branchTopic }}</span>

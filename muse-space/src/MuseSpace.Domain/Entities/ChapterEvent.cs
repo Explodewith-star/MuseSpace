@@ -42,6 +42,9 @@ public class ChapterEvent
     /// </summary>
     public bool IsIrreversible { get; set; }
 
+    /// <summary>Fingerprint of the chapter text used by automatic extraction.</summary>
+    public string? SourceTextHash { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

@@ -180,11 +180,16 @@ public sealed class ChapterDraftJob(
                 StoryProjectId = projectId,
                 TaskType = "chapter-draft",
                 SkillName = "DraftPipeline",
-                PromptVersion = "RE-v1",
+                PromptVersion = "RE-v2",
                 ModelName = selector.ActiveModel ?? "default",
                 DurationMs = result.StepTimings.Values.Sum(),
                 Success = true,
-                InputPreview = (result.RenderedUserPrompt ?? string.Empty)[..Math.Min(2000, result.RenderedUserPrompt?.Length ?? 0)],
+                InputPreview = result.Contract?.ContinuationSource is { } source
+                    ? $"Continuation chapter {source.ChapterId}, final={source.IsFinal}, text hash={source.TextHash}"
+                    : null,
+                InputTokens = result.WriterInputTokens,
+                OutputTokens = result.WriterOutputTokens,
+                TotalTokens = result.WriterInputTokens + result.WriterOutputTokens,
                 OutputPreview = (result.DraftText ?? string.Empty)[..Math.Min(500, result.DraftText?.Length ?? 0)],
             });
         }

@@ -32,6 +32,9 @@ public class CanonFact
     /// <summary>事实首次成立的章节（手动创建时可为空）。</summary>
     public Guid? SourceChapterId { get; set; }
 
+    /// <summary>Fingerprint of the chapter text used by automatic extraction.</summary>
+    public string? SourceTextHash { get; set; }
+
     /// <summary>置信度（0-1，AI 抽取时填，手动创建时为 1）。</summary>
     public double Confidence { get; set; } = 1.0;
 

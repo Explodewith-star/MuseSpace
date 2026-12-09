@@ -54,4 +54,9 @@ public sealed record ChapterContract
     // ── 创作引导摘要 ──
     public string? CreativeContext { get; init; }
     public string? ProjectGenre { get; init; }
+
+    public ChapterContinuationSource? ContinuationSource { get; init; }
 }
+
+public sealed record ChapterContinuationSource(
+    Guid ChapterId, Guid OutlineId, int Number, string? Title, bool IsFinal, string TextHash);

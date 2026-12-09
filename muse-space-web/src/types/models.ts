@@ -34,6 +34,13 @@ export interface ChapterResponse {
   allowedRevealLevel?: number
   draftText?: string
   draftSummary?: string
+  draftContinuation?: {
+    chapterId: string
+    number: number
+    title?: string | null
+    isFinal: boolean
+    hasChanged: boolean
+  } | null
   finalText?: string
   conflict?: string
   emotionCurve?: string

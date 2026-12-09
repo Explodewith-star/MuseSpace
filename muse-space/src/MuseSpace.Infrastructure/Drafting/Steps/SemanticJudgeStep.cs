@@ -27,7 +27,7 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
 
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
-        var verdict = await _judge.JudgeAsync(context.Contract!, context.DraftText!, ct);
+        var verdict = await _judge.JudgeAsync(context.Contract!, context.DraftText!, ct, context.ReviewContext);
         context.ValidationScores = verdict.Scores;
 
         _logger.LogInformation(

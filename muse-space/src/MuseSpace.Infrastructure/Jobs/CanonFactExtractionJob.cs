@@ -34,6 +34,7 @@ public sealed class CanonFactExtractionJob
     private readonly LlmProviderSelector _selector;
     private readonly MuseSpaceDbContext _db;
     private readonly IFeatureFlagService _featureFlags;
+    private readonly IBackgroundJobClient _backgroundJobs;
     private readonly ILogger<CanonFactExtractionJob> _logger;
 
     public CanonFactExtractionJob(
@@ -46,6 +47,7 @@ public sealed class CanonFactExtractionJob
         LlmProviderSelector selector,
         MuseSpaceDbContext db,
         IFeatureFlagService featureFlags,
+        IBackgroundJobClient backgroundJobs,
         ILogger<CanonFactExtractionJob> logger)
     {
         _agentRunner = agentRunner;
@@ -57,6 +59,7 @@ public sealed class CanonFactExtractionJob
         _selector = selector;
         _db = db;
         _featureFlags = featureFlags;
+        _backgroundJobs = backgroundJobs;
         _logger = logger;
     }
 
@@ -73,18 +76,27 @@ public sealed class CanonFactExtractionJob
         try
         {
             var chapter = await _chapterRepo.GetByIdAsync(projectId, chapterId);
-            if (chapter is null || string.IsNullOrWhiteSpace(chapter.DraftText))
+            var text = chapter is null ? null : ChapterStoryText.GetCurrent(chapter);
+            if (chapter is null || string.IsNullOrWhiteSpace(text))
             {
-                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
+                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无正文");
                 return false;
             }
+            var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
             var charsText = characters.Count == 0
                 ? "（暂无角色）"
                 : string.Join("\n", characters.Select(c => $"- {c.Id} | {c.Name}"));
 
-            var existingFacts = await _factRepo.GetActiveByOutlineAsync(projectId, chapter.StoryOutlineId);
+            var chapters = (await _chapterRepo.GetByOutlineAsync(projectId, chapter.StoryOutlineId))
+                .ToDictionary(item => item.Id);
+            var existingFacts = (await _factRepo.GetActiveByOutlineAsync(projectId, chapter.StoryOutlineId))
+                .Where(fact => !fact.SourceChapterId.HasValue
+                    || (chapters.TryGetValue(fact.SourceChapterId.Value, out var source)
+                        && source.Number <= chapter.Number
+                        && (fact.IsLocked || ChapterStoryText.Matches(source, fact.SourceTextHash))))
+                .ToList();
             var factsText = existingFacts.Count == 0
                 ? "（暂无）"
                 : string.Join("\n", existingFacts.Select(f =>
@@ -101,7 +113,7 @@ public sealed class CanonFactExtractionJob
 
                 ## 待分析章节正文（第 {{chapter.Number}} 章 {{chapter.Title}}）
 
-                {{chapter.DraftText}}
+                {{text}}
                 """;
 
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
@@ -125,6 +137,14 @@ public sealed class CanonFactExtractionJob
                 return false;
             }
 
+            var current = await _chapterRepo.GetSnapshotAsync(projectId, chapterId);
+            if (current is null || current.StoryOutlineId != chapter.StoryOutlineId || current.Number != chapter.Number
+                || !ChapterStoryText.Matches(current, sourceTextHash))
+            {
+                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "正文已更新，旧版本的事实未写入");
+                return false;
+            }
+
             // RE S4-5: 模糊角色名匹配
             var charList = characters.ToList();
 
@@ -140,6 +160,12 @@ public sealed class CanonFactExtractionJob
 
                 var existing = await _factRepo.GetByKeyAsync(
                     projectId, chapter.StoryOutlineId, f.FactType!, f.FactKey!);
+                if (existing is { IsLocked: true }
+                    || (existing?.SourceChapterId is Guid existingSourceId
+                        && chapters.TryGetValue(existingSourceId, out var existingSource)
+                        && existingSource.Number > chapter.Number))
+                    continue;
+
                 if (existing is null)
                 {
                     await _factRepo.AddAsync(new CanonFact
@@ -152,17 +178,20 @@ public sealed class CanonFactExtractionJob
                         FactKey = f.FactKey!,
                         FactValue = f.FactValue!,
                         SourceChapterId = chapterId,
+                        SourceTextHash = sourceTextHash,
                         Confidence = Math.Clamp(f.Confidence ?? 1.0, 0.0, 1.0),
-                        IsLocked = f.IsLocked ?? false, // 默认不锁定，由 Agent 按锁定标准显式判断
                         Notes = f.Notes,
                     });
                     created++;
                 }
-                else if (!string.Equals(existing.FactValue, f.FactValue, StringComparison.Ordinal))
+                else if (!string.Equals(existing.FactValue, f.FactValue, StringComparison.Ordinal)
+                    || existing.InvalidatedByChapterId.HasValue
+                    || (existing.SourceChapterId == chapterId && existing.SourceTextHash != sourceTextHash))
                 {
                     existing.FactValue = f.FactValue!;
                     existing.SourceChapterId = chapterId;
-                    if (f.IsLocked is not null) existing.IsLocked = f.IsLocked.Value;
+                    existing.SourceTextHash = sourceTextHash;
+                    existing.InvalidatedByChapterId = null;
                     if (f.Confidence is not null) existing.Confidence = Math.Clamp(f.Confidence.Value, 0.0, 1.0);
                     if (!string.IsNullOrWhiteSpace(f.Notes)) existing.Notes = f.Notes;
                     await _factRepo.UpdateAsync(existing);
@@ -174,8 +203,10 @@ public sealed class CanonFactExtractionJob
             foreach (var inv in output.Invalidations ?? new List<InvalidationItem>())
             {
                 if (string.IsNullOrWhiteSpace(inv.FactKey)) continue;
-                var match = existingFacts.FirstOrDefault(x => x.FactKey == inv.FactKey);
-                if (match is null || match.IsLocked) continue;
+                var priorFact = existingFacts.FirstOrDefault(x => x.FactKey == inv.FactKey);
+                if (priorFact is null || priorFact.IsLocked) continue;
+                var match = await _factRepo.GetByKeyAsync(projectId, chapter.StoryOutlineId, priorFact.FactType, priorFact.FactKey);
+                if (match is null || match.IsLocked || match.UpdatedAt != priorFact.UpdatedAt) continue;
                 match.InvalidatedByChapterId = chapterId;
                 if (!string.IsNullOrWhiteSpace(inv.Reason)) match.Notes = inv.Reason;
                 await _factRepo.UpdateAsync(match);
@@ -212,7 +243,7 @@ public sealed class CanonFactExtractionJob
                 chapterId, created, updated, invalidated);
 
             // 抽取完成后进行 Canon 冲突检测
-            BackgroundJob.Enqueue<CanonConflictCheckJob>(
+            _backgroundJobs.Enqueue<CanonConflictCheckJob>(
                 j => j.ExecuteAsync(projectId, chapterId, userId));
 
             return true;
@@ -254,7 +285,6 @@ public sealed class CanonFactExtractionJob
         public string? FactKey { get; set; }
         public string? FactValue { get; set; }
         public double? Confidence { get; set; }
-        public bool? IsLocked { get; set; }
         public string? Notes { get; set; }
     }
 

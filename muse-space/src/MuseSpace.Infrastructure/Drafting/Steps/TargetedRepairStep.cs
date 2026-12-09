@@ -49,9 +49,13 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 ## 章节目标和章纲概要
                 {contract.SceneGoal}
                 {contract.PlanSummary}
+                {string.Join("\n", contract.MustIncludePoints)}
 
                 ## 本章边界
                 {contract.BoundaryInstruction}
+
+                ## 同一版本的约束与证据
+                {context.ReviewContext}
 
                 ## 当前草稿
                 {context.DraftText}
@@ -66,7 +70,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
 
             context.DraftText = result.Content;
             context.DraftSummary = null;
-            var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct);
+            var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct, context.ReviewContext);
             context.ValidationScores = verdict.Scores;
             _logger.LogInformation("草稿第 {Round} 次修复后校验: passed={Passed}", context.RepairRounds, verdict.Passed);
 

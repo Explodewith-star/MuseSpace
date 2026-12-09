@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
@@ -56,6 +57,21 @@ public sealed class CommitStep : IDraftPipelineStep
             context.AbortReason = "生成期间章节已修改，请在当前版本上重试。";
             context.State = DraftState.Failed;
             return false;
+        }
+
+        if (contract.ContinuationSource is { } source)
+        {
+            var previous = await _chapterRepo.GetSnapshotAsync(contract.ProjectId, source.ChapterId, ct);
+            if (previous is null || previous.Number != source.Number || previous.StoryOutlineId != source.OutlineId
+                || !ChapterStoryText.Matches(previous, source.TextHash))
+            {
+                context.ShouldAbort = true;
+                context.RequiresReview = true;
+                context.FailureCode = "CHAPTER_CHANGED";
+                context.AbortReason = "生成期间续写依据已更新，请按前章当前正文重新生成。";
+                context.State = DraftState.Failed;
+                return false;
+            }
         }
 
         chapter.DraftText = context.DraftText;

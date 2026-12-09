@@ -42,16 +42,14 @@ public sealed class FactContextStep : IDraftPipelineStep
         var chapters = await _chapterRepo.GetByOutlineAsync(contract.ProjectId, contract.OutlineId, ct);
         var chapterById = chapters.ToDictionary(c => c.Id, c => c);
         var priorChapters = chapters.Where(c => c.Number < contract.ChapterNumber).ToList();
-        var priorChapterIds = priorChapters.Select(c => c.Id).ToHashSet();
-
         // ── 获取大纲范围内的活跃事实（按章节号过滤为"已发生"） ──
         var activeFacts = await _factRepo.GetActiveByOutlineAsync(
             contract.ProjectId, contract.OutlineId, ct);
-        var chapterNumberById = chapters.ToDictionary(c => c.Id, c => c.Number);
         activeFacts = activeFacts
             .Where(f => f.SourceChapterId is null
-                || (chapterNumberById.TryGetValue(f.SourceChapterId.Value, out var srcNum)
-                    && srcNum < contract.ChapterNumber))
+                || (chapterById.TryGetValue(f.SourceChapterId.Value, out var source)
+                    && source.Number < contract.ChapterNumber
+                    && (f.IsLocked || ChapterStoryText.Matches(source, f.SourceTextHash))))
             .ToList();
 
         var involvedCharIds = contract.RequiredCharacterIds;
@@ -100,9 +98,11 @@ public sealed class FactContextStep : IDraftPipelineStep
             .Take(10)
             .Select(f => $"★ {f.FactKey} 已发生（{f.FactValue}）")
             .ToList();
-        var allEvents = await _eventRepo.GetByProjectAsync(contract.ProjectId, ct);
+        var allEvents = await _eventRepo.GetIrreversibleByOutlineAsync(contract.ProjectId, contract.OutlineId, ct);
         var immutableFromEvents = allEvents
-            .Where(e => priorChapterIds.Contains(e.ChapterId) && e.IsIrreversible)
+            .Where(e => chapterById.TryGetValue(e.ChapterId, out var source)
+                && source.Number < contract.ChapterNumber
+                && ChapterStoryText.Matches(source, e.SourceTextHash))
             .OrderByDescending(e => chapterById.TryGetValue(e.ChapterId, out var ch) ? ch.Number : 0)
             .Take(10)
             .Select(e =>
@@ -119,7 +119,12 @@ public sealed class FactContextStep : IDraftPipelineStep
         var threads = await _plotThreadRepo.GetVisibleToOutlineAsync(
             contract.ProjectId, contract.OutlineId, outline?.ChainId, ct);
         context.PromptVariables["active_plot_threads"] = string.Join("\n",
-            threads.Take(10).Select(t => $"[{t.Importance ?? "Medium"}] {t.Title}：{t.Description ?? ""}"));
+            threads
+                .Where(t => t.PlantedInChapterId is not Guid plantedId
+                    || !chapterById.TryGetValue(plantedId, out var planted)
+                    || planted.Number <= contract.ChapterNumber)
+                .Take(10)
+                .Select(t => $"[{t.Importance ?? "Medium"}] {t.Title}：{t.Description ?? ""}"));
 
         _logger.LogDebug("事实层注入: states={States}, soft={Soft}, immutable={Immut}, threads={Threads}",
             stateTypeFacts.Count, softFacts.Count,
