@@ -10,9 +10,9 @@
 
 | 项目 | 内容 |
 |---|---|
-| 服务器 | 腾讯云 CVM，`152.136.11.140`，Ubuntu 24.04，x86_64，主机名 `VM-0-14-ubuntu` |
+| 服务器 | 腾讯云**轻量应用服务器**（Lighthouse，北京，实例名 `Docker CE-8q1o`，4C4G/40G，**2027-04-20 到期**），`152.136.11.140`，Ubuntu 24.04，x86_64，主机名 `VM-0-14-ubuntu` |
 | 登录 | `ssh ubuntu@152.136.11.140`（**密码登录**，未配置免密密钥） |
-| 访问地址 | `http://152.136.11.140`（80 端口，前端 Nginx 容器，`/api` 反代到后端） |
+| 访问地址 | **`https://152.136.11.140`**（前端 Nginx 容器，`/api`、`/hubs` 反代到后端）。`http://` 会自动 301 跳转到 https；证书是 Let's Encrypt **IP 证书**（浏览器可信，6 天有效期，自动续期，见 [第 6 节](#6-https-证书)） |
 | 代码仓库 | `https://github.com/Explodewith-star/MuseSpace`（服务器用 **HTTPS** 克隆，公开仓库，拉代码无需凭据） |
 | 镜像仓库 | `ghcr.io/explodewith-star/musespace-api`、`musespace-web`（**私有**，服务器必须登录才能拉） |
 | 构建方式 | push 到 `main` → GitHub Actions 构建并推送镜像。**CI 不会自动部署**，服务器要手动更新 |
@@ -24,9 +24,9 @@
         服务器（经代理拉取）◄──────────────────────┘
         ~/musespace/code/muse-space/deployment
         ├─ musespace-api  (:8080，仅容器网络内部)
-        └─ musespace-web  (:80 对外)
+        └─ musespace-web  (:80 跳转 / :443 对外)
                  │
-                 └──► PostgreSQL musespace_dev（见第 6 节）
+                 └──► PostgreSQL musespace_dev（见第 7 节）
 ```
 
 ---
@@ -67,10 +67,14 @@ Git 仓库根目录是 `~/musespace/code`，与本地仓库结构一致。
 │   │   └── deployment/            # ★ 部署目录，docker compose 命令都在这里执行
 │   │       ├── docker-compose.yml
 │   │       ├── .env               # 运行配置（仅服务器，不入库）
-│   │       └── logs/              # 后端日志（root 属主，清理需 sudo）
+│   │       ├── logs/              # 后端日志（root 属主，清理需 sudo）
+│   │       ├── certs/             # HTTPS 证书与私钥（certbot 自动写入，不入库）
+│   │       ├── acme-webroot/      # Let's Encrypt 验证文件目录（不入库）
+│   │       └── https/             # 证书申请 / 续期脚本（见第 6 节）
 │   └── muse-space-web/
 ├── backup-<时间戳>/               # 2026-12-08 迁移前的旧部署目录备份，确认无误后可删
 ~/mihomo/                          # 代理程序与配置（见第 5 节）
+/opt/certbot/                      # certbot（独立 venv）；证书原件在 /etc/letsencrypt/
 ```
 
 > 旧结构 `~/musespace/code/muse-space/muse-space/`（手工放置、未纳入 git）已于 2026-12-08 废弃并删除。
@@ -129,12 +133,16 @@ docker compose up -d --no-build --pull never --no-deps api web
 cd ~/musespace/code/muse-space/deployment
 docker compose ps                                   # 两个容器都是 Up
 docker logs musespace-api --since 3m 2>&1 | grep -E 'ERR|Migration'
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/               # 期望 200
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/api/projects    # 期望 200
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/               # 期望 200（-k：本机回环地址和证书里的 IP 不匹配）
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/api/projects    # 期望 200
+curl -s  -o /dev/null -w '%{http_code}\n' http://127.0.0.1/                  # 期望 301（跳转 HTTPS）
+# 在任意机器上做真实证书校验（不要加 -k）：
+curl -sI https://152.136.11.140/ | head -1
 ```
 
 - 启动时会自动执行数据迁移，成功会看到 `[Migration] <版本号> applied`；失败会看到 `[WRN] ... Skipped ...`，需要排查。
 - `/api/health` **不存在**，返回 404 是正常的，不要拿它判断健康。
+- 更新 `web` 镜像时，**浏览器里已打开的旧页面**（还是 `http://`）的 SignalR 请求会被 301，刷新页面即可。
 
 ---
 
@@ -206,7 +214,61 @@ pkill -x mihomo; nohup ./mihomo -d ~/mihomo > mihomo.log 2>&1 &
 
 ---
 
-## 6. 数据库
+## 6. HTTPS 证书
+
+### 现状
+
+| 项目 | 内容 |
+|---|---|
+| 入口 | 前端容器 `musespace-web` 的 Nginx 监听 80 和 443：443 提供站点，80 只用于证书验证并把其余请求 301 到 HTTPS |
+| 证书 | **Let's Encrypt IP 证书**（没有域名，直接给 IP `152.136.11.140` 签发），浏览器可信，无警告 |
+| 有效期 | **约 6 天**（IP 证书只能是 6 天的 `shortlived` 配置），所以**必须依赖自动续期** |
+| 签发工具 | certbot ≥ 5.4，装在独立 venv `/opt/certbot`（Ubuntu 自带的版本太老，不支持 IP 证书） |
+| 验证方式 | HTTP-01：Let's Encrypt 从公网访问本机 80 端口的 `/.well-known/acme-challenge/`，文件放在 `deployment/acme-webroot/`（挂载进 Nginx 容器） |
+| 证书位置 | 原件 `/etc/letsencrypt/live/musespace-ip/`；Nginx 实际读取的是复制到 `deployment/certs/{fullchain,privkey}.pem` 的副本 |
+| 自动续期 | systemd timer `musespace-certbot-renew.timer`，每天 03:00、15:00（随机延迟 ≤30 分钟）执行 `certbot renew`；续期成功后由 `https/certbot-deploy-hook.sh` 复制证书并 `nginx -s reload` |
+| 防火墙 | 腾讯云轻量防火墙已放行 TCP 80 / 443（全部 IPv4），无需再改 |
+| 临时证书 | 容器启动时如果 `certs/` 里没有证书，会自动生成一张自签名临时证书，保证 Nginx 能启动（浏览器会警告），之后由 certbot 的真实证书覆盖 |
+
+相关文件：`muse-space-web/nginx.conf`、`muse-space-web/docker/40-selfsigned-cert.sh`、`muse-space/deployment/docker-compose.yml`、`muse-space/deployment/https/`。
+
+### 日常检查
+
+```bash
+# 证书到期时间（服务器上）
+sudo /opt/certbot/bin/certbot certificates
+# 定时器是否在跑、下次触发时间
+systemctl list-timers musespace-certbot-renew.timer --no-pager
+# 最近一次续期日志
+sudo tail -n 30 /var/log/letsencrypt/letsencrypt.log
+# 模拟续期（不会真的签发）
+sudo /opt/certbot/bin/certbot renew --dry-run
+# 从外部检查证书到期时间
+echo | openssl s_client -connect 152.136.11.140:443 2>/dev/null | openssl x509 -noout -dates
+```
+
+### 手动续期 / 重新签发
+
+```bash
+# 强制续期一次（比如定时器出问题时）
+sudo HTTPS_PROXY=http://127.0.0.1:7890 /opt/certbot/bin/certbot renew --force-renewal
+```
+
+- 续期时 certbot 访问 Let's Encrypt API 走本机代理（定时器的 service 里已带上 `HTTPS_PROXY`），验证请求则是 Let's Encrypt 直接访问本机 80 端口，**不经过代理**。
+- 首次部署 / 服务器重装：确认 80 端口通且 `musespace-web` 已用带 443 的新镜像运行后，执行
+  `cd ~/musespace/code/muse-space/deployment/https && sudo PUBLIC_IP=152.136.11.140 PROXY=http://127.0.0.1:7890 sh setup-https.sh`，脚本会安装 certbot、签发证书并启用续期定时器。
+- 服务器上的 pip 默认指向腾讯云内网镜像，经代理访问不通；`setup-https.sh` 在指定了 `PROXY` 时会改用 `pypi.org`。
+
+### 注意事项
+
+- **IP 变了证书就失效**。证书是绑定 IP 的，换服务器 / 换公网 IP 后要重新执行 `setup-https.sh`（建议到时候一并考虑申请域名）。
+- **不要开启 HSTS**：证书只有 6 天，一旦续期出问题，HSTS 会让浏览器无法"点继续访问"，用户被彻底锁在外面。
+- 80 端口不能被占用或关掉，否则续期会失败。
+- 所有请求现在走 HTTPS 后，任何还在使用 `http://152.136.11.140/...` 的客户端（脚本、书签）会收到 301；POST 请求被 301 后会变成 GET，需要改成 `https://`。
+
+---
+
+## 7. 数据库
 
 - PostgreSQL 在**同一台服务器**上，容器名 `musespace_db`（`pgvector/pgvector:pg16`），数据库 `musespace_dev`，Hangfire 使用其中的 `hangfire` Schema。
 - 连接串在服务器 `deployment/.env` 的 `DB_CONNECTION_STRING`。
@@ -218,10 +280,13 @@ pkill -x mihomo; nohup ./mihomo -d ~/mihomo > mihomo.log 2>&1 &
 
 ---
 
-## 7. 排查速查表
+## 8. 排查速查表
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 浏览器提示证书过期 / 不安全 | 6 天证书续期失败 | 看 `sudo tail -n 50 /var/log/letsencrypt/letsencrypt.log`，确认 80 端口通、代理在运行，然后手动续期（见第 6 节） |
+| `https://` 打不开但 `http://` 正常 | `musespace-web` 没映射 443，或腾讯云防火墙没放行 443 | `docker compose ps` 看端口是否有 `443->443`；防火墙在轻量应用服务器实例的"防火墙"页 |
+| `musespace-web` 起不来，日志提示证书文件错误 | `certs/` 里的文件损坏 / 为空 | 删除 `deployment/certs/*.pem` 后重启容器，会自动生成临时证书，再执行 `certbot renew --force-renewal` |
 | `docker compose pull` 报 `denied` | 服务器 ghcr 登录 Token 过期 / 无权限 | 按 [第 2 节](#github-token-清单) 续期并 `docker login` |
 | 拉镜像 / `git pull` 极慢或卡住 | 直连境外网络慢 | 走代理，见 [第 5 节](#5-代理加速重点) |
 | 代理命令报 `connection refused` | mihomo 没在运行（服务器重启过） | 按 [第 5 节](#代理没起来--服务器重启后) 重启 |
@@ -234,10 +299,12 @@ pkill -x mihomo; nohup ./mihomo -d ~/mihomo > mihomo.log 2>&1 &
 
 ---
 
-## 8. 待改进（尚未做）
+## 9. 待改进（尚未做）
 
 - 给 mihomo 配置 systemd 服务，实现开机自启。
 - 配置 SSH 密钥免密登录，并关闭密码登录。
+- **安全风险**：腾讯云防火墙目前对**全部 IPv4** 放行了 `6286`（`musespace-PG`，PostgreSQL）以及 `3389`（Windows 远程桌面，本机是 Linux 用不到）。数据库暴露在公网，建议把 6286 的来源限制为公司网络 `69.41.68.0/24` 和本机出口 IP，并关闭 3389。注意：容器内的后端连接数据库用的是公网 IP，收紧前要确认服务器自己的访问不受影响（可改用 Docker 内网地址）。
+- 申请域名后改用普通域名证书（90 天，续期更稳，也不再绑定 IP）。
 - 把 GitHub Actions 改成构建完成后自动部署（目前需手动登录服务器）。
 - `deployment/.env` 里 `DOCKERHUB_USERNAME` 是早期遗留项，可清理。
 - ASP.NET Data Protection 密钥目录没有持久化（容器重建后会丢），目前无影响，若以后依赖它加密 Cookie 需挂载卷。
