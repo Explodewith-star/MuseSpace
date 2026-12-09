@@ -32,7 +32,14 @@ if [ ! -x "$VENV/bin/certbot" ]; then
     apt-get install -y python3-venv
     python3 -m venv "$VENV"
 fi
-"$VENV/bin/pip" install --quiet --upgrade 'certbot>=5.4'
+# 服务器默认的 pip 源是腾讯云内网镜像（mirrors.tencentyun.com），经代理访问不通；
+# 指定了代理时改用官方源，没指定代理就沿用默认镜像。
+PIP_INDEX_ARGS=""
+if [ -n "$PROXY" ]; then
+    PIP_INDEX_ARGS="--index-url https://pypi.org/simple"
+fi
+# shellcheck disable=SC2086
+"$VENV/bin/pip" install --quiet --upgrade $PIP_INDEX_ARGS 'certbot>=5.4'
 "$VENV/bin/certbot" --version
 
 # 2) 申请证书（IP 证书只能用 shortlived 配置，有效期约 6 天）
