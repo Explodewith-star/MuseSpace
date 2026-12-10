@@ -158,10 +158,11 @@ export interface ChapterDraftTrace {
   structuralIssues: string[]
   reviews: {
     round: number
+    attempt?: number
     status: string
     overallScore?: number
     scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
-    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[] }[]
     evidence?: string
     repairInstruction?: string
     systemPrompt: string

@@ -42,7 +42,7 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             return true;
         }
 
-        if (verdict.Scores.Count > 0 && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
+        if (!verdict.ReviewUnavailable && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
         {
             // 可修复范围 → 交给 TargetedRepairStep 处理
             context.ValidationIssues.Add($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim());
@@ -54,8 +54,8 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
 
         // 严重违规 → 拒绝
         context.ShouldAbort = true;
-        context.RequiresReview = verdict.Scores.Count > 0;
-        context.FailureCode = context.RequiresReview ? "VALIDATION_REJECTED" : "VALIDATION_UNAVAILABLE";
+        context.RequiresReview = true;
+        context.FailureCode = verdict.ReviewUnavailable ? "VALIDATION_UNAVAILABLE" : "VALIDATION_REJECTED";
         context.AbortReason = verdict.ViolationEvidence ?? "草稿与章节计划不一致";
         context.State = DraftState.Failed;
         _logger.LogWarning("草稿被拒绝: {Reason}", context.AbortReason);

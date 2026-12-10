@@ -121,6 +121,7 @@ public sealed class ChapterDraftValidationTests
     {
         var llm = new ScriptedClient(
             """{"scores":{"goal_adherence":0.9}}""",
+            """{"scores":{"goal_adherence":0.9}}""",
             """{"accurate":false,"corrected":""}""");
         var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
         var grounder = new DraftSummaryGrounder(llm, NullLogger<DraftSummaryGrounder>.Instance);
@@ -219,12 +220,13 @@ public sealed class ChapterDraftValidationTests
         Assert.Contains(context.Trace.Materials, item => item.Label == "别处发生的事件" && item.Reason == "属于其他大纲");
         Assert.Contains(context.Trace.Materials, item => item.Label == "链内伏笔" && item.Reason == "当前大纲未关联故事链");
 
-        var llm = new ScriptedClient(Accepted);
+        var llm = new ScriptedClient(Accepted, Accepted);
         var verdict = await new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance)
             .JudgeAsync(context.Contract, "周老八挑起扁担，因为怕别人抢走儿子的木牌。", ct, context.ReviewContext);
         Assert.False(verdict.Passed);
         Assert.Contains(verdict.Scores, score => score.DimensionName == "must_include_points" && score.IsBlocker);
-        Assert.Contains("祠堂刚死了一个人", Assert.Single(llm.Prompts));
+        Assert.Equal(2, llm.Prompts.Count);
+        Assert.All(llm.Prompts, prompt => Assert.Contains("祠堂刚死了一个人", prompt));
         Assert.Contains("第一次借力损失体温", verdict.ViolationEvidence);
         Assert.All(verdict.MustIncludeChecks, point => Assert.Null(point.Met));
         Assert.DoesNotContain("旧稿中的货船", llm.Prompts[0]);
@@ -240,7 +242,7 @@ public sealed class ChapterDraftValidationTests
             """;
         var discontinuous = accepted.Replace("\"continuity\":0.9", "\"continuity\":0.2", StringComparison.Ordinal);
         var unsupported = accepted.Replace("老人读出了灵位上自己的名字", "木牌上写着儿子的名字", StringComparison.Ordinal);
-        var judge = new SemanticJudge(new ScriptedClient(discontinuous, unsupported, accepted), NullLogger<SemanticJudge>.Instance);
+        var judge = new SemanticJudge(new ScriptedClient(discontinuous, unsupported, unsupported, accepted), NullLogger<SemanticJudge>.Instance);
         var contract = new ChapterContract
         {
             MustIncludePoints = ["老人认出自己的灵位"],
@@ -258,6 +260,81 @@ public sealed class ChapterDraftValidationTests
         Assert.True(point.Met);
         Assert.False(point.EvidenceFound);
         Assert.True((await judge.JudgeAsync(contract, draft, ct)).Passed);
+    }
+
+    [Theory]
+    [InlineData("[\"交班的人递来布包\",\"领取栏上的勾还没干\"]", true)]
+    [InlineData("\"交班的人递来布包……领取栏上的勾还没干\"", true)]
+    [InlineData("[\"交班的人递来布包……领取栏上的勾还没干\"]", true)]
+    [InlineData("[\"领取栏上的勾还没干\",\"交班的人递来布包\"]", false)]
+    [InlineData("[\"交班的人递来布包\",\"领取栏上没有勾\"]", false)]
+    [InlineData("[\"交班的人递来布包\",42]", false)]
+    public async Task CompositeEvidenceRequiresEveryExcerptToBeVerbatimAndInOrder(string evidence, bool passes)
+    {
+        const string draft = "交班的人递来布包。沈默关上门。\n\n领取栏上的勾还没干。";
+        var response = ReviewForFirstPoint(evidence);
+        var client = new ScriptedClient(response, response);
+        var verdict = await new SemanticJudge(client, NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["交班时拿到布包，领取栏已经打勾"] },
+                draft, CancellationToken.None);
+
+        Assert.Equal(passes, verdict.Passed);
+        Assert.Equal(!passes, verdict.ReviewUnavailable);
+        Assert.Equal(passes ? 1 : 2, client.Prompts.Count);
+        if (passes)
+            Assert.Equal(new[] { "交班的人递来布包", "领取栏上的勾还没干" },
+                Assert.Single(verdict.MustIncludeChecks).EvidenceExcerpts);
+    }
+
+    [Theory]
+    [InlineData("评审输出无法解析", false)]
+    [InlineData("[\"远处有一条不存在的街道\"]", true)]
+    public async Task UnreliableReviewIsRetriedAgainstTheSameDraft(string output, bool wrapAsEvidence = false)
+    {
+        var first = wrapAsEvidence ? ReviewForFirstPoint(output) : output;
+        var client = new ScriptedClient(first, ReviewForFirstPoint("""["把布包递过来"]"""));
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
+        const string prose = "他把布包递过来。";
+        var context = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { MustIncludePoints = ["交接布包"] },
+            DraftText = prose,
+            Trace = trace,
+        };
+
+        Assert.True(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance)
+            .ExecuteAsync(context, CancellationToken.None));
+        Assert.True(context.DraftValidated);
+        Assert.Equal(prose, context.DraftText);
+        Assert.Equal(new[] { "Unavailable", "Passed" }, trace.Reviews.Select(review => review.Status));
+        Assert.Equal(new[] { 1, 2 }, trace.Reviews.Select(review => review.Attempt));
+        Assert.All(client.Prompts, prompt => Assert.Contains(prose, prompt));
+        Assert.Empty(trace.Repairs);
+    }
+
+    private static string ReviewForFirstPoint(string evidence) => $$"""
+        {"scores":{"goal_adherence":0.9,"character_fidelity":0.9,"temporal_boundary":0.9,"continuity":0.9,"reveal_compliance":0.9},
+         "must_include_checks":[{"index":1,"met":true,"evidence":{{evidence}}}]}
+        """;
+
+    [Fact]
+    public async Task ConfirmedMissingEventStillRequestsTextRepair()
+    {
+        var response = ReviewForFirstPoint("[]").Replace("\"met\":true", "\"met\":false", StringComparison.Ordinal);
+        var client = new ScriptedClient(response);
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        var context = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { MustIncludePoints = ["交接布包"] },
+            DraftText = "他锁好门，独自走向码头。",
+        };
+
+        Assert.True(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance)
+            .ExecuteAsync(context, CancellationToken.None));
+        Assert.Equal(DraftState.Repairing, context.State);
+        Assert.Single(client.Prompts);
+        Assert.Contains("评审判定未落实", Assert.Single(context.ValidationIssues));
     }
 
     [Fact]
@@ -295,7 +372,7 @@ public sealed class ChapterDraftValidationTests
     [Fact]
     public async Task WriterInputsAreSavedBeforeTheCallAndUnavailableReviewKeepsItsEvidence()
     {
-        var llm = new ScriptedClient(RepairedDraft, "模型返回了无效 JSON");
+        var llm = new ScriptedClient(RepairedDraft, "模型返回了无效 JSON", "复核仍返回无效 JSON");
         var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
         var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
         var checkpoints = new List<(int SentCalls, bool WriterRequested, string? Draft, int Reviews)>();
@@ -320,13 +397,17 @@ public sealed class ChapterDraftValidationTests
 
         Assert.Equal((0, true, null, 0), checkpoints[0]);
         Assert.Equal((1, true, RepairedDraft, 1), checkpoints[1]);
+        Assert.Equal((2, true, RepairedDraft, 2), checkpoints[2]);
         Assert.True(trace.WriterResponded);
         Assert.Equal("VALIDATION_UNAVAILABLE", context.FailureCode);
-        var review = Assert.Single(trace.Reviews);
-        Assert.Equal("Unavailable", review.Status);
-        Assert.Null(review.OverallScore);
-        Assert.Contains("无法解析", review.Evidence);
-        Assert.Contains(RepairedDraft, review.UserPrompt);
+        Assert.Equal(2, trace.Reviews.Count);
+        Assert.All(trace.Reviews, review =>
+        {
+            Assert.Equal("Unavailable", review.Status);
+            Assert.Null(review.OverallScore);
+            Assert.Contains("无法解析", review.Evidence);
+            Assert.Contains(RepairedDraft, review.UserPrompt);
+        });
         Assert.Equal("Failed", trace.Steps[^1].Status);
     }
 
