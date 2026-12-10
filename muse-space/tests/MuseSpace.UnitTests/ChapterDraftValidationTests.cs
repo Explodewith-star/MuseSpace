@@ -266,10 +266,11 @@ public sealed class ChapterDraftValidationTests
     [InlineData("[\"交班的人递来布包\",\"领取栏上的勾还没干\"]", true)]
     [InlineData("\"交班的人递来布包……领取栏上的勾还没干\"", true)]
     [InlineData("[\"交班的人递来布包……领取栏上的勾还没干\"]", true)]
-    [InlineData("[\"领取栏上的勾还没干\",\"交班的人递来布包\"]", false)]
+    [InlineData("[\"领取栏上的勾还没干\",\"交班的人递来布包\"]", true)]
+    [InlineData("[\"领取栏上的勾还没干……交班的人递来布包\"]", false)]
     [InlineData("[\"交班的人递来布包\",\"领取栏上没有勾\"]", false)]
     [InlineData("[\"交班的人递来布包\",42]", false)]
-    public async Task CompositeEvidenceRequiresEveryExcerptToBeVerbatimAndInOrder(string evidence, bool passes)
+    public async Task CompositeEvidenceVerifiesSeparateExcerptsIndependentlyAndKeepsOrderWithinEachExcerpt(string evidence, bool passes)
     {
         const string draft = "交班的人递来布包。沈默关上门。\n\n领取栏上的勾还没干。";
         var response = ReviewForFirstPoint(evidence);
@@ -283,7 +284,7 @@ public sealed class ChapterDraftValidationTests
         Assert.Equal(passes ? 1 : 2, client.Prompts.Count);
         if (passes)
             Assert.Equal(new[] { "交班的人递来布包", "领取栏上的勾还没干" },
-                Assert.Single(verdict.MustIncludeChecks).EvidenceExcerpts);
+                Assert.Single(verdict.MustIncludeChecks).EvidenceExcerpts!.Order(StringComparer.Ordinal));
     }
 
     [Theory]

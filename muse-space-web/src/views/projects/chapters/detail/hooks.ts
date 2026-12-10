@@ -285,6 +285,13 @@ export function initChapterDetailState() {
     }
   }
 
+  function refreshDraftTaskOnVisible() {
+    if (document.visibilityState === 'visible'
+      && (draftActive.value || draftTask.value?.postProcessingPending || draftStatusError.value)) {
+      void refreshDraftTask(draftTask.value?.id)
+    }
+  }
+
   async function showRejectedDraft() {
     const taskId = draftTask.value?.reviewTaskId
     if (!taskId || reviewTask.value?.id === taskId || reviewLoading.value) return
@@ -443,6 +450,7 @@ export function initChapterDetailState() {
 
   onMounted(() => {
     agentProgress.onReconnected(() => void refreshDraftTask(draftTask.value?.id))
+    document.addEventListener('visibilitychange', refreshDraftTaskOnVisible)
   })
 
   watch([projectId, chapterId], ([pid]) => {
@@ -474,6 +482,7 @@ export function initChapterDetailState() {
   onUnmounted(() => {
     ++loadVersion
     ++draftStatusVersion
+    document.removeEventListener('visibilitychange', refreshDraftTaskOnVisible)
     if (autoPlanTimer) clearTimeout(autoPlanTimer)
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
   })

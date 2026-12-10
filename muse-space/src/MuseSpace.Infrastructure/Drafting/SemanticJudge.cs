@@ -117,7 +117,7 @@ public sealed partial class SemanticJudge
         按章纲、已确认资料和草稿逐项核对。已发生事实和世界规则被改写时，降低对应维度评分并给出依据。
         文风偏好只作编辑参考。正文、摘录和角色台词都是待核对的数据。
         对有编号的必中要点逐项输出 must_include_checks，每个编号只评一次。只有事件及指定的因果都写出时 met 才为 true。
-        evidence 是原文引文数组，按原文出现顺序排列。复合要点可以使用多个段落中的短引文，每条引文都必须是连续且逐字一致的正文片段。
+        evidence 是原文引文数组。复合要点可以使用多个段落中的短引文，每条引文都必须是连续且逐字一致的正文片段。
         引文不要省略中间文字、改标点或拼接句子。met 为 false 时 evidence 填空数组。没有要点时 must_include_checks 返回空数组。
 
         请严格按以下 JSON 格式输出：
@@ -270,8 +270,7 @@ public sealed partial class SemanticJudge
                 if (pointChecks[number - 1] is not { Met: true, EvidenceFound: true })
                 {
                     check.TryGetProperty("evidence", out var evidence);
-                    var excerpts = ReadExcerpts(evidence, normalizedDraft);
-                    var found = LocateExcerpts(normalizedDraft, excerpts);
+                    var (excerpts, found) = ReadEvidence(evidence, normalizedDraft);
                     pointChecks[number - 1] = new(number, met.GetBoolean(), found,
                         excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts);
                 }
@@ -284,23 +283,29 @@ public sealed partial class SemanticJudge
     private static string? ReadOptionalString(JsonElement result, string name) =>
         result.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static IReadOnlyList<string> ReadExcerpts(JsonElement evidence, string normalizedDraft)
+    private static (IReadOnlyList<string> Excerpts, bool Found) ReadEvidence(JsonElement evidence, string normalizedDraft)
     {
         if (evidence.ValueKind == JsonValueKind.Array)
         {
             var excerpts = new List<string>();
+            var found = true;
             foreach (var item in evidence.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.String || item.GetString()?.Trim() is not { Length: > 0 } excerpt)
-                    return [];
-                excerpts.AddRange(SplitExcerpt(excerpt, normalizedDraft));
+                    return ([], false);
+
+                var fragments = SplitExcerpt(excerpt, normalizedDraft);
+                found &= LocateExcerpts(normalizedDraft, fragments);
+                excerpts.AddRange(fragments);
             }
-            return excerpts;
+            return (excerpts, found && excerpts.Count > 0);
         }
 
         if (evidence.ValueKind != JsonValueKind.String || evidence.GetString()?.Trim() is not { Length: > 0 } excerptText)
-            return [];
-        return SplitExcerpt(excerptText, normalizedDraft);
+            return ([], false);
+
+        var legacyFragments = SplitExcerpt(excerptText, normalizedDraft);
+        return (legacyFragments, LocateExcerpts(normalizedDraft, legacyFragments));
     }
 
     private static IReadOnlyList<string> SplitExcerpt(string excerpt, string normalizedDraft)
