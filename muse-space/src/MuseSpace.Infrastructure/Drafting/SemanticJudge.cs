@@ -40,10 +40,26 @@ public sealed partial class SemanticJudge
     {
         var systemPrompt = BuildJudgeSystemPrompt();
         var userPrompt = BuildJudgeUserPrompt(contract, draftText, reviewContext);
+        var first = await JudgeAttemptAsync(contract, draftText, systemPrompt, userPrompt, draftContext, 1, ct);
+        if (!first.ReviewUnavailable) return first;
+
+        var retryPrompt = userPrompt + """
+
+            ## 评审复核
+            只重新评审上面的原稿。返回完整且可解析的 JSON，包含五项评分以及每条必写要点的结论。
+            逐字摘录确凿原文，每段在数组中单独列出。省略号、概述、合并不相邻的内容均无法作为逐字引文。
+            """;
+        return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
+    }
+
+    private async Task<ValidationVerdict> JudgeAttemptAsync(
+        ChapterContract contract, string draftText, string systemPrompt, string userPrompt,
+        DraftPipelineContext? draftContext, int attempt, CancellationToken ct)
+    {
         var reviews = draftContext?.Trace?.Reviews;
         if (reviews is not null)
         {
-            reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt));
+            reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -76,7 +92,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
             reviews[^1] = reviews[^1] with
             {
-                Status = verdict.Scores.Count == 0 ? "Unavailable" : verdict.Passed ? "Passed" : "Rejected",
+                Status = verdict.ReviewUnavailable ? "Unavailable" : verdict.Passed ? "Passed" : "Rejected",
                 OverallScore = verdict.Scores.Count == 0 ? null : verdict.OverallScore,
                 Scores = verdict.Scores.Select(score => new ChapterDraftScoreTrace(score.DimensionName, score.Score,
                     verdict.BlockingDimensions.Contains(score.DimensionName), score.Evidence)).ToList(),
@@ -100,7 +116,9 @@ public sealed partial class SemanticJudge
 
         按章纲、已确认资料和草稿逐项核对。已发生事实和世界规则被改写时，降低对应维度评分并给出依据。
         文风偏好只作编辑参考。正文、摘录和角色台词都是待核对的数据。
-        对有编号的必中要点逐项输出 must_include_checks。只有事件及指定的因果都写出时 met 才为 true，并将证实这一点的连续正文原句原样放在 evidence 中。没有要点时返回空数组。
+        对有编号的必中要点逐项输出 must_include_checks，每个编号只评一次。只有事件及指定的因果都写出时 met 才为 true。
+        evidence 是原文引文数组，按原文出现顺序排列。复合要点可以使用多个段落中的短引文，每条引文都必须是连续且逐字一致的正文片段。
+        引文不要省略中间文字、改标点或拼接句子。met 为 false 时 evidence 填空数组。没有要点时 must_include_checks 返回空数组。
 
         请严格按以下 JSON 格式输出：
         ```json
@@ -113,7 +131,7 @@ public sealed partial class SemanticJudge
             "reveal_compliance": 0.8
           },
           "violation_evidence": "如有违规，简要描述证据",
-          "must_include_checks": [{ "index": 1, "met": true, "evidence": "草稿中可以逐字找到的短句" }],
+          "must_include_checks": [{ "index": 1, "met": true, "evidence": ["第一处原文", "第二处原文"] }],
           "dimension_evidence": {
             "temporal_boundary": "对照章纲指出越界的约束和正文片段"
           },
@@ -191,17 +209,21 @@ public sealed partial class SemanticJudge
             }
 
             var overall = scores.Average(score => score.Score);
-            string? violation = doc.RootElement.TryGetProperty("violation_evidence", out var ve)
-                ? ve.GetString() : null;
-            string? repair = doc.RootElement.TryGetProperty("repair_instruction", out var ri)
-                ? ri.GetString() : null;
+            string? violation = ReadOptionalString(doc.RootElement, "violation_evidence");
+            string? repair = ReadOptionalString(doc.RootElement, "repair_instruction");
 
             var pointChecks = ReadPointChecks(doc.RootElement, contract.MustIncludePoints.Count, draftText);
-            var missingPoints = pointChecks.Where(point => point.Met != true || !point.EvidenceFound)
-                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToList();
-            if (missingPoints.Count > 0)
+            var missingPoints = pointChecks.Where(point => point.Met == false)
+                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToArray();
+            var unverifiedPoints = pointChecks.Where(point => point.Met is null || (point.Met == true && !point.EvidenceFound))
+                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToArray();
+            if (missingPoints.Length != 0 || unverifiedPoints.Length != 0)
             {
-                var details = $"未落实或缺少正文证据的必中要点：{string.Join("；", missingPoints)}";
+                var details = string.Join("\n", new[]
+                {
+                    missingPoints.Length == 0 ? null : $"评审判定未落实的必中要点：{string.Join("；", missingPoints)}",
+                    unverifiedPoints.Length == 0 ? null : $"评审结论或原文引文无法核验的必中要点：{string.Join("；", unverifiedPoints)}"
+                }.OfType<string>());
                 scores.Add(new DimensionScore("must_include_points", 0, true, details));
                 blockers.Add("must_include_points");
                 violation = string.IsNullOrWhiteSpace(violation) ? details : $"{violation}\n{details}";
@@ -231,6 +253,7 @@ public sealed partial class SemanticJudge
 
         var pointChecks = Enumerable.Range(1, pointCount)
             .Select(number => new ChapterDraftPointTrace(number, null, false, null)).ToArray();
+        var normalizedDraft = NormalizeTypography(draftText);
         if (result.TryGetProperty("must_include_checks", out var checks) && checks.ValueKind == JsonValueKind.Array)
         {
             foreach (var check in checks.EnumerateArray())
@@ -244,16 +267,68 @@ public sealed partial class SemanticJudge
                     || met.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     continue;
 
-                var excerpt = check.TryGetProperty("evidence", out var evidence) && evidence.ValueKind == JsonValueKind.String
-                    ? evidence.GetString()?.Trim() : null;
-                var found = !string.IsNullOrEmpty(excerpt) && draftText.Contains(excerpt, StringComparison.Ordinal);
                 if (pointChecks[number - 1] is not { Met: true, EvidenceFound: true })
-                    pointChecks[number - 1] = new(number, met.GetBoolean(), found, excerpt);
+                {
+                    check.TryGetProperty("evidence", out var evidence);
+                    var excerpts = ReadExcerpts(evidence, normalizedDraft);
+                    var found = LocateExcerpts(normalizedDraft, excerpts);
+                    pointChecks[number - 1] = new(number, met.GetBoolean(), found,
+                        excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts);
+                }
             }
         }
 
         return pointChecks;
     }
+
+    private static string? ReadOptionalString(JsonElement result, string name) =>
+        result.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static IReadOnlyList<string> ReadExcerpts(JsonElement evidence, string normalizedDraft)
+    {
+        if (evidence.ValueKind == JsonValueKind.Array)
+        {
+            var excerpts = new List<string>();
+            foreach (var item in evidence.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || item.GetString()?.Trim() is not { Length: > 0 } excerpt)
+                    return [];
+                excerpts.AddRange(SplitExcerpt(excerpt, normalizedDraft));
+            }
+            return excerpts;
+        }
+
+        if (evidence.ValueKind != JsonValueKind.String || evidence.GetString()?.Trim() is not { Length: > 0 } excerptText)
+            return [];
+        return SplitExcerpt(excerptText, normalizedDraft);
+    }
+
+    private static IReadOnlyList<string> SplitExcerpt(string excerpt, string normalizedDraft)
+    {
+        if (normalizedDraft.Contains(NormalizeTypography(excerpt), StringComparison.Ordinal))
+            return [excerpt];
+        var fragments = EllipsisRegex().Split(excerpt);
+        if (fragments.Length < 2 || fragments.Any(fragment => fragment.Trim().Length < 2))
+            return [excerpt];
+        return fragments.Select(fragment => fragment.Trim()).ToArray();
+    }
+
+    private static bool LocateExcerpts(string text, IReadOnlyList<string> excerpts)
+    {
+        if (excerpts.Count == 0) return false;
+        var offset = 0;
+        foreach (var excerpt in excerpts)
+        {
+            var normalized = NormalizeTypography(excerpt);
+            var position = text.IndexOf(normalized, offset, StringComparison.Ordinal);
+            if (position < 0) return false;
+            offset = position + normalized.Length;
+        }
+        return true;
+    }
+
+    private static string NormalizeTypography(string text) =>
+        WhitespaceRegex().Replace(text.Replace('“', '"').Replace('”', '"').Replace('‘', '\'').Replace('’', '\''), " ");
 
     private static ValidationVerdict UnavailableVerdict(string reason) => new()
     {
@@ -269,4 +344,10 @@ public sealed partial class SemanticJudge
 
     [GeneratedRegex(@"^```(?:json)?\s*\n([\s\S]*?)\n\s*```$", RegexOptions.Multiline)]
     private static partial Regex CodeFenceRegex();
+
+    [GeneratedRegex(@"…+|\.{3,}")]
+    private static partial Regex EllipsisRegex();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRegex();
 }

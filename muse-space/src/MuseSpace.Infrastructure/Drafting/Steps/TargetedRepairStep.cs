@@ -38,6 +38,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
         var contract = context.Contract!;
         var instruction = context.ValidationIssues.LastOrDefault();
         var failureReason = "草稿修复后仍未通过章节计划校验";
+        var reviewUnavailable = false;
 
         while (context.RepairRounds < context.MaxRepairRounds)
         {
@@ -91,12 +92,13 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             }
 
             failureReason = verdict.ViolationEvidence ?? failureReason;
-            if (verdict.Scores.Count == 0) break;
+            reviewUnavailable = verdict.ReviewUnavailable;
+            if (reviewUnavailable) break;
             instruction = $"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim();
         }
 
-        context.RequiresReview = context.ValidationScores.Count > 0;
-        context.FailureCode = context.RequiresReview ? "VALIDATION_REJECTED" : "VALIDATION_UNAVAILABLE";
+        context.RequiresReview = true;
+        context.FailureCode = reviewUnavailable ? "VALIDATION_UNAVAILABLE" : "VALIDATION_REJECTED";
         context.ShouldAbort = true;
         context.AbortReason = failureReason;
         context.State = DraftState.Failed;

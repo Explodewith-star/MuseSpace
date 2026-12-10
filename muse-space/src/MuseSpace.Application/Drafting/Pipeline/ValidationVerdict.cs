@@ -11,6 +11,8 @@ public sealed class ValidationVerdict
     public IReadOnlyList<DimensionScore> Scores { get; init; } = [];
     public IReadOnlyList<string> BlockingDimensions { get; init; } = [];
     public IReadOnlyList<ChapterDraftPointTrace> MustIncludeChecks { get; init; } = [];
+    public bool ReviewUnavailable => Scores.Count == 0 ||
+        MustIncludeChecks.Any(point => point.Met is null || (point.Met == true && !point.EvidenceFound));
 
     /// <summary>整体加权平均分 (0-1)</summary>
     public double OverallScore { get; init; }

@@ -242,9 +242,10 @@ watch([
           <ul v-if="trace.structuralIssues.length">
             <li v-for="issue in trace.structuralIssues" :key="issue">{{ issue }}</li>
           </ul>
-          <section v-for="review in trace.reviews" :key="review.round">
+          <section v-for="review in trace.reviews" :key="`${review.round}-${review.attempt ?? 1}`">
             <p><strong>{{ review.round === 0 ? '初稿评审' : `第 ${review.round} 轮复审` }}</strong>
               · {{ statusLabels[review.status] ?? review.status }}
+              <span v-if="(review.attempt ?? 1) > 1"> · 同稿重审</span>
               <span v-if="review.overallScore != null"> · 综合分 {{ review.overallScore.toFixed(2) }}</span>
             </p>
             <p v-if="review.evidence" class="trace-lines">{{ review.evidence }}</p>
@@ -259,7 +260,7 @@ watch([
               <li v-for="point in review.mustInclude" :key="point.index">
                 {{ trace.contract?.mustIncludePoints[point.index - 1] ?? `要点 ${point.index}` }}
                 · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '评审通过，原文可定位' : '评审判定已落实，原文证据无法定位' }}
-                <blockquote v-if="point.evidence">{{ point.evidence }}</blockquote>
+                <blockquote v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">{{ excerpt }}</blockquote>
               </li>
             </ol>
             <p v-if="review.repairInstruction" class="trace-lines">{{ review.repairInstruction }}</p>

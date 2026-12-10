@@ -45,10 +45,11 @@ public sealed record ChapterDraftMaterialTrace(Guid Id, string Kind, string Labe
 public sealed record ChapterDraftReviewTrace(
     int Round, string Status, double? OverallScore, IReadOnlyList<ChapterDraftScoreTrace> Scores,
     IReadOnlyList<ChapterDraftPointTrace> MustInclude, string? Evidence, string? RepairInstruction,
-    string SystemPrompt, string UserPrompt);
+    string SystemPrompt, string UserPrompt, int Attempt = 1);
 
 public sealed record ChapterDraftScoreTrace(string Dimension, double Score, bool Blocking, string? Evidence);
 
-public sealed record ChapterDraftPointTrace(int Index, bool? Met, bool EvidenceFound, string? Evidence);
+public sealed record ChapterDraftPointTrace(
+    int Index, bool? Met, bool EvidenceFound, string? Evidence, IReadOnlyList<string>? EvidenceExcerpts = null);
 
 public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, string? Output);
