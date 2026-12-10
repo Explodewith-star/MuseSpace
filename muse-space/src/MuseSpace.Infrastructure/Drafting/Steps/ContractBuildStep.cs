@@ -55,6 +55,7 @@ public sealed class ContractBuildStep : IDraftPipelineStep
         var contract = ContractBuilder.Build(
             context.ProjectId, chapter, outline, outlineChapters, context.Options, project?.Genre);
 
+        context.Contract = contract;
         var issues = ContractBuilder.Validate(contract);
         if (issues.Count > 0)
         {
@@ -66,7 +67,6 @@ public sealed class ContractBuildStep : IDraftPipelineStep
             return false;
         }
 
-        context.Contract = contract;
         _logger.LogInformation("Contract 构建完成 | 章节 {Number} ({ChapterId}), Beats={Beats}",
             contract.ChapterNumber, contract.ChapterId, contract.MustIncludePoints.Count);
         return true;

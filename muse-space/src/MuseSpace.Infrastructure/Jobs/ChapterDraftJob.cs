@@ -1,5 +1,6 @@
 ﻿using Hangfire;
 using Microsoft.EntityFrameworkCore;
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Notifications;
@@ -9,6 +10,7 @@ using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Llm;
 using MuseSpace.Infrastructure.Persistence;
 
 namespace MuseSpace.Infrastructure.Jobs;
@@ -20,9 +22,16 @@ public sealed class ChapterDraftJob(
     ITaskProgressService taskProgress,
     IGenerationRecordRepository generations,
     LlmProviderSelector selector,
+    ILlmClient llmClient,
     MuseSpaceDbContext db,
     ILogger<ChapterDraftJob> logger)
 {
+    private static readonly string BuildVersion =
+        Environment.GetEnvironmentVariable("MUSESPACE_BUILD_REVISION")?.Trim() is { Length: > 0 } revision
+            ? revision
+            : typeof(ChapterDraftJob).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+              ?? "unknown";
+
     // 已入队的历史 Hangfire 调用仍使用此签名。
     public Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId,
         GenerateChapterDraftRequest? options = null, bool skipEnqueue = false) =>
@@ -62,21 +71,26 @@ public sealed class ChapterDraftJob(
         timeout.CancelAfter(ChapterDraftTracker.RunTimeout);
         var ct = timeout.Token;
         DraftPipelineContext? result = null;
+        var trace = new ChapterDraftTraceResponse { BuildVersion = BuildVersion, ChapterVersion = task.ChapterVersion };
+        trace.Steps.Add(new("Prepare", "Running", null));
         try
         {
+            await tasks.SaveTraceAsync(task.Id, trace, ct);
             await PublishAsync(task, ct);
             await ApplyUserLlmPreferenceAsync(task.UserId, ct);
-            await tasks.SetModelAsync(task.Id, selector.Active.ToString(), selector.ActiveModel, ct);
+            var model = (llmClient as RoutingLlmClient)?.RequestModel ?? selector.ActiveModel;
+            await tasks.SetModelAsync(task.Id, selector.Active.ToString(), model, ct);
             var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
             if (chapter is null)
-                return await FailAsync(task, "CHAPTER_NOT_FOUND", "章节已删除。");
+                return await FailAsync(task, trace, "CHAPTER_NOT_FOUND", "章节已删除。");
             if (chapter.Version != task.ChapterVersion)
-                return await FailAsync(task, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
+                return await FailAsync(task, trace, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
 
             var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)
                 ?? await outlines.GetOrCreateDefaultAsync(projectId, ct);
+            trace.Steps[0] = trace.Steps[0] with { Status = "Completed" };
             string? reportedStage = null;
-            var context = new DraftPipelineContext
+            result = new DraftPipelineContext
             {
                 ProjectId = projectId,
                 ChapterId = chapterId,
@@ -84,6 +98,8 @@ public sealed class ChapterDraftJob(
                 TaskId = task.Id,
                 ExpectedChapterVersion = chapter.Version,
                 Options = options,
+                Trace = trace,
+                SaveTraceAsync = token => tasks.SaveTraceAsync(task.Id, trace, token),
                 ReportStageAsync = async (step, token) =>
                 {
                     var (stage, progress) = DescribeStage(step);
@@ -94,30 +110,34 @@ public sealed class ChapterDraftJob(
                 },
             };
 
-            result = await pipeline.RunAsync(context, ct);
+            result = await pipeline.RunAsync(result, ct);
             if (result.ShouldAbort || result.State != DraftState.Completed || string.IsNullOrWhiteSpace(result.DraftText))
             {
                 var code = result.FailureCode ?? (result.RequiresReview ? "VALIDATION_REJECTED" : "PIPELINE_ERROR");
                 var reason = result.AbortReason ?? "未能生成草稿，请稍后重试。";
-                return await FailAsync(task, code, reason, result);
+                return await FailAsync(task, trace, code, reason, result);
             }
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             if (!await DraftWasSavedAsync(task))
-                return await FailAsync(task, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
+                return await FailAsync(task, trace, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
                     stoppingToken.IsCancellationRequested ? "执行服务中断，请重试。" : "生成超过执行时限，请重试。", result);
+        }
+        catch (ChapterDraftTraceWriteException ex)
+        {
+            logger.LogWarning(ex, "Could not save chapter draft trace for task {TaskId}", task.Id);
+            return await FailAsync(task, trace, "TRACE_SAVE_FAILED", "诊断快照未能保存，本次生成已停止。", result);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Chapter draft execution failed");
             if (!await DraftWasSavedAsync(task))
-                return await FailAsync(task, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
+                return await FailAsync(task, trace, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
         }
 
         // 草稿与任务标记在同一次章节保存中写入。若此处进程退出，恢复器可据此确认成功。
-        await tasks.FinishAsync(task, BackgroundTaskStatus.Running, null, null, CancellationToken.None,
-            postProcessingPending: !skipEnqueue);
+        await FinishWithTraceAsync(task, trace, null, null, postProcessingPending: !skipEnqueue);
         await PublishAsync(task, CancellationToken.None);
         if (result is { DraftText: { } text } && !skipEnqueue)
         {
@@ -143,17 +163,37 @@ public sealed class ChapterDraftJob(
         return true;
     }
 
-    private async Task<bool> FailAsync(BackgroundTaskRecord task, string code, string reason, DraftPipelineContext? result = null)
+    private async Task<bool> FailAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace,
+        string code, string reason, DraftPipelineContext? result = null)
     {
-        var reviewable = result?.RequiresReview == true || code is "VALIDATION_REJECTED" or "VALIDATION_UNAVAILABLE" or "CHAPTER_CHANGED";
+        if (trace.Steps[^1] is { Status: "Running" } lastStep)
+            trace.Steps[^1] = lastStep with { Status = code == "INTERRUPTED" ? "Interrupted" : "Failed" };
+        var reviewable = result?.RequiresReview == true
+            || code is "VALIDATION_REJECTED" or "VALIDATION_UNAVAILABLE" or "CHAPTER_CHANGED" or "TRACE_SAVE_FAILED";
         var evidence = result?.ValidationScores
             .Where(score => score.IsBlocker && !string.IsNullOrWhiteSpace(score.Evidence))
             .Select(score => new ChapterDraftValidationDetail(score.DimensionName, score.Evidence!))
             .ToList();
-        await tasks.FinishAsync(task, BackgroundTaskStatus.Running, code, reason, CancellationToken.None,
-            reviewable ? result?.DraftText : null, evidence);
+        await FinishWithTraceAsync(task, trace, code, reason, reviewable ? result?.DraftText : null, evidence);
         await PublishAsync(task, CancellationToken.None);
         return false;
+    }
+
+    private async Task FinishWithTraceAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace,
+        string? code, string? reason, string? candidate = null,
+        IReadOnlyList<ChapterDraftValidationDetail>? evidence = null, bool postProcessingPending = false)
+    {
+        try
+        {
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Running, code, reason, CancellationToken.None,
+                candidate, evidence, postProcessingPending, trace);
+        }
+        catch (ChapterDraftTraceWriteException ex)
+        {
+            logger.LogWarning(ex, "Could not finalize chapter draft trace for task {TaskId}", task.Id);
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Running, code, reason, CancellationToken.None,
+                candidate, evidence, postProcessingPending, traceWarning: "诊断记录未完整保存，页面只显示已保存的检查点。");
+        }
     }
 
     private async Task<bool> DraftWasSavedAsync(BackgroundTaskRecord task)
@@ -181,7 +221,7 @@ public sealed class ChapterDraftJob(
                 TaskType = "chapter-draft",
                 SkillName = "DraftPipeline",
                 PromptVersion = "RE-v2",
-                ModelName = selector.ActiveModel ?? "default",
+                ModelName = (llmClient as RoutingLlmClient)?.RequestModel ?? selector.ActiveModel ?? "default",
                 DurationMs = result.StepTimings.Values.Sum(),
                 Success = true,
                 InputPreview = result.Contract?.ContinuationSource is { } source

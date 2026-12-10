@@ -9,6 +9,7 @@ using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Notifications;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Application.Services.Suggestions;
+using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Drafting;
@@ -87,11 +88,16 @@ public sealed class ChapterDraftValidationTests
             DraftText = PrematureDraft,
             DraftSummary = "阿宁掌握了影子的能力。",
             MaxRepairRounds = 2,
+            Trace = new ChapterDraftTraceResponse { BuildVersion = "test" },
         };
 
         await pipeline.RunAsync(context, CancellationToken.None);
 
         Assert.Equal(2, context.RepairRounds);
+        Assert.Equal(new[] { "Rejected", "Rejected", secondRepairPasses ? "Passed" : "Rejected" },
+            context.Trace.Reviews.Select(review => review.Status));
+        Assert.Equal(new[] { PrematureDraft, RepairedDraft }, context.Trace.Repairs.Select(repair => repair.Output));
+        Assert.Contains(context.Trace.Reviews[0].Scores, score => score.Dimension == "reveal_compliance" && score.Blocking);
         Assert.Contains("看球赛时注意到影子异动", llm.Prompts[0]);
         var persisted = await db.Chapters.AsNoTracking().SingleAsync();
         if (secondRepairPasses)
@@ -139,7 +145,8 @@ public sealed class ChapterDraftValidationTests
             DraftSummary = "三月货船失踪",
             FinalText = "夜里，祠堂刚死了一个人。\n\n沈默数过，八名活人还在。\n\n斜对面门口，老人说两家的孩子同船走了。",
         };
-        db.AddRange(project, outline, previous,
+        var otherOutline = new StoryOutline { StoryProjectId = project.Id, Name = "支线" };
+        db.AddRange(project, outline, previous, otherOutline,
             new ChapterEvent
             {
                 StoryProjectId = project.Id, StoryOutlineId = outline.Id, ChapterId = previous.Id,
@@ -154,6 +161,16 @@ public sealed class ChapterDraftValidationTests
             {
                 StoryProjectId = project.Id, StoryOutlineId = outline.Id, SourceChapterId = previous.Id,
                 FactType = "WorldState", FactKey = "船的用途", FactValue = "旧稿中的货船",
+            },
+            new CanonFact
+            {
+                StoryProjectId = project.Id, StoryOutlineId = otherOutline.Id,
+                FactType = "UniqueEvent", FactKey = "别处发生的事件", FactValue = "另一条故事线",
+            },
+            new PlotThread
+            {
+                StoryProjectId = project.Id, OutlineId = outline.Id,
+                Visibility = PlotThreadVisibility.Chain, Title = "链内伏笔",
             });
         await db.SaveChangesAsync();
 
@@ -168,6 +185,7 @@ public sealed class ChapterDraftValidationTests
                 SceneGoal = "接着查问老人", PlanSummary = "查访从祠堂对门开始",
                 MustIncludePoints = ["村民认出自己的灵位", "第一次借力损失体温"],
             },
+            Trace = new ChapterDraftTraceResponse { BuildVersion = "test" },
         };
         var ct = CancellationToken.None;
         await new ContinuityContextStep(chapterRepo, outlineRepo, new EfStoryProjectRepository(db),
@@ -194,6 +212,12 @@ public sealed class ChapterDraftValidationTests
         Assert.DoesNotContain("三月货船失踪", prompt);
         Assert.DoesNotContain("旧稿中的货船", prompt);
         Assert.DoesNotContain("{{", prompt);
+        Assert.Equal(prompt, context.Trace.WriterInput?.UserPrompt);
+        Assert.Contains(context.Trace.WriterInput!.Fields, field => field is
+            { Key: "must_include_points", HasValue: true, InTemplate: true });
+        Assert.Contains(context.Trace.Materials, item => item.Label == "船的用途" && item.Reason == "来源正文版本已变化");
+        Assert.Contains(context.Trace.Materials, item => item.Label == "别处发生的事件" && item.Reason == "属于其他大纲");
+        Assert.Contains(context.Trace.Materials, item => item.Label == "链内伏笔" && item.Reason == "当前大纲未关联故事链");
 
         var llm = new ScriptedClient(Accepted);
         var verdict = await new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance)
@@ -202,6 +226,7 @@ public sealed class ChapterDraftValidationTests
         Assert.Contains(verdict.Scores, score => score.DimensionName == "must_include_points" && score.IsBlocker);
         Assert.Contains("祠堂刚死了一个人", Assert.Single(llm.Prompts));
         Assert.Contains("第一次借力损失体温", verdict.ViolationEvidence);
+        Assert.All(verdict.MustIncludeChecks, point => Assert.Null(point.Met));
         Assert.DoesNotContain("旧稿中的货船", llm.Prompts[0]);
     }
 
@@ -226,7 +251,12 @@ public sealed class ChapterDraftValidationTests
         var brokenOpening = await judge.JudgeAsync(contract, draft, ct, "前章停在祠堂对门。");
         Assert.False(brokenOpening.Passed);
         Assert.Contains(brokenOpening.Scores, score => score.DimensionName == "continuity" && score.IsBlocker);
-        Assert.False((await judge.JudgeAsync(contract, draft, ct)).Passed);
+        var unsupportedEvidence = await judge.JudgeAsync(contract, draft, ct);
+        Assert.False(unsupportedEvidence.Passed);
+        Assert.Contains("must_include_points", unsupportedEvidence.BlockingDimensions);
+        var point = Assert.Single(unsupportedEvidence.MustIncludeChecks);
+        Assert.True(point.Met);
+        Assert.False(point.EvidenceFound);
         Assert.True((await judge.JudgeAsync(contract, draft, ct)).Passed);
     }
 
@@ -251,12 +281,126 @@ public sealed class ChapterDraftValidationTests
             },
             DraftText = "等待船到。",
             DraftValidated = true,
+            Trace = new ChapterDraftTraceResponse { BuildVersion = "test" },
         };
 
-        Assert.False(await step.ExecuteAsync(context, CancellationToken.None));
+        await new DraftPipeline([step], NullLogger<DraftPipeline>.Instance).RunAsync(context, CancellationToken.None);
         Assert.Equal("CHAPTER_CHANGED", context.FailureCode);
+        Assert.Equal(new ChapterDraftStepTrace("Commit", "Failed", context.StepTimings["Commit"]),
+            Assert.Single(context.Trace.Steps));
         Assert.True(context.RequiresReview);
         Assert.Equal("既有草稿", chapter.DraftText);
+    }
+
+    [Fact]
+    public async Task WriterInputsAreSavedBeforeTheCallAndUnavailableReviewKeepsItsEvidence()
+    {
+        var llm = new ScriptedClient(RepairedDraft, "模型返回了无效 JSON");
+        var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
+        var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
+        var checkpoints = new List<(int SentCalls, bool WriterRequested, string? Draft, int Reviews)>();
+        var context = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { MustIncludePoints = ["观察影子"] },
+            RenderedSystemPrompt = "按计划写作",
+            RenderedUserPrompt = "写出观察影子的情节",
+            Trace = trace,
+            SaveTraceAsync = _ =>
+            {
+                checkpoints.Add((llm.Prompts.Count, trace.WriterRequested, trace.OriginalDraft, trace.Reviews.Count));
+                return Task.CompletedTask;
+            },
+        };
+        var pipeline = new DraftPipeline([
+            new LlmGenerateStep(llm, NullLogger<LlmGenerateStep>.Instance),
+            new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance),
+        ], NullLogger<DraftPipeline>.Instance);
+
+        await pipeline.RunAsync(context, CancellationToken.None);
+
+        Assert.Equal((0, true, null, 0), checkpoints[0]);
+        Assert.Equal((1, true, RepairedDraft, 1), checkpoints[1]);
+        Assert.True(trace.WriterResponded);
+        Assert.Equal("VALIDATION_UNAVAILABLE", context.FailureCode);
+        var review = Assert.Single(trace.Reviews);
+        Assert.Equal("Unavailable", review.Status);
+        Assert.Null(review.OverallScore);
+        Assert.Contains("无法解析", review.Evidence);
+        Assert.Contains(RepairedDraft, review.UserPrompt);
+        Assert.Equal("Failed", trace.Steps[^1].Status);
+    }
+
+    [Fact]
+    public async Task WriterDoesNotCallTheModelWhenTheInputSnapshotCannotBeSaved()
+    {
+        await using var db = NewDb();
+        var tracker = new ChapterDraftTracker(db);
+        var taskId = Guid.NewGuid();
+        var llm = new ScriptedClient(RepairedDraft);
+        var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
+        var context = new DraftPipelineContext
+        {
+            RenderedSystemPrompt = "按计划写作",
+            RenderedUserPrompt = "写出观察影子的情节",
+            Trace = trace,
+            SaveTraceAsync = ct => tracker.SaveTraceAsync(taskId, trace, ct),
+        };
+        var pipeline = new DraftPipeline([new LlmGenerateStep(llm, NullLogger<LlmGenerateStep>.Instance)],
+            NullLogger<DraftPipeline>.Instance);
+
+        await pipeline.RunAsync(context, CancellationToken.None);
+
+        Assert.Equal("TRACE_SAVE_FAILED", context.FailureCode);
+        Assert.False(trace.WriterRequested);
+        Assert.Empty(llm.Prompts);
+    }
+
+    [Fact]
+    public async Task TraceHistoryKeepsEarlierRunsAndScopesThemToTheRequestedChapter()
+    {
+        await using var db = NewDb();
+        var projectId = Guid.NewGuid();
+        var chapterId = Guid.NewGuid();
+        var earlier = new BackgroundTaskRecord
+        {
+            StoryProjectId = projectId, ChapterId = chapterId, Status = BackgroundTaskStatus.Failed,
+            TaskType = BackgroundTaskType.ChapterDraftGeneration, CreatedAt = DateTime.UtcNow.AddMinutes(-10),
+            TraceWarning = "执行中断",
+        };
+        var latest = new BackgroundTaskRecord
+        {
+            StoryProjectId = projectId, ChapterId = chapterId, Status = BackgroundTaskStatus.Completed,
+            TaskType = BackgroundTaskType.ChapterDraftGeneration,
+        };
+        db.AddRange(earlier, latest, new ChapterDraftTrace
+        {
+            TaskId = earlier.Id,
+            Payload = """{"buildVersion":"old-revision","originalDraft":"初稿仍然可查"}""",
+        });
+        db.AddRange(Enumerable.Range(1, 15).Select(index => new BackgroundTaskRecord
+        {
+            StoryProjectId = projectId, ChapterId = chapterId, Status = BackgroundTaskStatus.Failed,
+            TaskType = BackgroundTaskType.ChapterDraftGeneration, CreatedAt = earlier.CreatedAt.AddSeconds(index),
+        }));
+        await db.SaveChangesAsync();
+
+        var tracker = new ChapterDraftTracker(db);
+        var ct = CancellationToken.None;
+        var firstPage = await tracker.ListRunsAsync(projectId, chapterId, 0, ct);
+        Assert.Equal(latest.Id, firstPage.Runs[0].Id);
+        Assert.Equal(15, firstPage.Runs.Count);
+        Assert.Equal(15, firstPage.OlderOffset);
+        var olderPage = await tracker.ListRunsAsync(projectId, chapterId, firstPage.OlderOffset!.Value, ct);
+        Assert.Equal(earlier.Id, olderPage.Runs[^1].Id);
+        Assert.Equal(0, olderPage.NewerOffset);
+        Assert.Null(olderPage.OlderOffset);
+        var original = Assert.IsType<ChapterDraftTraceDetails>(await tracker.ReadTraceAsync(projectId, chapterId, earlier.Id, ct));
+        Assert.Equal("初稿仍然可查", original.Trace?.OriginalDraft);
+        Assert.Equal("Failed", original.Task.Status);
+        Assert.Equal("执行中断", original.Task.TraceWarning);
+        Assert.Null((await tracker.ReadTraceAsync(projectId, chapterId, latest.Id, ct))?.Trace);
+        Assert.Null(await tracker.ReadTraceAsync(Guid.NewGuid(), chapterId, earlier.Id, ct));
+        Assert.Null(await tracker.ReadTraceAsync(projectId, Guid.NewGuid(), earlier.Id, ct));
     }
 
     [Fact]

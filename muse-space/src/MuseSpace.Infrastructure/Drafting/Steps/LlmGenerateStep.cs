@@ -29,15 +29,36 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
             string.IsNullOrWhiteSpace(context.RenderedUserPrompt))
         {
             context.ShouldAbort = true;
+            context.FailureCode = "PROMPT_NOT_RENDERED";
             context.AbortReason = "Prompt 未渲染";
             context.State = DraftState.Failed;
             return false;
         }
 
+        if (context.Trace is { } trace)
+        {
+            trace.WriterRequested = true;
+            try
+            {
+                if (context.SaveTraceAsync is not null)
+                    await context.SaveTraceAsync(ct);
+            }
+            catch
+            {
+                trace.WriterRequested = false;
+                throw;
+            }
+        }
         var result = await _llmClient.ChatAsync(
             context.RenderedSystemPrompt, context.RenderedUserPrompt, ct);
         if (result.InputTokens > 0) context.WriterInputTokens = result.InputTokens;
         context.WriterOutputTokens = result.OutputTokens;
+        if (context.Trace is { } responseTrace)
+        {
+            responseTrace.WriterResponded = true;
+            responseTrace.WriterInputTokens = result.InputTokens;
+            responseTrace.WriterOutputTokens = result.OutputTokens;
+        }
 
         if (string.IsNullOrWhiteSpace(result.Content))
         {
@@ -50,6 +71,8 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
 
         var (sceneText, summary) = TryExtractDraftOutput(result.Content);
         context.DraftText = sceneText;
+        if (context.Trace is { } draftTrace)
+            draftTrace.OriginalDraft = sceneText;
         context.DraftSummary = summary;
         context.State = DraftState.Validating;
 

@@ -10,6 +10,8 @@ namespace MuseSpace.Infrastructure.Drafting;
 
 public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 {
+    private static readonly JsonSerializerOptions TraceJson = new(JsonSerializerDefaults.Web);
+
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(1);
@@ -28,6 +30,65 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public Task<Guid?> FindReviewIdAsync(Guid projectId, Guid chapterId, CancellationToken ct) =>
         ForChapter(projectId, chapterId).Where(t => t.CandidateText != null)
             .OrderByDescending(t => t.CreatedAt).Select(t => (Guid?)t.Id).FirstOrDefaultAsync(ct);
+
+    public async Task<ChapterDraftRunPage> ListRunsAsync(Guid projectId, Guid chapterId, int offset, CancellationToken ct)
+    {
+        const int pageSize = 15;
+        offset = Math.Max(0, offset);
+        var runs = await ForChapter(projectId, chapterId).OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
+            .Skip(offset).Take(pageSize + 1)
+            .Select(t => new ChapterDraftRunSummary(t.Id, t.Status.ToString(), t.Stage, t.FailureCode, t.ErrorMessage,
+                t.CreatedAt, t.Provider, t.Model, t.PostProcessingPending, t.PostProcessingWarning, t.TraceWarning))
+            .ToListAsync(ct);
+        return new(runs.Take(pageSize).ToList(), offset == 0 ? null : Math.Max(0, offset - pageSize),
+            runs.Count > pageSize ? offset + pageSize : null);
+    }
+
+    public async Task<ChapterDraftTraceDetails?> ReadTraceAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
+    {
+        var row = await (from task in ForChapter(projectId, chapterId).Where(t => t.Id == taskId)
+                         join trace in db.ChapterDraftTraces.AsNoTracking() on task.Id equals trace.TaskId into traces
+                         from trace in traces.DefaultIfEmpty()
+                         select new
+                         {
+                             Task = new ChapterDraftRunSummary(task.Id, task.Status.ToString(), task.Stage, task.FailureCode,
+                                 task.ErrorMessage, task.CreatedAt, task.Provider, task.Model,
+                                 task.PostProcessingPending, task.PostProcessingWarning, task.TraceWarning),
+                             task.CandidateText,
+                             Payload = trace == null ? null : trace.Payload
+                         }).SingleOrDefaultAsync(ct);
+        return row is null
+            ? null
+            : new(row.Task, row.Payload is null ? null : JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, TraceJson),
+                row.CandidateText);
+    }
+
+    public async Task SaveTraceAsync(Guid taskId, ChapterDraftTraceResponse trace, CancellationToken ct)
+    {
+        if (!await WriteTraceAsync(taskId, BackgroundTaskStatus.Running, trace, ct))
+            throw new ChapterDraftTraceWriteException("生成任务已离开运行状态，无法保存诊断快照。");
+    }
+
+    private async Task<bool> WriteTraceAsync(Guid taskId, BackgroundTaskStatus expectedStatus,
+        ChapterDraftTraceResponse trace, CancellationToken ct)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(trace, TraceJson);
+            var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO chapter_draft_traces ("TaskId", "Payload")
+                SELECT "Id", {payload} FROM background_tasks
+                WHERE "Id" = {taskId} AND "Status" = {(int)expectedStatus}
+                FOR UPDATE
+                ON CONFLICT ("TaskId") DO UPDATE SET "Payload" = EXCLUDED."Payload"
+                """, ct);
+            return rows == 1;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            throw new ChapterDraftTraceWriteException("未能保存生成诊断快照。", ex);
+        }
+    }
 
     private Task<BackgroundTaskRecord?> FindSubmissionAsync(Chapter chapter, Guid? requestId, CancellationToken ct) =>
         ForChapter(chapter.StoryProjectId, chapter.Id)
@@ -104,7 +165,8 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public async Task FinishAsync(
         BackgroundTaskRecord task, BackgroundTaskStatus expectedStatus, string? failureCode,
         string? message, CancellationToken ct, string? candidate = null,
-        IReadOnlyList<ChapterDraftValidationDetail>? validation = null, bool postProcessingPending = false)
+        IReadOnlyList<ChapterDraftValidationDetail>? validation = null, bool postProcessingPending = false,
+        ChapterDraftTraceResponse? trace = null, string? traceWarning = null)
     {
         if (string.IsNullOrWhiteSpace(candidate)) candidate = null;
         var details = validation is { Count: > 0 } ? JsonSerializer.Serialize(validation) : null;
@@ -112,7 +174,10 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         var status = failureCode == null ? BackgroundTaskStatus.Completed : BackgroundTaskStatus.Failed;
         var progress = status == BackgroundTaskStatus.Completed ? 100 : 0;
 
-        await using var transaction = candidate is null ? null : await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = candidate is null && trace is null ? null : await db.Database.BeginTransactionAsync(ct);
+        if (trace is not null && !await WriteTraceAsync(task.Id, expectedStatus, trace, ct))
+            return;
+
         var updated = await db.BackgroundTasks.Where(t => t.Id == task.Id && t.Status == expectedStatus)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.Status, status)
@@ -123,16 +188,18 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                 .SetProperty(t => t.FailureCode, failureCode)
                 .SetProperty(t => t.ErrorMessage, message)
                 .SetProperty(t => t.PostProcessingPending, postProcessingPending)
+                .SetProperty(t => t.TraceWarning, traceWarning)
                 .SetProperty(t => t.CandidateText, candidate)
                 .SetProperty(t => t.ValidationDetails, details), ct);
 
-        if (transaction is not null)
+        if (updated == 1)
         {
-            if (updated == 1)
+            if (candidate is not null)
                 await db.BackgroundTasks.Where(t => t.ChapterId == task.ChapterId && t.Id != task.Id
                         && t.CreatedAt <= task.CreatedAt && t.CandidateText != null)
                     .ExecuteUpdateAsync(s => s.SetProperty(t => t.CandidateText, (string?)null), ct);
-            await transaction.CommitAsync(ct);
+            if (transaction is not null)
+                await transaction.CommitAsync(ct);
         }
     }
 
@@ -163,5 +230,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         task.CandidateText?.Length ?? 0,
         task.ValidationDetails is { } details
             ? JsonSerializer.Deserialize<ChapterDraftValidationDetail[]>(details) ?? []
-            : []);
+            : [], task.TraceWarning);
 }
+
+internal sealed class ChapterDraftTraceWriteException(string message, Exception? inner = null) : Exception(message, inner);

@@ -22,6 +22,8 @@ RUN dotnet publish src/MuseSpace.Api/MuseSpace.Api.csproj \
 # ── Runtime Stage ─────────────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
+ARG MUSESPACE_BUILD_REVISION
+ENV MUSESPACE_BUILD_REVISION=$MUSESPACE_BUILD_REVISION
 
 # .NET 8+ 官方镜像已内置非 root 用户 'app'（UID 1654），无需手动创建
 # Copy published output

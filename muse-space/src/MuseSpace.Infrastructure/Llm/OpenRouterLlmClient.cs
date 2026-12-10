@@ -14,6 +14,7 @@ public sealed class OpenRouterLlmClient : ILlmClient
 {
     private readonly HttpClient _httpClient;
     private readonly LlmOptions _options;
+    internal string RequestModel => _selector.ActiveModel ?? _options.ModelName;
     private readonly LlmProviderSelector _selector;
     private readonly ILogger<OpenRouterLlmClient> _logger;
 
@@ -35,7 +36,7 @@ public sealed class OpenRouterLlmClient : ILlmClient
         CancellationToken cancellationToken = default)
     {
         // 运行时切换的模型优先，否则用配置文件默认值
-        var modelName = _selector.ActiveModel ?? _options.ModelName;
+        var modelName = RequestModel;
         var request = new ChatCompletionRequest
         {
             Model = modelName,
@@ -100,7 +101,7 @@ public sealed class OpenRouterLlmClient : ILlmClient
         string userMessage,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var modelName = _selector.ActiveModel ?? _options.ModelName;
+        var modelName = RequestModel;
         var messages = new List<ChatMessage>
         {
             new() { Role = "system", Content = systemPrompt }

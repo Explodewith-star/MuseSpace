@@ -61,6 +61,13 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 {context.DraftText}
                 """;
 
+            var repairs = context.Trace?.Repairs;
+            if (repairs is not null)
+            {
+                repairs.Add(new(context.RepairRounds, instruction, null));
+                if (context.SaveTraceAsync is not null)
+                    await context.SaveTraceAsync(ct);
+            }
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
             if (string.IsNullOrWhiteSpace(result.Content))
             {
@@ -69,8 +76,10 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             }
 
             context.DraftText = result.Content;
+            if (repairs is not null)
+                repairs[^1] = repairs[^1] with { Output = result.Content };
             context.DraftSummary = null;
-            var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct, context.ReviewContext);
+            var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct, context.ReviewContext, context);
             context.ValidationScores = verdict.Scores;
             _logger.LogInformation("草稿第 {Round} 次修复后校验: passed={Passed}", context.RepairRounds, verdict.Passed);
 

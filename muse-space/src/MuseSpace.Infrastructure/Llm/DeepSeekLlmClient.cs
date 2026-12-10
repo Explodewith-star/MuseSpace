@@ -15,6 +15,7 @@ public sealed class DeepSeekLlmClient
 
     private readonly HttpClient _httpClient;
     private readonly DeepSeekOptions _options;
+    internal string RequestModel => _options.ModelName;
     private readonly ILogger<DeepSeekLlmClient> _logger;
 
     public DeepSeekLlmClient(

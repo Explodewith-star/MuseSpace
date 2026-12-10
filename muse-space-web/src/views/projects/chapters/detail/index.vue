@@ -12,6 +12,7 @@ import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import ChapterExportDialog from '../ChapterExportDialog.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
+import ChapterDraftTracePanel from './ChapterDraftTracePanel.vue'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
 
 const router = useRouter()
@@ -439,6 +440,7 @@ const validationLabels: Record<string, string> = {
             </ul>
             <p v-if="draftTask.postProcessingPending">正文可编辑，后台正在提取事件、事实和一致性建议。</p>
             <p v-if="draftTask.postProcessingWarning" class="draft-error">{{ draftTask.postProcessingWarning }}</p>
+            <p v-if="draftTask.traceWarning" class="draft-error">{{ draftTask.traceWarning }}</p>
             <details>
               <summary>任务信息</summary>
               <p>{{ draftTask.id }} · {{ draftTask.provider }} {{ draftTask.model }}</p>
@@ -456,6 +458,13 @@ const validationLabels: Record<string, string> = {
           <p v-if="reviewTask.errorMessage">{{ reviewTask.errorMessage }}</p>
           <pre class="draft-candidate">{{ reviewTask.candidateText }}</pre>
         </details>
+        <ChapterDraftTracePanel
+          v-if="chapter"
+          :key="chapter.id"
+          :project-id="String(route.params.id)"
+          :chapter-id="chapter.id"
+          :latest-task="draftTask"
+        />
 
         <div v-if="editingSection !== 'draft'" class="mode-panel">
           <div class="mode-panel__head">

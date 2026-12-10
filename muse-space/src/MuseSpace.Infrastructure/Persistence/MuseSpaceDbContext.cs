@@ -51,6 +51,7 @@ public class MuseSpaceDbContext : DbContext
 
     // ── 后台任务跟踪 ─────────────────────────────────────────────────────────
     public DbSet<BackgroundTaskRecord> BackgroundTasks => Set<BackgroundTaskRecord>();
+    public DbSet<ChapterDraftTrace> ChapterDraftTraces => Set<ChapterDraftTrace>();
 
     // ── memory schema：向量检索 ───────────────────────────────────────────────
     public DbSet<NovelChunkEmbedding> ChunkEmbeddings => Set<NovelChunkEmbedding>();
@@ -456,6 +457,16 @@ public class MuseSpaceDbContext : DbContext
             entity.HasOne<Chapter>().WithMany().HasForeignKey(e => e.ChapterId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<StoryProject>().WithMany().HasForeignKey(e => e.StoryProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ChapterDraftTrace>(entity =>
+        {
+            entity.ToTable("chapter_draft_traces");
+            entity.HasKey(e => e.TaskId);
+            entity.Property(e => e.TaskId).ValueGeneratedNever();
+            entity.Property(e => e.Payload).HasColumnType("text").IsRequired();
+            entity.HasOne<BackgroundTaskRecord>().WithOne().HasForeignKey<ChapterDraftTrace>(e => e.TaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

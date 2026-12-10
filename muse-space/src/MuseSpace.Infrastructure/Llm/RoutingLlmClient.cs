@@ -15,6 +15,13 @@ public sealed class RoutingLlmClient : ILlmClient
     private readonly VeniceLlmClient _venice;
     private readonly LlmProviderSelector _selector;
 
+    internal string RequestModel => _selector.Active switch
+    {
+        LlmProviderType.DeepSeek => _deepSeek.RequestModel,
+        LlmProviderType.Venice => _venice.RequestModel,
+        _ => _openRouter.RequestModel,
+    };
+
     public RoutingLlmClient(
         OpenRouterLlmClient openRouter,
         DeepSeekLlmClient deepSeek,

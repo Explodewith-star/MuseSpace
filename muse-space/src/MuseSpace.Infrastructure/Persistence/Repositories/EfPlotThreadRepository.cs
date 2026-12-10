@@ -44,13 +44,27 @@ public sealed class EfPlotThreadRepository : IPlotThreadRepository
     }
 
     /// <inheritdoc/>
-    public async Task<List<PlotThread>> GetVisibleToOutlineAsync(
+    public Task<List<PlotThread>> GetVisibleToOutlineAsync(
         Guid projectId,
         Guid outlineId,
         Guid? chainId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        VisibleToOutline(projectId, outlineId, chainId).OrderByDescending(t => t.UpdatedAt).ToListAsync(ct);
+
+    public Task<List<DraftExcludedPlotThread>> GetDraftScopeExclusionsAsync(
+        Guid projectId, Guid outlineId, Guid? chainId, int limit, CancellationToken ct)
     {
-        return await _db.PlotThreads.AsNoTracking()
+        var visible = VisibleToOutline(projectId, outlineId, chainId);
+        return _db.PlotThreads.AsNoTracking()
+            .Where(t => t.StoryProjectId == projectId && !visible.Any(item => item.Id == t.Id))
+            .OrderByDescending(t => t.UpdatedAt).ThenBy(t => t.Id)
+            .Take(limit)
+            .Select(t => new DraftExcludedPlotThread(t.Id, t.Title, t.Status, t.Visibility))
+            .ToListAsync(ct);
+    }
+
+    private IQueryable<PlotThread> VisibleToOutline(Guid projectId, Guid outlineId, Guid? chainId) =>
+        _db.PlotThreads.AsNoTracking()
             .Where(t => t.StoryProjectId == projectId
                 // 忽略已回收/废弃的伏笔
                 && t.Status != ForeshadowingStatus.PaidOff
@@ -67,9 +81,6 @@ public sealed class EfPlotThreadRepository : IPlotThreadRepository
                     || (t.Visibility == PlotThreadVisibility.ThisOutline && t.OutlineId == outlineId)
                     // 历史数据无 Visibility 字段（OutlineId/ChainId 均为 null）：视同 Project 级，不过滤
                     || (t.OutlineId == null && t.ChainId == null)
-                ))
-            .OrderByDescending(t => t.UpdatedAt)
-            .ToListAsync(ct);
-    }
+                ));
 }
 

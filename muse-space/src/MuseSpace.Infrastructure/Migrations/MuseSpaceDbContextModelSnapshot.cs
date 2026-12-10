@@ -216,6 +216,9 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("TraceWarning")
+                        .HasColumnType("text");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -546,6 +549,20 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("RunId", "Status");
 
                     b.ToTable("chapter_batch_draft_run_items", (string)null);
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterDraftTrace", b =>
+                {
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("TaskId");
+
+                    b.ToTable("chapter_draft_traces", (string)null);
                 });
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterEvent", b =>
@@ -1540,6 +1557,15 @@ namespace MuseSpace.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Run");
+                });
+
+            modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterDraftTrace", b =>
+                {
+                    b.HasOne("MuseSpace.Domain.Entities.BackgroundTaskRecord", null)
+                        .WithOne()
+                        .HasForeignKey("MuseSpace.Domain.Entities.ChapterDraftTrace", "TaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterEvent", b =>

@@ -44,6 +44,16 @@ public sealed class EfCanonFactRepository : ICanonFactRepository
             .ThenByDescending(f => f.UpdatedAt)
             .ToListAsync(ct);
 
+    public Task<List<DraftExcludedFact>> GetDraftScopeExclusionsAsync(
+        Guid projectId, Guid storyOutlineId, int limit, CancellationToken ct) =>
+        _db.CanonFacts.AsNoTracking()
+            .Where(f => f.StoryProjectId == projectId
+                && (f.StoryOutlineId != storyOutlineId || f.InvalidatedByChapterId != null))
+            .OrderByDescending(f => f.UpdatedAt).ThenBy(f => f.Id)
+            .Take(limit)
+            .Select(f => new DraftExcludedFact(f.Id, f.FactType, f.FactKey, f.StoryOutlineId != storyOutlineId))
+            .ToListAsync(ct);
+
     public Task<List<CanonFact>> GetLockedAsync(Guid projectId, CancellationToken ct = default)
         => _db.CanonFacts.AsNoTracking()
             .Where(f => f.StoryProjectId == projectId && f.IsLocked && f.InvalidatedByChapterId == null)

@@ -1,8 +1,11 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Prompt;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -72,6 +75,17 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         context.RenderedUserPrompt = _renderer.RenderUserPrompt(template, vars);
         context.WriterInputTokens = _tokenCounter.CountTokens(context.RenderedSystemPrompt)
             + _tokenCounter.CountTokens(context.RenderedUserPrompt);
+        if (context.Trace is { } trace)
+        {
+            string[] templateSections = [template.System, template.Instruction, template.Context, template.OutputFormat];
+            var templateText = string.Join("\n", templateSections);
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(templateText)));
+            var fields = vars.Select(variable => new ChapterDraftPromptField(
+                variable.Key, !string.IsNullOrWhiteSpace(variable.Value),
+                templateText.Contains($"{{{{{variable.Key}}}}}", StringComparison.Ordinal))).ToList();
+            trace.WriterInput = new(template.Name, template.Version, hash, context.RenderedSystemPrompt,
+                context.RenderedUserPrompt, fields, context.WriterInputTokens, context.Budget?.AvailableForPrompt);
+        }
         if (context.Budget is { } budget && context.WriterInputTokens > budget.AvailableForPrompt)
         {
             context.ShouldAbort = true;

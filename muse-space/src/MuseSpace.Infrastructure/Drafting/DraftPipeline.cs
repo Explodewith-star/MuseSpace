@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
@@ -11,6 +14,11 @@ namespace MuseSpace.Infrastructure.Drafting;
 /// </summary>
 public sealed class DraftPipeline
 {
+    private static readonly JsonSerializerOptions ContractJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     private readonly IEnumerable<IDraftPipelineStep> _steps;
     private readonly ILogger<DraftPipeline> _logger;
 
@@ -41,19 +49,24 @@ public sealed class DraftPipeline
                 continue;
             }
 
-            if (context.ReportStageAsync is not null)
-                await context.ReportStageAsync(step.Name, ct);
             _logger.LogDebug("Step [{Order}] {Name} 开始", step.Order, step.Name);
             var sw = Stopwatch.StartNew();
+            var trace = context.Trace;
+            trace?.Steps.Add(new(step.Name, "Running", null));
 
             bool continueNext;
             try
             {
+                if (context.ReportStageAsync is not null)
+                    await context.ReportStageAsync(step.Name, ct);
+                if (trace is not null && step.Name == "Commit" && context.SaveTraceAsync is not null)
+                    await context.SaveTraceAsync(ct);
                 continueNext = await step.ExecuteAsync(context, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 context.State = DraftState.Failed;
+                CompleteTraceStep(context, step.Name, "Interrupted", sw.ElapsedMilliseconds);
                 _logger.LogWarning("Pipeline 被取消 | Step={Name}", step.Name);
                 throw;
             }
@@ -61,6 +74,7 @@ public sealed class DraftPipeline
             {
                 sw.Stop();
                 context.StepTimings[step.Name] = sw.ElapsedMilliseconds;
+                CompleteTraceStep(context, step.Name, "Failed", sw.ElapsedMilliseconds);
                 context.State = DraftState.Failed;
                 if (ct.IsCancellationRequested)
                     ct.ThrowIfCancellationRequested();
@@ -68,6 +82,8 @@ public sealed class DraftPipeline
                 {
                     Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException =>
                         ("CHAPTER_CHANGED", "生成期间章节已修改，请在当前版本上重试。"),
+                    ChapterDraftTraceWriteException =>
+                        ("TRACE_SAVE_FAILED", "诊断快照未能保存，本次生成已停止。"),
                     _ when step.Name == "Commit" =>
                         ("SAVE_FAILED", "草稿未能保存，请稍后重试。"),
                     _ when ex.GetBaseException() is OperationCanceledException or TimeoutException =>
@@ -82,6 +98,8 @@ public sealed class DraftPipeline
 
             sw.Stop();
             context.StepTimings[step.Name] = sw.ElapsedMilliseconds;
+            CompleteTraceStep(context, step.Name, continueNext && !context.ShouldAbort ? "Completed" : "Failed",
+                sw.ElapsedMilliseconds);
             _logger.LogDebug("Step [{Order}] {Name} 完成 ({Ms}ms) → continue={Continue}",
                 step.Order, step.Name, sw.ElapsedMilliseconds, continueNext);
 
@@ -101,5 +119,13 @@ public sealed class DraftPipeline
             string.Join(", ", context.StepTimings.Select(kv => $"{kv.Key}={kv.Value}ms")));
 
         return context;
+    }
+
+    private static void CompleteTraceStep(DraftPipelineContext context, string name, string status, long elapsed)
+    {
+        if (context.Trace is not { } trace) return;
+        trace.Steps[^1] = new ChapterDraftStepTrace(name, status, elapsed);
+        if (name is "ContractBuild" or "ContinuityContext" && context.Contract is not null)
+            trace.Contract = JsonSerializer.SerializeToElement(context.Contract, ContractJson);
     }
 }

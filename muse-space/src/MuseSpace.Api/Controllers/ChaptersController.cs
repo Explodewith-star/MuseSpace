@@ -181,6 +181,29 @@ public class ChaptersController : ControllerBase
             task is null ? null : ChapterDraftTracker.ToResponse(task, reviewId)));
     }
 
+    [HttpGet("{chapterId:guid}/generate-draft/runs")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterDraftRunPage>>> ListDraftRuns(
+        Guid projectId, Guid chapterId, [FromQuery] int? offset, CancellationToken ct)
+    {
+        var runs = await _draftTasks.ListRunsAsync(projectId, chapterId, offset ?? 0, ct);
+        return Ok(ApiResponse<ChapterDraftRunPage>.Ok(runs));
+    }
+
+    [HttpGet("{chapterId:guid}/generate-draft/runs/{taskId:guid}")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTraceDetails>>> GetDraftTrace(
+        Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
+    {
+        var details = await _draftTasks.ReadTraceAsync(projectId, chapterId, taskId, ct);
+        return details is null
+            ? NotFound(ApiResponse<ChapterDraftTraceDetails>.Fail("生成任务不存在"))
+            : Ok(ApiResponse<ChapterDraftTraceDetails>.Ok(details));
+    }
+
     /// <summary>触发本章节草稿修改（基于用户指令对已有草稿进行重写）。</summary>
     [HttpPost("{chapterId:guid}/revise-draft")]
     public ActionResult<ApiResponse<string>> ReviseDraft(

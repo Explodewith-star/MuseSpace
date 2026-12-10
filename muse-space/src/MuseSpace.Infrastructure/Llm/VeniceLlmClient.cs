@@ -15,6 +15,7 @@ public sealed class VeniceLlmClient
 {
     private readonly HttpClient _httpClient;
     private readonly VeniceOptions _options;
+    internal string RequestModel => _selector.ActiveModel ?? _options.ModelName;
     private readonly LlmProviderSelector _selector;
     private readonly ILogger<VeniceLlmClient> _logger;
 
@@ -35,7 +36,7 @@ public sealed class VeniceLlmClient
         string userPrompt,
         CancellationToken cancellationToken = default)
     {
-        var modelName = _selector.ActiveModel ?? _options.ModelName;
+        var modelName = RequestModel;
         var request = new ChatCompletionRequest
         {
             Model = modelName,

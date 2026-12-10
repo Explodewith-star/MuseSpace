@@ -21,6 +21,7 @@ public class BackgroundTaskRecord
     public string? Provider { get; set; }
     public string? Model { get; set; }
     public string? PostProcessingWarning { get; set; }
+    public string? TraceWarning { get; set; }
     public bool PostProcessingPending { get; set; }
     public BackgroundTaskType TaskType { get; set; }
     public BackgroundTaskStatus Status { get; set; } = BackgroundTaskStatus.Pending;

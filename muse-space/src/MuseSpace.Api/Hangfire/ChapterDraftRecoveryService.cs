@@ -9,6 +9,8 @@ public sealed class ChapterDraftRecoveryService(
     IServiceScopeFactory scopeFactory,
     ILogger<ChapterDraftRecoveryService> logger) : BackgroundService
 {
+    private const string TraceInterrupted = "执行中断，诊断记录可能仅包含已保存的检查点。";
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
@@ -35,7 +37,8 @@ public sealed class ChapterDraftRecoveryService(
             var chapter = await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct);
             if (chapter?.LastDraftTaskId == task.Id)
             {
-                await tasks.FinishAsync(task, task.Status, null, null, ct, postProcessingPending: true);
+                await tasks.FinishAsync(task, task.Status, null, null, ct, postProcessingPending: true,
+                    traceWarning: TraceInterrupted);
                 await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理在运行中断后未能确认。", ct);
             }
             else if (task.Status == BackgroundTaskStatus.Pending)
@@ -45,7 +48,8 @@ public sealed class ChapterDraftRecoveryService(
             }
             else
             {
-                await tasks.FinishAsync(task, task.Status, "INTERRUPTED", "执行服务中断或未能写入结果，请重试。", ct);
+                await tasks.FinishAsync(task, task.Status, "INTERRUPTED", "执行服务中断或未能写入结果，请重试。", ct,
+                    traceWarning: TraceInterrupted);
             }
             await PublishAsync(tasks, notifications, task, ct);
         }
