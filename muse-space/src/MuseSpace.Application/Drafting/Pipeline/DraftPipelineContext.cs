@@ -84,6 +84,8 @@ public sealed class DraftPipelineContext
 
     /// <summary>各步骤执行耗时 (ms)</summary>
     public Dictionary<string, long> StepTimings { get; } = [];
+    public ChapterDraftTraceResponse? Trace { get; init; }
+    public Func<CancellationToken, Task>? SaveTraceAsync { get; init; }
 
     /// <summary>Pipeline 级别的取消令牌</summary>
     public CancellationToken CancellationToken { get; init; }

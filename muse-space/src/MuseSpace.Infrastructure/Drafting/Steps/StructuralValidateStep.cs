@@ -48,6 +48,7 @@ public sealed class StructuralValidateStep : IDraftPipelineStep
         if (issues.Count > 0)
         {
             context.ValidationIssues.AddRange(issues);
+            context.Trace?.StructuralIssues.AddRange(issues);
             _logger.LogWarning("结构校验发现 {Count} 个问题: {Issues}",
                 issues.Count, string.Join("; ", issues));
         }

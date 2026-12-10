@@ -19,6 +19,7 @@ public sealed record ChapterDraftTaskResponse(
     Guid? ReviewTaskId,
     string? CandidateText,
     int CandidateLength,
-    IReadOnlyList<ChapterDraftValidationDetail> Validation);
+    IReadOnlyList<ChapterDraftValidationDetail> Validation,
+    string? TraceWarning);
 
 public sealed record ChapterDraftValidationDetail(string Dimension, string Evidence);

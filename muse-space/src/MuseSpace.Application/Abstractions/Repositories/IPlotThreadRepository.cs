@@ -19,5 +19,11 @@ public interface IPlotThreadRepository
         Guid outlineId,
         Guid? chainId,
         CancellationToken ct = default);
+
+    Task<List<DraftExcludedPlotThread>> GetDraftScopeExclusionsAsync(
+        Guid projectId, Guid outlineId, Guid? chainId, int limit, CancellationToken ct);
 }
+
+public sealed record DraftExcludedPlotThread(
+    Guid Id, string Title, ForeshadowingStatus Status, PlotThreadVisibility Visibility);
 

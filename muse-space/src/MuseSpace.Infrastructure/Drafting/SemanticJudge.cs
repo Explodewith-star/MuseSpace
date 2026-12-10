@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
@@ -34,25 +35,56 @@ public sealed partial class SemanticJudge
         ChapterContract contract,
         string draftText,
         CancellationToken ct,
-        string? reviewContext = null)
+        string? reviewContext = null,
+        DraftPipelineContext? draftContext = null)
     {
         var systemPrompt = BuildJudgeSystemPrompt();
         var userPrompt = BuildJudgeUserPrompt(contract, draftText, reviewContext);
+        var reviews = draftContext?.Trace?.Reviews;
+        if (reviews is not null)
+        {
+            reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt));
+            try
+            {
+                if (draftContext.SaveTraceAsync is not null)
+                    await draftContext.SaveTraceAsync(ct);
+            }
+            catch
+            {
+                reviews[^1] = reviews[^1] with { Status = "Interrupted" };
+                throw;
+            }
+        }
 
+        ValidationVerdict verdict;
         try
         {
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
-            return ParseVerdict(result.Content, contract, draftText);
+            verdict = ParseVerdict(result.Content, contract, draftText);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (reviews is not null)
+                reviews[^1] = reviews[^1] with { Status = "Interrupted" };
             throw;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "SemanticJudge 调用失败");
-            return UnavailableVerdict("草稿校验服务暂不可用");
+            verdict = UnavailableVerdict("草稿校验服务暂不可用");
         }
+        if (reviews is not null)
+            reviews[^1] = reviews[^1] with
+            {
+                Status = verdict.Scores.Count == 0 ? "Unavailable" : verdict.Passed ? "Passed" : "Rejected",
+                OverallScore = verdict.Scores.Count == 0 ? null : verdict.OverallScore,
+                Scores = verdict.Scores.Select(score => new ChapterDraftScoreTrace(score.DimensionName, score.Score,
+                    verdict.BlockingDimensions.Contains(score.DimensionName), score.Evidence)).ToList(),
+                MustInclude = verdict.MustIncludeChecks,
+                Evidence = verdict.ViolationEvidence,
+                RepairInstruction = verdict.RepairInstruction,
+            };
+        return verdict;
     }
 
     private static string BuildJudgeSystemPrompt() =>
@@ -138,7 +170,7 @@ public sealed partial class SemanticJudge
 
             doc.RootElement.TryGetProperty("dimension_evidence", out var evidenceByDimension);
             var scores = new List<DimensionScore>();
-            var allBlockersPassed = true;
+            var blockers = new List<string>();
             foreach (var dim in Dimensions)
             {
                 if (!scoresEl.TryGetProperty(dim.Name, out var value) || value.ValueKind != JsonValueKind.Number
@@ -155,7 +187,7 @@ public sealed partial class SemanticJudge
                     evidence = dim.Description;
                 scores.Add(new DimensionScore(dim.Name, score, isBlocker, evidence));
                 if (isBlocker && score < dim.Threshold)
-                    allBlockersPassed = false;
+                    blockers.Add(dim.Name);
             }
 
             var overall = scores.Average(score => score.Score);
@@ -164,20 +196,24 @@ public sealed partial class SemanticJudge
             string? repair = doc.RootElement.TryGetProperty("repair_instruction", out var ri)
                 ? ri.GetString() : null;
 
-            var missingPoints = FindUnverifiedPoints(doc.RootElement, contract.MustIncludePoints, draftText);
+            var pointChecks = ReadPointChecks(doc.RootElement, contract.MustIncludePoints.Count, draftText);
+            var missingPoints = pointChecks.Where(point => point.Met != true || !point.EvidenceFound)
+                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToList();
             if (missingPoints.Count > 0)
             {
                 var details = $"未落实或缺少正文证据的必中要点：{string.Join("；", missingPoints)}";
                 scores.Add(new DimensionScore("must_include_points", 0, true, details));
-                allBlockersPassed = false;
+                blockers.Add("must_include_points");
                 violation = string.IsNullOrWhiteSpace(violation) ? details : $"{violation}\n{details}";
             }
 
             return new ValidationVerdict
             {
                 Scores = scores,
+                BlockingDimensions = blockers,
+                MustIncludeChecks = pointChecks,
                 OverallScore = overall,
-                Passed = allBlockersPassed && overall >= 0.7,
+                Passed = blockers.Count == 0 && overall >= 0.7,
                 ViolationEvidence = violation,
                 RepairInstruction = repair
             };
@@ -189,11 +225,12 @@ public sealed partial class SemanticJudge
         }
     }
 
-    private static List<string> FindUnverifiedPoints(JsonElement result, IReadOnlyList<string> points, string draftText)
+    private static IReadOnlyList<ChapterDraftPointTrace> ReadPointChecks(JsonElement result, int pointCount, string draftText)
     {
-        if (points.Count == 0) return [];
+        if (pointCount == 0) return [];
 
-        var verified = new HashSet<int>();
+        var pointChecks = Enumerable.Range(1, pointCount)
+            .Select(number => new ChapterDraftPointTrace(number, null, false, null)).ToArray();
         if (result.TryGetProperty("must_include_checks", out var checks) && checks.ValueKind == JsonValueKind.Array)
         {
             foreach (var check in checks.EnumerateArray())
@@ -202,19 +239,20 @@ public sealed partial class SemanticJudge
                     || !check.TryGetProperty("index", out var index)
                     || index.ValueKind != JsonValueKind.Number
                     || !index.TryGetInt32(out var number)
+                    || number < 1 || number > pointCount
                     || !check.TryGetProperty("met", out var met)
-                    || met.ValueKind != JsonValueKind.True
-                    || !check.TryGetProperty("evidence", out var evidence)
-                    || evidence.ValueKind != JsonValueKind.String)
+                    || met.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     continue;
 
-                if (evidence.GetString()?.Trim() is { Length: > 0 } excerpt
-                    && draftText.Contains(excerpt, StringComparison.Ordinal))
-                    verified.Add(number);
+                var excerpt = check.TryGetProperty("evidence", out var evidence) && evidence.ValueKind == JsonValueKind.String
+                    ? evidence.GetString()?.Trim() : null;
+                var found = !string.IsNullOrEmpty(excerpt) && draftText.Contains(excerpt, StringComparison.Ordinal);
+                if (pointChecks[number - 1] is not { Met: true, EvidenceFound: true })
+                    pointChecks[number - 1] = new(number, met.GetBoolean(), found, excerpt);
             }
         }
 
-        return points.Where((_, i) => !verified.Contains(i + 1)).ToList();
+        return pointChecks;
     }
 
     private static ValidationVerdict UnavailableVerdict(string reason) => new()

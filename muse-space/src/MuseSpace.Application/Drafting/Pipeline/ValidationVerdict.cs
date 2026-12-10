@@ -1,3 +1,5 @@
+using MuseSpace.Contracts.Chapters;
+
 namespace MuseSpace.Application.Drafting.Pipeline;
 
 /// <summary>
@@ -7,6 +9,8 @@ public sealed class ValidationVerdict
 {
     /// <summary>各维度评分</summary>
     public IReadOnlyList<DimensionScore> Scores { get; init; } = [];
+    public IReadOnlyList<string> BlockingDimensions { get; init; } = [];
+    public IReadOnlyList<ChapterDraftPointTrace> MustIncludeChecks { get; init; } = [];
 
     /// <summary>整体加权平均分 (0-1)</summary>
     public double OverallScore { get; init; }

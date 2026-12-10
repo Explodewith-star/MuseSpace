@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Infrastructure.Persistence;
 
@@ -23,58 +24,46 @@ public sealed class SchemaMigrationRunner
     /// <summary>
     /// 确保 schema_migrations 表存在。
     /// </summary>
-    public async Task EnsureTableAsync(CancellationToken ct)
-    {
-        const string sql = """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                "Version" varchar(100) PRIMARY KEY,
-                "AppliedAt" timestamptz NOT NULL DEFAULT now()
-            );
-            """;
-        await _db.Database.ExecuteSqlRawAsync(sql, ct);
-    }
+    public Task EnsureTableAsync(CancellationToken ct) =>
+        _db.Database.ExecuteSqlRawAsync(SchemaMigrationRegistry.EnsureTableSql, ct);
 
     /// <summary>
     /// 如果 version 未跑过，则执行 action 并登记；事务保证两者原子。
     /// </summary>
-    public async Task<bool> RunOnceAsync(string version, Func<MuseSpaceDbContext, CancellationToken, Task> action, CancellationToken ct)
+    public async Task<bool> RunOnceAsync(string version, Func<MuseSpaceDbContext, CancellationToken, Task> action,
+        CancellationToken ct, string? lockSql = null)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        if (lockSql is not null)
+            await _db.Database.ExecuteSqlRawAsync(lockSql, ct);
         await EnsureTableAsync(ct);
 
-        // 幂等检查（避免依赖 EF SqlQueryRaw 的列名约定，直接走 ADO.NET）
         var conn = _db.Database.GetDbConnection();
-        if (conn.State != System.Data.ConnectionState.Open)
-            await conn.OpenAsync(ct);
+        bool alreadyApplied;
         await using (var cmd = conn.CreateCommand())
         {
+            cmd.Transaction = tx.GetDbTransaction();
             cmd.CommandText = "SELECT 1 FROM schema_migrations WHERE \"Version\" = @v";
             var p = cmd.CreateParameter();
             p.ParameterName = "@v";
             p.Value = version;
             cmd.Parameters.Add(p);
-            var exists = await cmd.ExecuteScalarAsync(ct);
-            if (exists is not null)
-            {
-                _logger.LogDebug("[Migration] {Version} already applied, skipped", version);
-                return false;
-            }
+            alreadyApplied = await cmd.ExecuteScalarAsync(ct) is not null;
         }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        try
+        if (alreadyApplied)
         {
-            await action(_db, ct);
-            await _db.Database.ExecuteSqlRawAsync(
-                "INSERT INTO schema_migrations(\"Version\") VALUES ({0}) ON CONFLICT DO NOTHING",
-                [version], ct);
             await tx.CommitAsync(ct);
-            _logger.LogInformation("[Migration] {Version} applied", version);
-            return true;
+            _logger.LogDebug("[Migration] {Version} already applied, skipped", version);
+            return false;
         }
-        catch
-        {
-            await tx.RollbackAsync(ct);
-            throw;
-        }
+
+        await action(_db, ct);
+        await _db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO schema_migrations(\"Version\") VALUES ({0}) ON CONFLICT DO NOTHING",
+            [version], ct);
+        await tx.CommitAsync(ct);
+        _logger.LogInformation("[Migration] {Version} applied", version);
+        return true;
     }
 }

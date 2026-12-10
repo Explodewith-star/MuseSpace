@@ -46,6 +46,7 @@ jobs:
         with:
           context: ./muse-space # MuseSpace.slnx 和 src/ 都在这里
           file: ./muse-space/deployment/Dockerfile
+          build-args: MUSESPACE_BUILD_REVISION=${{ github.sha }}
           push: true
           tags: |
             ghcr.io/${{ env.OWNER }}/musespace-api:latest

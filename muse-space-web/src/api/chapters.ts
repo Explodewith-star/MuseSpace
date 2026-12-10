@@ -92,6 +92,7 @@ export interface ChapterDraftTask {
   errorMessage?: string
   failureCode?: string
   postProcessingWarning?: string
+  traceWarning?: string
   postProcessingPending: boolean
   createdAt: string
   startedAt?: string
@@ -118,6 +119,76 @@ export function getChapterDraftTask(projectId: string, chapterId: string, taskId
     params: taskId ? { taskId } : undefined,
     silent: true,
   })
+}
+
+export type ChapterDraftRun = Pick<ChapterDraftTask,
+  'id' | 'status' | 'stage' | 'failureCode' | 'errorMessage' | 'createdAt' | 'provider' | 'model'
+  | 'postProcessingPending' | 'postProcessingWarning' | 'traceWarning'>
+
+export interface ChapterDraftTrace {
+  buildVersion: string
+  chapterVersion?: number
+  contract?: {
+    sceneGoal?: string
+    conflict?: string
+    emotionCurve?: string
+    planSummary?: string
+    boundaryInstruction?: string
+    mustIncludePoints: string[]
+    continuationSource?: { number: number; title?: string; isFinal: boolean; textHash: string }
+  }
+  writerInput?: {
+    template: string
+    templateVersion: string
+    templateHash: string
+    systemPrompt: string
+    userPrompt: string
+    fields: { key: string; hasValue: boolean; inTemplate: boolean }[]
+    estimatedTokens: number
+    tokenBudget?: number
+  }
+  writerRequested: boolean
+  writerResponded: boolean
+  writerInputTokens: number
+  writerOutputTokens: number
+  originalDraft?: string
+  steps: { step: string; status: string; durationMs?: number }[]
+  materials: { id: string; kind: string; label: string; reason: string; promptField?: string }[]
+  materialNotes: string[]
+  structuralIssues: string[]
+  reviews: {
+    round: number
+    status: string
+    overallScore?: number
+    scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string }[]
+    evidence?: string
+    repairInstruction?: string
+    systemPrompt: string
+    userPrompt: string
+  }[]
+  repairs: { round: number; instruction?: string; output?: string }[]
+}
+
+export interface ChapterDraftTraceDetails {
+  task: ChapterDraftRun
+  trace: ChapterDraftTrace | null
+  candidateText?: string
+}
+
+export function getChapterDraftRuns(projectId: string, chapterId: string, offset: number) {
+  return request.get<{ runs: ChapterDraftRun[]; newerOffset: number | null; olderOffset: number | null }>(
+    `/projects/${projectId}/chapters/${chapterId}/generate-draft/runs`, {
+    params: { offset },
+    silent: true,
+  })
+}
+
+export function getChapterDraftTrace(projectId: string, chapterId: string, taskId: string) {
+  return request.get<ChapterDraftTraceDetails>(
+    `/projects/${projectId}/chapters/${chapterId}/generate-draft/runs/${taskId}`,
+    { silent: true },
+  )
 }
 
 /** 一键采用为定稿的响应体 */
