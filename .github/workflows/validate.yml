@@ -29,10 +29,13 @@ jobs:
           node-version: 22.x
       - name: Test release checks and build application
         run: bash scripts/verify.sh
+      - name: Install isolated UI test driver
+        run: npm install --ignore-scripts --no-fund --no-audit --prefix "$RUNNER_TEMP/ui" playwright-core@1.56.1
       - name: Test the Vite proxy, API and disposable pgvector database
         run: |
           bash scripts/cloud-sandbox.sh --smoke
           # A second run must work while sockets from the first are in TIME_WAIT.
-          MUSESPACE_TEST_DRAFT_OUTPUTS=1 bash scripts/cloud-sandbox.sh --smoke
+          export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
+          MUSESPACE_TEST_BROWSER=1 MUSESPACE_TEST_DRAFT_OUTPUTS=1 bash scripts/cloud-sandbox.sh --smoke
           test ! -e muse-space/data/files/.storage-id
           test -z "$(git status --porcelain -- muse-space/data)"

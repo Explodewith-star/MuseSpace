@@ -25,6 +25,51 @@ public sealed class DraftOutputPostgresTests
     }
 
     [SandboxFact]
+    public async Task BrowserHistoryFixtureUsesRealStoredBodiesAcrossPages()
+    {
+        var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("MUSESPACE_TEST_DB"));
+        Assert.Equal("127.0.0.1", config.Host);
+        Assert.Equal("muse_sandbox", config.Database);
+        var opts = new DbContextOptionsBuilder<MuseSpaceDbContext>()
+            .UseNpgsql(config.ConnectionString, pg => pg.UseVector()).Options;
+        await using var db = new MuseSpaceDbContext(opts);
+        var project = new StoryProject { Name = "草稿历史验收" };
+        var outline = new StoryOutline { StoryProjectId = project.Id, Name = "验收分卷", IsDefault = true };
+        var chapter = new Chapter { StoryProjectId = project.Id, StoryOutlineId = outline.Id, Number = 1,
+            Title = "历史验收", DraftText = "乙稿独有的石桥。" };
+        db.AddRange(project, outline, chapter);
+        var runs = new List<Guid>();
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        for (int n = 0; n < 18; n++)
+        {
+            var task = new BackgroundTaskRecord
+            {
+                ChapterId = chapter.Id, StoryProjectId = project.Id, Title = "历史验收",
+                TaskType = BackgroundTaskType.ChapterDraftGeneration, CreatedAt = DateTime.UtcNow.AddMinutes(-n),
+                Status = n is 1 or 2 ? BackgroundTaskStatus.Completed : BackgroundTaskStatus.Failed,
+                CandidateText = n == 0 ? "未采用的丙稿" : null
+            };
+            db.Add(task);
+            runs.Add(task.Id);
+            if (n == 1) chapter.LastDraftTaskId = task.Id;
+            if (n is not (1 or 2)) continue;
+            var text = n == 1 ? chapter.DraftText : "甲稿独有的纸灯。";
+            var hash = ChapterStoryText.Fingerprint(text);
+            var trace = new ChapterDraftTraceResponse { BuildVersion = "fixture", OriginalDraft = text, SavedTextHash = hash };
+            trace.Reviews.Add(new(0, "Passed", n == 1 ? 0.91 : 0.82, [], [new(1, true, true, text, [text])],
+                null, null, "测试系统", "本轮评审 " + text, TextHash: hash, ReviewModel: "fixture", RuleVersion: "evidence-v2"));
+            db.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = JsonSerializer.Serialize(trace, json) });
+        }
+        await db.SaveChangesAsync();
+        var tracker = new ChapterDraftTracker(db);
+        Assert.Equal(15, (await tracker.ListRunsAsync(project.Id, chapter.Id, 0, default)).Runs.Count);
+        Assert.Single((await tracker.ListRunsAsync(project.Id, chapter.Id, 15, default, BackgroundTaskStatus.Failed)).Runs);
+        Assert.Null((await tracker.FindAsync(project.Id, chapter.Id, runs[1], default))!.CandidateText);
+        if (Environment.GetEnvironmentVariable("MUSESPACE_TEST_FIXTURE") is { } path)
+            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new { project = project.Id, chapter = chapter.Id, runs }));
+    }
+
+    [SandboxFact]
     public async Task LateAndRepeatedOutputIsIsolatedAndRollbackDoesNotConsumeReceipt()
     {
         var config = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("MUSESPACE_TEST_DB"));

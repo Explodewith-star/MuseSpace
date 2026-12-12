@@ -1,0 +1,82 @@
+// Run only against the disposable Linux sandbox created by cloud-sandbox.sh.
+const { chromium } = require('playwright-core')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { project, chapter, runs } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const [rejected, b, a] = runs
+const base = 'http://127.0.0.1:5173'
+const path = '/projects/' + project + '/chapters/' + chapter
+const api = base + '/api' + path + '/generate-draft/runs'
+const app = base + path
+async function verify() {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome' })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 850 } })
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    page.setDefaultTimeout(12000)
+    const panel = page.locator('.draft-trace')
+    const select = panel.locator('#draft-trace-run')
+    const open = async () => {
+      await panel.locator(':scope > summary').click()
+      await panel.getByText('当前草稿来源 · ' + b, { exact: true }).waitFor()
+      await panel.locator('blockquote').filter({ hasText: '乙稿独有的石桥' }).waitFor()
+      await select.locator('option').nth(14).waitFor({ state: 'attached' })
+      assert.equal(await select.inputValue(), b)
+      assert.equal(await select.locator('option').count(), 15)
+      assert(!(await panel.innerText()).includes('未采用的丙稿'))
+    }
+    await page.goto(app)
+    await open()
+    await select.selectOption(a)
+    await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let started
+    const arrived = new Promise(resolve => { started = resolve })
+    let done
+    const sent = new Promise(resolve => { done = resolve })
+    await page.route(api + '/' + b, async route => {
+      const response = await route.fetch()
+      started()
+      await gate
+      await route.fulfill({ response })
+      done()
+    }, { times: 1 })
+    await select.selectOption(b)
+    await arrived
+    await panel.getByText('正在读取任务', { exact: false }).waitFor()
+    assert(!(await panel.innerText()).includes('甲稿独有的纸灯'))
+    await select.selectOption(a)
+    await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
+    release()
+    await sent
+    await page.waitForLoadState('networkidle')
+    assert.equal(await select.inputValue(), a)
+    assert(!(await panel.innerText()).includes('乙稿独有的石桥'))
+    await page.reload()
+    await open()
+    await page.route(api + '/' + rejected, route => route.fulfill({
+      status: 503, json: { success: false, errorMessage: '详情测试失败' },
+    }), { times: 1 })
+    await select.selectOption(rejected)
+    await panel.getByRole('alert').filter({ hasText: '503' }).waitFor()
+    await panel.getByRole('button', { name: '重试' }).click()
+    await panel.getByText('未采用的丙稿', { exact: true }).waitFor()
+    await panel.getByLabel('按任务状态筛选').selectOption('Failed')
+    await panel.getByRole('button', { name: '更早记录' }).click()
+    await panel.getByText('历史任务 · ' + runs[17], { exact: true }).waitFor()
+    assert.equal(await select.locator('option').count(), 1)
+    await panel.getByText('此任务未留存正文。').waitFor()
+    await panel.getByRole('button', { name: '较新记录' }).click()
+    await panel.getByText('历史任务 · ' + rejected, { exact: true }).waitFor()
+    await page.goto(app + '?draftTask=' + a)
+    await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
+    assert.deepEqual(errors, [])
+    console.log('Chapter UI passed: 18 runs, late A-B-A, refresh, 503 retry, status pages, legacy and deep link.')
+  } finally {
+    await browser.close()
+  }
+}
+const deadline = setTimeout(() => { console.error('Chapter history exceeded 90 seconds'); process.exit(1) }, 90000)
+verify().catch(error => { console.error(error); process.exitCode = 1 }).finally(() => clearTimeout(deadline))

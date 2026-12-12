@@ -134,10 +134,13 @@ assert request(detail)["draftText"] == draft
 print("Sandbox passed: Vite page, API proxy, create project and chapter, save and reload draft.")
 PY
   if [[ "${MUSESPACE_TEST_DRAFT_OUTPUTS:-0}" == 1 ]]; then
-    export MUSESPACE_TEST_DB="$test_connection"
+    export MUSESPACE_TEST_DB="$test_connection" MUSESPACE_TEST_FIXTURE="$temp/fixture.json"
     dotnet test muse-space/tests/MuseSpace.UnitTests/MuseSpace.UnitTests.csproj --configuration Release \
       --no-restore --filter FullyQualifiedName~DraftOutputPostgresTests
-    unset MUSESPACE_TEST_DB
+    unset MUSESPACE_TEST_DB MUSESPACE_TEST_FIXTURE
+    if [[ "${MUSESPACE_TEST_BROWSER:-0}" == 1 ]]; then
+      node scripts/verify-chapter-page.cjs "$temp/fixture.json"
+    fi
   fi
   # The cleanup worker initializes the storage ID asynchronously.
   for _ in {1..10}; do
