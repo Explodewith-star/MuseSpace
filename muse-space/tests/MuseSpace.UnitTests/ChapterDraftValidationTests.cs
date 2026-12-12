@@ -398,9 +398,9 @@ public sealed class ChapterDraftValidationTests
     public async Task ConsecutiveActionsNeedTwoOrderedQuotes(string basis, string action, string then, bool pass)
     {
         var details = $$"""
-            "basis":"{{basis}}","actor":"","steps":[{"need":"推车","quote":"{{action}}"},{"need":"上坡","quote":"上了坡"}],"then":"{{then}}"
+            "basis":"{{basis}}","actor":"","steps":["推车","上坡"]
             """;
-        var reply = ReviewForFirstPoint("""["他推车上了坡","他转身离开"]""").Replace("\"basis\":\"direct\"", details);
+        var reply = ReviewForFirstPoint($$"""["{{action}}","上了坡","{{then}}"]""").Replace("\"basis\":\"direct\"", details);
         var llm = new ScriptedClient(reply, reply);
         var verdict = await new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance)
             .JudgeAsync(new ChapterContract { MustIncludePoints = ["推车上坡后离开"] },
@@ -445,7 +445,7 @@ public sealed class ChapterDraftValidationTests
     public async Task ActionEvidenceMustCoverTheOriginalPlanEvenWhenTheResultMatches()
     {
         var raw = ReviewForFirstPoint("""["车到站了","他转身走了"]""").Replace("\"basis\":\"direct\"",
-            """ "basis":"sequence","actor":"司机","steps":[{"need":"到站","quote":"车到站了"}],"then":"他转身走了" """);
+            """ "basis":"sequence","actor":"司机","steps":["到站"] """);
         const string point = "司机推车到站后离开";
         var judge = new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance);
         var verdict = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = [point] },
@@ -454,6 +454,32 @@ public sealed class ChapterDraftValidationTests
         Assert.Contains("动作拆分与计划前半句不符", Assert.Single(verdict.MustIncludeChecks).Reason);
         Assert.Contains("「司机推车到站」", AuthorRequirement.ForWriter(point));
         Assert.DoesNotContain("实际动作", AuthorRequirement.ForWriter(AuthorRequirement.Exact + point));
+    }
+
+    [Theory]
+    [InlineData("他还没说出第二个字", false)]
+    [InlineData("那个好字刚到嘴边", true)]
+    public async Task InterruptionRequiresEvidenceOfTheIntendedCue(string lead, bool pass)
+    {
+        var raw = ReviewForFirstPoint($$"""["{{lead}}","她先答了"]""");
+        var judge = new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance);
+        var verdict = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = ["她抢在“好”字前回答"] },
+            lead + "，她先答了。", default);
+        Assert.Equal(pass, verdict.Passed);
+        Assert.Equal(!pass, verdict.ReviewUnavailable);
+        Assert.Null(Assert.Single(verdict.MustIncludeChecks).LiteralMatched);
+    }
+
+    [Fact]
+    public async Task MultipleExcerptsCanSupportOneActionBeforeDeparture()
+    {
+        var raw = ReviewForFirstPoint("""["他推着车","上了坡","转身离去"]""").Replace("\"basis\":\"direct\"",
+            """ "basis":"sequence","actor":"他","steps":["推车上坡"] """);
+        var judge = new SemanticJudge(new ScriptedClient(raw), NullLogger<SemanticJudge>.Instance);
+        var verdict = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = ["他推车上坡后离去"] },
+            "他推着车，慢慢上了坡，转身离去。", default);
+        Assert.True(verdict.Passed);
+        Assert.Equal(3, Assert.Single(verdict.MustIncludeChecks).EvidenceExcerpts!.Count);
     }
 
     private static string ReviewForFirstPoint(string evidence) => $$"""

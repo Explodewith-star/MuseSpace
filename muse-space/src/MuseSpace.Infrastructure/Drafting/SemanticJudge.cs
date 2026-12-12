@@ -67,7 +67,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v7"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v8"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -139,6 +139,7 @@ public sealed partial class SemanticJudge
         3. 其余有明确证据或同义表达用 direct。只靠推断用 inferred，不能 supported。
         先核查全文中的反证。逐场景复算分项之和、总数是否含叙述者、出入和状态变化。检查人物移动、行动方向、发言人、动作发生的先后与因果。
         计算场内人数前先确认初始成员已在该处。清点时分处多地且正文没有交代会合，不得当成已在室内。人在室外却直接退出室内、无移动导致的空间跳变，均须指出。
+        要点要求在特定字词说出口之前打断时，需要被打断者即将说出该字词的证据，以及另一人抢先开口的证据。仅仅在对方说完之前接话，无法证明特定话头。若先说出口又写未说出口，指出自相矛盾。
         若全文明确自相矛盾，goal_adherence 必须低于 0.7，在 violation_evidence 给出两处冲突原文和理由。不要将视角限制或合理留白当作矛盾。
         每个编号只输出一次。把复合要求拆成主体、动作、方向、时序、位置、数量、状态和结果中实际要求的条件。reason 简述每个条件与证据的对应关系或缺口。
         必须先给出原文 evidence 和理由 reason，再判定 finding：
@@ -146,8 +147,8 @@ public sealed partial class SemanticJudge
         missing 表示读完全文仍缺明确要求的动作或结果，指出具体缺项。contradicted 表示原文明确与要求冲突，须引冲突原句。uncertain 表示确有歧义需要核对。
         例：要求推车上坡后离开，只写到达坡顶再推车下坡，则上坡手段 missing。未要求的具体手段不得自行追加为条件。
         带【逐字】的要点须连续逐字出现，带【章末逐字】的还须位于全文末尾，标记本身不写进正文。其他要点按语义核对。
-        仅在编号明确要求 sequence 时使用它，优先于 method。先把前半句拆开主语 actor 与各动作 steps，分别为手段、结果找原文。每个 need 来自计划，quote 是实际执行该动作的连续原文。then 摘录后半句动作。引文按序不重叠，均放入 evidence。
-        例：“骑手蹬车上坡后离去”应有 "basis":"sequence","actor":"骑手","steps":[{"need":"蹬车","quote":"踩着踏板"},{"need":"上坡","quote":"骑上坡顶"}],"then":"人走了"。actor 与各 need 依序拼接须等于前半句，省略主语时 actor 为空。职业名称、物件、结果、事后收拾工具都不能证明实际执行。若只写车到了坡顶，没写蹬车则判 missing，说明缺项，不编引文。
+        仅在编号明确要求 sequence 时使用它，优先于 method。先把前半句拆开主语 actor 与各动作 steps，分别为手段、结果找原文。steps 只含从计划逐字拆出的短语。evidence 逐项引用对应动作的实际执行原文，最后再加一条后半句动作的原文。引文按序不重叠，共比 steps 多一条。
+        例：“骑手蹬车上坡后离去”应有 "basis":"sequence","actor":"骑手","steps":["蹬车","上坡"],"evidence":["踩着踏板","骑上坡顶","人走了"]。actor 与各 step 依序拼接须等于前半句，省略主语时 actor 为空。职业名称、物件、结果、事后收拾工具都不能证明实际执行。若只写车到了坡顶，没写蹬车则判 missing，说明缺项，不编引文。
         evidence 使用数组。优先引用能说明问题的最短原句片段，不补主语，不合并段落。balance 的事件引文也各摘一段，death、exit、enter 各自独立列一次。复合要点分别摘录短句，每条都必须是连续且逐字一致的正文片段。不得省略、改标点或拼接。没有可引原文时填空数组。
         所有编号均需结论。没有要点时 must_include_checks 返回空数组。
 
@@ -221,6 +222,11 @@ public sealed partial class SemanticJudge
         }
     }
 
+    // A plan naming one specific interrupted character requires evidence
+    // identifying that cue, not a verbatim rendering of the speaker's line.
+    [GeneratedRegex("""抢在[“「"](?<cue>[\p{IsCJKUnifiedIdeographs}])[”」"]字(?:说出口|出口|出声)?之?前""")]
+    private static partial Regex InterruptionCue();
+
     private static string? CheckSequence(JsonElement check, string prefix, string draft,
         IReadOnlyList<string> excerpts, out string? proof)
     {
@@ -228,29 +234,26 @@ public sealed partial class SemanticJudge
         const string incomplete = "需要逐项列出连续动作的执行证据，请核对手段、结果和先后顺序。";
         if (ReadOptionalString(check, "basis") != "sequence"
             || !check.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array
-            || steps.GetArrayLength() is < 1 or > 12
-            || ReadOptionalString(check, "then")?.Trim() is not { Length: > 0 } then)
+            || steps.GetArrayLength() is < 1 or > 12)
             return incomplete;
 
         var plan = ReadOptionalString(check, "actor")?.Trim() ?? "";
-        var quotes = new List<string>();
-        var matches = new List<string>();
+        var actions = new List<string>();
         foreach (var step in steps.EnumerateArray())
         {
-            if (step.ValueKind != JsonValueKind.Object
-                || ReadOptionalString(step, "need")?.Trim() is not { Length: > 0 } need
-                || ReadOptionalString(step, "quote")?.Trim() is not { Length: > 0 } quote)
+            if (step.ValueKind != JsonValueKind.String || step.GetString()?.Trim() is not { Length: > 0 } need)
                 return incomplete;
             plan += need;
-            matches.Add($"{need}「{quote}」");
-            quotes.Add(quote);
+            actions.Add(need);
         }
         if (plan != prefix) return "动作拆分与计划前半句不符，请逐项核对有无遗漏。";
-        quotes.Add(then);
-        if (!quotes.All(q => excerpts.Any(x => x.Contains(q, StringComparison.Ordinal)))
-            || !LocateExcerpts(draft, quotes))
+        // A compound action can be backed by several distinct excerpts. Keep
+        // them in order without inventing a one-to-one mapping in the trace.
+        if (excerpts.Count < actions.Count + 1)
+            return "连续动作需要每一步各一段引文，最后再引用后续动作。";
+        if (!LocateExcerpts(draft, excerpts))
             return "连续动作的引文无法逐一按序定位。";
-        proof = $"顺序核对 {string.Join(" → ", matches)} →「{then}」。";
+        proof = $"动作核对 {string.Join(" → ", actions)}，共 {excerpts.Count - 1} 段引文，随后「{excerpts[^1]}」。";
         return null;
     }
 
@@ -410,6 +413,11 @@ public sealed partial class SemanticJudge
                 }
                 else if (met == true && basis != "direct")
                     uncertainty = "缺少可核验的依据类型，不能用推断证明要点。";
+
+                if (met == true && uncertainty is null && AuthorRequirement.Parse(points[number - 1]) is null
+                    && InterruptionCue().Match(points[number - 1]) is { Success: true } cue
+                    && !excerpts.Any(x => x.Contains(cue.Groups["cue"].Value, StringComparison.Ordinal)))
+                    uncertainty = "计划指出了抢答前即将说出的字，所引原文未能确认这个话头。请核对打断时点。";
 
                 if (uncertainty is not null)
                 {
