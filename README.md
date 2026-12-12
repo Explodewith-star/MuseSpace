@@ -10,6 +10,7 @@ MuseSpace 是面向小说创作者的 AI 工作台。从项目设定和大纲出
 | 导入小说并继续创作 | [原著导入与续写](muse-space/docs/user/原著导入与续写.md) |
 | 了解大纲、角色和故事记忆如何组织 | [项目、大纲与创作资料](muse-space/docs/user/项目大纲与创作资料.md) |
 | 查看任务进度、处理失败或解决导出问题 | [任务进度与常见问题](muse-space/docs/user/任务进度与常见问题.md) |
+| 开发功能、修复问题与验收产品 | [研发与产品验收流程](muse-space/docs/研发与产品验收流程.md) |
 | 在本机运行项目 | [本地开发快速开始](muse-space/docs/GettingStarted.md) |
 | 部署或更新服务 | [部署文档](muse-space/docs/deployment/README.md) |
 
