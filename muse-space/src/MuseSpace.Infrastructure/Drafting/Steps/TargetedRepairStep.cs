@@ -62,6 +62,12 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 $"{raw}\n待修复要点编号：{string.Join("、", indexes)}。请逐一补足这些编号的缺项，保留已成立的其他动作和结果。";
         }
         var instruction = Focus(Instruction(context.ValidationIssues.LastOrDefault(), context.RepairDimensions));
+        if (context.ParagraphReview is { } scope)
+        {
+            instruction += "\n只允许下列替换，before 必须等于引号内整段摘录，after 不得换行。纠正指定主体与动作结果，保留相邻动作。";
+            foreach (var i in scope.Issues)
+                instruction += $"\n第 {i.Paragraph} 段，第 {i.Point} 项，before「{i.Quote}」，目标：{contract.MustIncludePoints[i.Point - 1]}";
+        }
         var failureReason = "草稿修复后仍未通过章节计划校验";
         var reviewUnavailable = false;
 
@@ -99,7 +105,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                     await context.SaveTraceAsync(ct);
             }
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
-            var (updated, error) = DraftRepairPatch.Apply(source, result.Content);
+            var (updated, error) = DraftRepairPatch.Apply(source, result.Content, context.ParagraphReview);
             if (updated is null || source != context.DraftText)
             {
                 failureReason = (error ?? "待修复正文已变化。") + "已保留修改前的候选稿，请人工复核。";
@@ -107,15 +113,47 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 break;
             }
 
+            var previousSummary = context.DraftSummary;
             context.DraftText = updated;
             if (repairs is not null)
                 repairs[^1] = repairs[^1] with { Output = updated };
             context.DraftSummary = null;
-            var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct, context.ReviewContext, context);
+            ValidationVerdict verdict;
+            var accepted = false;
+            try
+            {
+                verdict = await _judge.JudgeAsync(contract, updated, ct, context.ReviewContext, context);
+                if (context.ParagraphReview is not null && verdict.Passed)
+                {
+                    var audit = await ParagraphReviewStep.InspectAsync(_llmClient, context, updated, ct);
+                    if (!audit.Complete || audit.Issues.Any(i => i.Kind != "style"))
+                    {
+                        failureReason = "修订稿未通过分段复核，保留原稿。";
+                        reviewUnavailable = true;
+                        break;
+                    }
+                }
+                accepted = verdict.Passed && context.DraftText == updated;
+            }
+            finally
+            {
+                if (!accepted && context.ParagraphReview is not null && context.DraftText == updated)
+                {
+                    context.DraftText = source;
+                    context.DraftSummary = previousSummary;
+                    if (repairs is not null)
+                        repairs[^1] = repairs[^1] with { Error = "修订未通过复核，候选已恢复为初稿。" };
+                }
+            }
+            if (context.DraftText != source && context.DraftText != updated)
+            {
+                failureReason = "复核时正文版本发生变化，已停止自动修复。";
+                break;
+            }
             context.ValidationScores = verdict.Scores;
             _logger.LogInformation("草稿第 {Round} 次修复后校验: passed={Passed}", context.RepairRounds, verdict.Passed);
 
-            if (verdict.Passed)
+            if (accepted)
             {
                 context.DraftValidated = true;
                 context.State = DraftState.Validating;
@@ -124,7 +162,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
 
             failureReason = verdict.ViolationEvidence ?? failureReason;
             reviewUnavailable = verdict.ReviewUnavailable;
-            if (reviewUnavailable) break;
+            if (reviewUnavailable || context.ParagraphReview is not null) break;
             context.RepairPointIndexes = verdict.RepairIndexes();
             instruction = Focus(Instruction($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim(), verdict.BlockingDimensions));
         }

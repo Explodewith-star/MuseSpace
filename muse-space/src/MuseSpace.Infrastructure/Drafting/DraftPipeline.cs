@@ -88,7 +88,7 @@ public sealed class DraftPipeline
                         ("SAVE_FAILED", "草稿未能保存，请稍后重试。"),
                     _ when ex.GetBaseException() is OperationCanceledException or TimeoutException =>
                         ("MODEL_TIMEOUT", "模型响应超时，请重试。"),
-                    _ when step.Name is "LlmGenerate" or "TargetedRepair" =>
+                    _ when step.Name is "ScenePlan" or "LlmGenerate" or "ParagraphReview" or "TargetedRepair" =>
                         ("MODEL_ERROR", "模型调用失败，请检查模型渠道后重试。"),
                     _ => ("PIPELINE_ERROR", "草稿生成步骤执行失败，请稍后重试。")
                 };

@@ -162,6 +162,15 @@ export interface ChapterDraftTrace {
   steps: { step: string; status: string; durationMs?: number }[]
   materials: { id: string; kind: string; label: string; reason: string; promptField?: string }[]
   materialNotes: string[]
+  paragraphAudits?: Array<{
+    round: number
+    textHash: string
+    total: number
+    reviewed: number
+    calls: number
+    complete: boolean
+    issues: Array<{ paragraph: number; kind: string; point: number; quote: string; reason: string }>
+  }>
   structuralIssues: string[]
   reviews: {
     round: number

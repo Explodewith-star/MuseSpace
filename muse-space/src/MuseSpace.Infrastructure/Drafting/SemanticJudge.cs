@@ -72,6 +72,13 @@ public sealed partial class SemanticJudge
                 && point.Reason is { Length: > 0 and <= 100 } reason && !reason.Contains('「'))
                 guidance += $"\n第 {point.Index} 项上次校验提示：{reason}";
         }
+        if (unresolved.Any(n => DraftQuantityCheck.ExpectedAfterReturn(contract.MustIncludePoints[n - 1]) is not null))
+        {
+            var hints = DraftQuantityCheck.LocalCountHints(draftText).ToArray();
+            if (hints.Length > 0)
+                guidance += "\n按原文顺序找到以下可能含人数的短句，仅用于查找。核实地点、时点和人员，排除景物及出入后的中间人数；重新独立提取全部引文："
+                            + JsonSerializer.Serialize(hints, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        }
         var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。请保留原文中的执行者、动作方向、否定或数量限定和中间返场。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。\n{guidance}";
         var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n仅复核证据。不要重评其他要点。",
             userPrompt + "\n" + scope, draftContext, 2, ct, original, unresolved);
@@ -251,9 +258,9 @@ public sealed partial class SemanticJudge
             if (AuthorRequirement.RequiredAlias(points[i]) is { } alias)
                 yield return $"第 {i + 1} 项引用正文中出现「{alias}」的片段。仅计划提到或正文只出现本名判 missing。";
             if (AuthorRequirement.IsOpening(points[i]))
-                yield return $"第 {i + 1} 项核对谁打开了什么。引文带上真实执行者和开启动作。关闭、上闩、只解除门闩或他人推开均不能替代。缺证据时回查全文，确实未写则 missing。";
+                yield return $"第 {i + 1} 项核对谁打开了什么。引文带上真实执行者和开启动作。核实物件材质等限定。关闭、上闩、只解除门闩或他人推开均不能替代。缺证据时回查全文，确实未写则 missing。";
             if (AuthorRequirement.RetryVerb(points[i]) is { } verb)
-                yield return $"第 {i + 1} 项使用 basis=direct，不用 sequence。按序仅摘录先失手、后真正「{verb}」两段原文，保留执行者。核实物体运动状态，落定后捡回不能证明在掉落时接住。缺第二次动作判 missing。";
+                yield return $"第 {i + 1} 项使用 basis=direct，不用 sequence。停住后拾起再抛接是另一事件。按序仅摘录先失手、后真正「{verb}」两段原文，保留执行者。核实物体运动状态，落定后捡回不能证明在掉落时接住。缺第二次动作判 missing。";
             if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
             var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
             yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。必须从首次出入之前开始。首尾引文各含一个明确人数，截短到不含其他数字且全文唯一。找不到时请判 uncertain，不能把景物、声音、离场后余数当起点。不要把代词换成人名。结局明确冲突时判 contradicted 并引含地点和人数的末句。无确证又无法对账才给 uncertain。";

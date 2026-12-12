@@ -31,6 +31,7 @@ public sealed class ChapterDraftTraceResponse
     public List<ChapterDraftMaterialTrace> Materials { get; init; } = [];
     public List<string> MaterialNotes { get; init; } = [];
     public List<string> StructuralIssues { get; init; } = [];
+    public List<DraftParagraphAudit> ParagraphAudits { get; init; } = [];
     public List<ChapterDraftReviewTrace> Reviews { get; init; } = [];
     public List<ChapterDraftRepairTrace> Repairs { get; init; } = [];
 }
@@ -66,3 +67,7 @@ public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, str
 public sealed record DraftOutputTrace(string Step, Guid ChapterId, Guid TaskId, string TextHash,
     bool Archived, IReadOnlyList<DraftOutputItem> Items);
 public sealed record DraftOutputItem(string Title, string? Detail, Guid? TargetId = null, string? Excerpt = null);
+
+public sealed record DraftParagraphAudit(int Round, string TextHash, int Total, int Reviewed, int Calls,
+    bool Complete, IReadOnlyList<DraftParagraphIssue> Issues);
+public sealed record DraftParagraphIssue(int Paragraph, string Kind, int Point, string Quote, string Reason);

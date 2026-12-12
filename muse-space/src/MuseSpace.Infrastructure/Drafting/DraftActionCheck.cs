@@ -20,6 +20,9 @@ internal static partial class DraftActionCheck
     [GeneratedRegex(@"(?:回到|返回|折返|回屋|回来|回去|重返|回了|再度进入|重新进入|又进)")]
     private static partial Regex Return();
 
+    [GeneratedRegex(@"(?:拾|捡|拣)(?:了)?(?:起|回)|(?:重新|再次|再|又)[^。！？\n]{0,12}(?:抛|扔|投出)")]
+    private static partial Regex Relaunch();
+
     [GeneratedRegex(@"(?:修理|维修|修补|修缮|修复|修[车船桥门窗]|擦拭|清洗|检查|收起|放下)")]
     private static partial Regex Maintenance();
 
@@ -62,6 +65,15 @@ internal static partial class DraftActionCheck
         {
             if (quotes.Count != 2 || !SemanticJudge.LocateExcerpts(draft, quotes))
                 return "请按先后分别引用第一次未遂与第二次成功的动作。";
+            // A new launch after retrieval breaks a continuous catch, even when both quotes look valid.
+            if (verb == "接住")
+            {
+                var from = draft.IndexOf(quotes[0], StringComparison.Ordinal);
+                var to = draft.IndexOf(quotes[1], from + quotes[0].Length, StringComparison.Ordinal);
+                var eventText = draft[from..(to + quotes[1].Length)];
+                if (Relaunch().IsMatch(eventText))
+                    return "两次尝试之间有拾取或重新抛出，请核对是否仍在同一运动过程中。";
+            }
             var last = WithLead(draft, quotes[^1]);
             var action = last.LastIndexOf(verb, StringComparison.Ordinal);
             if (action >= 0 && NotCompleted().IsMatch(last[..action]))
@@ -125,6 +137,8 @@ internal static partial class DraftActionCheck
         var target = plan.Groups["target"].Value;
         if (target.Length > 1 && target[0] == '了') target = target[1..];
         if (NotCompleted().IsMatch(who)) return null;
+        if (requiredVerb == "打开" && target.Length > 1 && !draft.Contains(target, StringComparison.Ordinal))
+            return "未找到指定物件的完整特征，请复核材质和动作对象。";
         var opposite = requiredVerb[1] switch
         {
             '进' or '入' => "出", '出' => "进入", '上' => "下", '下' => "上", _ => ""

@@ -40,7 +40,7 @@ const stepLabels: Record<string, string> = {
   Prepare: '任务准备', ContractBuild: '章节计划', TokenBudget: '预算分配',
   CharacterContext: '角色取材', TimelineContext: '时间线', WorldRuleContext: '世界规则',
   ContinuityContext: '前文承接', FactContext: '事实与伏笔', NovelContext: '原著取材',
-  PromptCompile: '提示词编译', LlmGenerate: '正文生成', StructuralValidate: '结构校验',
+  PromptCompile: '提示词编译', ScenePlan: '场景规划', ParagraphReview: '分段审读', LlmGenerate: '正文生成', StructuralValidate: '结构校验',
   SemanticJudge: '语义评审', TargetedRepair: '定向修复', SummaryGround: '摘要核对', Commit: '草稿保存',
 }
 const fieldLabels: Record<string, string> = {
@@ -348,6 +348,19 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
           </ul>
         </details>
 
+        <details v-for="audit in trace.paragraphAudits" :key="audit.round" :open="audit.issues.length > 0 || !audit.complete">
+          <summary>分段审读 · {{ audit.round ? '修订稿 ' + audit.round : '初稿' }} · {{ audit.reviewed }}/{{ audit.total }} 段</summary>
+          <p v-if="!audit.complete">段落或引文未核实，已停止自动修改。</p>
+          <p v-else-if="!audit.issues.length">本次未标出段落问题。整章结论见语义评审。</p>
+          <section v-for="(issue, i) in audit.issues" :key="i">
+            <strong>第 {{ issue.paragraph }} 段 · {{ issue.kind === 'style' ? '文学建议' : issue.kind === 'conflict' ? '要点冲突' : '待核实' }}</strong>
+            <span v-if="issue.point"> · 要点 {{ issue.point }}</span>
+            <blockquote v-if="hashes[audit.round] === audit.textHash">{{ issue.quote }}</blockquote>
+            <p v-else>版本指纹尚未匹配，暂不展示引文。</p>
+            <p>{{ issue.reason }}</p>
+          </section>
+        </details>
+
         <details v-if="trace.originalDraft || trace.repairs.length">
           <summary>本任务正文与修复</summary>
           <p v-if="trace.savedTextHash">保存版本 SHA-256 · <code>{{ trace.savedTextHash }}</code></p>
@@ -360,7 +373,8 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
             <details v-if="repair.userPrompt"><summary>修复提示词</summary><pre>{{ repair.systemPrompt }}</pre><pre>{{ repair.userPrompt }}</pre></details>
             <p v-else>修复提示词未记录。</p>
             <pre v-if="repair.output">{{ repair.output }}</pre>
-            <p v-else>{{ repair.error || '未取得修复后的正文。' }}</p>
+            <p v-if="repair.output && repair.error">{{ repair.error }}</p>
+            <p v-if="!repair.output">{{ repair.error || '未取得修复后的正文。' }}</p>
             <p v-if="repair.sourceTextHash">修复前正文指纹 · <code>{{ repair.sourceTextHash }}</code></p>
           </template>
         </details>

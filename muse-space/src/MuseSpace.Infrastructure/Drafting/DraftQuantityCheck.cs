@@ -91,6 +91,16 @@ internal static partial class DraftQuantityCheck
     [GeneratedRegex(@"[零一二两三四五六七八九十百\d]+(?:个|名|位)?(?:活人|人|幸存者)")]
     private static partial Regex PeopleCount();
 
+    // Search hints only. The reviewer still has to return one complete ordered ledger.
+    internal static IEnumerable<string> LocalCountHints(string text)
+    {
+        return text.Split(['，', '。', '！', '；', '：', '\r', '\n'], StringSplitOptions.TrimEntries)
+            .Where(s => s.Length is >= 3 and <= 70 && (PeopleCount().IsMatch(s) || ExclusivePair().IsMatch(s)))
+            .Where(s => s.IndexOfAny(['里', '内', '场', '处']) >= 0 &&
+                        text.IndexOf(s, StringComparison.Ordinal) == text.LastIndexOf(s, StringComparison.Ordinal))
+            .Take(12);
+    }
+
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
     public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired, int? expectedAfterReturn,

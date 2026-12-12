@@ -36,6 +36,17 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             verdict.Passed,
             string.Join(", ", verdict.Scores.Select(s => $"{s.DimensionName}={s.Score:F2}")));
 
+        if (context.ParagraphReview is { } audit &&
+            (audit.TextHash != Domain.Entities.ChapterStoryText.Fingerprint(context.DraftText!) ||
+             audit.Issues.Any(i => i.Kind == "conflict" && !verdict.RepairIndexes().Contains(i.Point))))
+        {
+            context.ShouldAbort = context.RequiresReview = true;
+            context.FailureCode = "VALIDATION_UNAVAILABLE";
+            context.AbortReason = "分段与整章审核依据不一致，已停止修改，请核对两份结果。";
+            context.State = DraftState.Failed;
+            return false;
+        }
+
         if (verdict.Passed)
         {
             context.DraftValidated = true;
@@ -45,6 +56,22 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
         if (!verdict.ReviewUnavailable && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
         {
             // 可修复范围 → 交给 TargetedRepairStep 处理
+            if (context.ParagraphReview is { } review)
+            {
+                // The original whole-chapter reviewer and paragraph reader must cite the same action.
+                var located = review.Issues.Where(i => i.Kind == "conflict" && verdict.MustIncludeChecks.Any(p =>
+                    p.Index == i.Point && p.Met == false && p.EvidenceFound && p.EvidenceExcerpts?.Any(q =>
+                        q.Length >= 2 && (q.Contains(i.Quote, StringComparison.Ordinal) || i.Quote.Contains(q, StringComparison.Ordinal))) == true)).ToArray();
+                if (located.Length == 0 || !verdict.RepairIndexes().ToHashSet().SetEquals(located.Select(i => i.Point)))
+                {
+                    context.ShouldAbort = context.RequiresReview = true;
+                    context.State = DraftState.Failed;
+                    context.FailureCode = "VALIDATION_REJECTED";
+                    context.AbortReason = "未能定位所有缺陷的共同原文，保留初稿供人工复核。";
+                    return false;
+                }
+                context.ParagraphReview = review with { Issues = located };
+            }
             context.RepairDimensions = verdict.BlockingDimensions;
             context.RepairPointIndexes = verdict.RepairIndexes();
             context.ValidationIssues.Add($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim());

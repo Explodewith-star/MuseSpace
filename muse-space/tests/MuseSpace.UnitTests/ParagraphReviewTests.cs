@@ -1,0 +1,177 @@
+using Microsoft.Extensions.Configuration;
+using MuseSpace.Domain.Entities;
+using MuseSpace.Contracts.Chapters;
+using MuseSpace.Infrastructure.Drafting.Steps;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+public sealed partial class ChapterDraftValidationTests
+{
+    private const string TestChapter = "船靠岸了。\r\n\r\n阿远推开木门。\r\n细雨沿着伞骨滴下来。";
+    private const string RightActor = "阿青推开木门。";
+    private const string WrongActor = "阿远推开木门。";
+    private const string UnrelatedEdit = """{"edits":[{"before":"船靠岸了。","after":"渡船靠岸了。"}]}""";
+
+    [Theory]
+    [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏停在桌上。小姚拾起来又抛出，第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", false)]
+    [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏沿着桌边滚动，她第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", true)]
+    [InlineData("小姚打开木门", "小姚打开了门。", "小姚打开了门", null, false)]
+    [InlineData("小姚打开木门", "小姚打开了走廊尽头的木门。", "小姚打开了走廊尽头的木门", null, true)]
+    public async Task ParagraphReviewAction(string goal,string text,string first,string? second,bool pass)
+    {
+        var raw = ReviewForFirstPoint(JsonSerializer.Serialize(second is null ? new[] { first } : new[] { first,second }));
+        var result = await new SemanticJudge(new ScriptedClient(raw,raw), NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = [goal] }, text, default);
+        Assert.Equal(pass,result.Passed);
+        Assert.Equal(!pass,result.ReviewUnavailable);
+    }
+    private static DraftParagraphAudit Audit() => new(0, ChapterStoryText.Fingerprint(TestChapter), 3, 3, 1, true,
+        [new(2, "conflict", 1, WrongActor, "动作主体错误")]);
+
+    private static readonly string ActorPatch = JsonSerializer.Serialize(new { edits = new[] { new { before = WrongActor, after = RightActor } } });
+    private const string Complete = """{"checked":[1,2,3],"issues":[]}""";
+    private const string Conflict = """{"checked":[1,2,3],"issues":[{"paragraph":2,"kind":"conflict","point":1,"quote":"阿远推开木门。","reason":"禁止发送的评语"}]}""";
+
+    [Fact]
+    public void ParagraphReviewCannotChangeUnrelatedParagraph()
+    {
+        var scope = Audit();
+        Assert.Null(DraftRepairPatch.Apply(TestChapter, UnrelatedEdit, scope).Text);
+        Assert.Null(DraftRepairPatch.Apply(TestChapter + " ", ActorPatch, scope).Text);
+        Assert.Null(DraftRepairPatch.Apply(TestChapter, ActorPatch, scope with { Complete = false }).Text);
+        Assert.Null(DraftRepairPatch.Apply(TestChapter, ActorPatch, scope with { Reviewed = 2 }).Text);
+        Assert.Null(DraftRepairPatch.Apply(TestChapter, ActorPatch,
+            scope with { Issues = [scope.Issues[0] with { Paragraph = 3 }] }).Text);
+        Assert.Equal(TestChapter.Replace(WrongActor, RightActor), DraftRepairPatch.Apply(TestChapter, ActorPatch, scope).Text);
+    }
+
+    private static DraftPipelineContext Sample() => new()
+    {
+        DraftText = TestChapter,
+        DraftSummary = "旧摘要",
+        Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original, MustIncludePoints = ["阿青打开木门"] },
+        Trace = new() { BuildVersion = "test", OriginalDraft = TestChapter },
+        RepairContext = "可公开背景",
+        ReviewContext = "绝密线索"
+    };
+
+    private static IConfiguration Flags() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+    {
+        ["Drafting:ParagraphReview"] = "true",
+        ["Drafting:ScenePlan"] = "true"
+    }).Build();
+
+    [Theory]
+    [InlineData("malformed")]
+    [InlineData("""{"checked":[1,3],"issues":[]}""")]
+    [InlineData("""{"checked":[1,2,2,3],"issues":[]}""")]
+    [InlineData("""{"checked":[1,2,3],"issues":[null]}""")]
+    [InlineData("""{"checked":[1,2,3],"issues":[{"paragraph":1,"kind":"conflict","point":1,"quote":"阿远推开木门。","reason":"跨段"}]}""")]
+    [InlineData("""{"checked":[1,2,3],"issues":[{"paragraph":2,"kind":"conflict","point":2,"quote":"阿远推开木门。","reason":"无此要点"}]}""")]
+    public async Task ParagraphReviewRefusesIncompleteOrMisplacedEvidence(string response)
+    {
+        var ctx = Sample();
+        var client = new ScriptedClient(response);
+        Assert.False(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        Assert.Equal("VALIDATION_UNAVAILABLE", ctx.FailureCode);
+        Assert.Equal(TestChapter, ctx.DraftText);
+        Assert.False(Assert.Single(ctx.Trace!.ParagraphAudits).Complete);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ParagraphReviewRepairMustSurviveBothChecks(bool correct, bool clean)
+    {
+        var negative = ReviewForFirstPoint("""["阿远推开木门。"]""").Replace("supported", "contradicted");
+        var positive = ReviewForFirstPoint("""["阿青推开木门。"]""");
+        var ctx = Sample();
+        var client = new ScriptedClient(Conflict, negative,
+            correct ? ActorPatch : """{"edits":[{"before":"阿远推开木门。","after":"阿远亲手推开木门。"}]}""",
+            correct ? positive : negative.Replace("阿远推开", "阿远亲手推开"), clean ? Complete : "{}");
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        Assert.True(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        Assert.True(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Equal(correct && clean,
+            await new TargetedRepairStep(client, judge, NullLogger<TargetedRepairStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Equal(correct && clean ? TestChapter.Replace(WrongActor,RightActor) : TestChapter, ctx.DraftText);
+        Assert.Equal(correct && clean ? null : "旧摘要", ctx.DraftSummary);
+        Assert.DoesNotContain("绝密线索", client.Prompts[0]);
+        Assert.DoesNotContain("禁止发送的评语", client.Prompts[2]);
+        Assert.DoesNotContain("绝密线索", client.Prompts[2]);
+        Assert.Equal(correct && clean, ctx.DraftValidated);
+    }
+
+    [Fact]
+    public async Task ParagraphReviewStyleNeverAuthorizesAnEdit()
+    {
+        var ctx = Sample();
+        var client = new ScriptedClient(Conflict.Replace("conflict","style").Replace("\"point\":1", "\"point\":0"),
+            ReviewForFirstPoint("""["阿远推开木门。"]""").Replace("supported", "contradicted"));
+        Assert.True(await new ParagraphReviewStep(Flags(),client).ExecuteAsync(ctx,default));
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        Assert.False(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx,default));
+        Assert.Equal(0, ctx.RepairRounds);
+    }
+
+    [Fact]
+    public async Task ParagraphReviewBatchesWholeLinesWithReadOnlyOverlap()
+    {
+        var ctx = Sample();
+        ctx.DraftText = string.Join("\n", Enumerable.Range(1,101).Select(i => $"原文{i}。"));
+        var client = new ScriptedClient(JsonSerializer.Serialize(new { @checked = Enumerable.Range(1,100), issues = Array.Empty<int>() }),
+            """{"checked":[101],"issues":[]}""");
+        Assert.True(await new ParagraphReviewStep(Flags(),client).ExecuteAsync(ctx, default));
+        Assert.Contains("P100 原文100。",client.Prompts[1]);
+        Assert.Equal(101,ctx.ParagraphReview!.Reviewed);
+    }
+
+    [Fact]
+    public async Task ParagraphReviewBalanceRetryCitesCompleteEvidenceFromOneVersion()
+    {
+        string[] quotes = ["舱内两人","小陈出门","小陈回屋","最后舱内又是两个人"];
+        var full = ReviewForFirstPoint(JsonSerializer.Serialize(quotes)).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit","enter"] """);
+        var incomplete = ReviewForFirstPoint(JsonSerializer.Serialize(quotes.Where((_,i) => i != 2))).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit","enter"] """);
+        foreach (var recovered in new[] {true,false})
+        {
+            var client = new ScriptedClient(incomplete, recovered ? full : incomplete);
+            var result = await new SemanticJudge(client,NullLogger<SemanticJudge>.Instance).JudgeAsync(
+                new ChapterContract { MustIncludePoints = ["小陈走出船舱后返回，最后舱内仍只有小陈和小何两人"] },
+                string.Join("。\n",quotes),default);
+            Assert.Equal(recovered,result.Passed);
+            Assert.Contains("仅用于查找",client.Prompts[1]);
+            Assert.Equal(!recovered,result.ReviewUnavailable);
+        }
+    }
+
+    private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter
+    {
+        public int CountTokens(string text) => text.Length;
+    }
+
+    [Theory]
+    [InlineData("[1]",true)]
+    [InlineData("[2]",false)]
+    [InlineData("[1,1]",false)]
+    [InlineData("[]",false)]
+    public async Task ScenePlanningUsesOnlyWriterInputAndCoversOnce(string indexes,bool valid)
+    {
+        var ctx = Sample();
+        ctx.RenderedUserPrompt = "写手材料";
+        ctx.RenderedSystemPrompt = "写作";
+        var client = new ScriptedClient("""{"motive":"迟疑","beats":[{"turn":"抉择","points":POINTS},{"turn":"代价","points":[]}],"consequence":"决定"}""".Replace("POINTS",indexes));
+        Assert.False(new ScenePlanStep(new ConfigurationBuilder().Build(),client,new TestTokenCount()).ShouldExecute(ctx));
+        var step = new ScenePlanStep(Flags(),client,new TestTokenCount());
+        Assert.True(step.ShouldExecute(ctx));
+        Assert.Equal(valid, await step.ExecuteAsync(ctx,default));
+        Assert.Equal("写手材料",Assert.Single(client.Prompts));
+        Assert.Equal(valid,ctx.RenderedUserPrompt.Contains("阿青打开木门"));
+    }
+}
