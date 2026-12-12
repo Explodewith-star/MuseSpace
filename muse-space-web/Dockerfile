@@ -8,6 +8,7 @@ RUN npm ci
 
 # Copy source and build
 COPY . .
+ARG VITE_BUILD_REVISION=local
 RUN npm run build
 
 # ── Runtime Stage ─────────────────────────────────────────────────────────────

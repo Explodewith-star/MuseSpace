@@ -8,7 +8,7 @@ public sealed record ChapterDraftRunSummary(
     bool PostProcessingPending, string? PostProcessingWarning, string? TraceWarning);
 
 public sealed record ChapterDraftRunPage(
-    IReadOnlyList<ChapterDraftRunSummary> Runs, int? NewerOffset, int? OlderOffset);
+    IReadOnlyList<ChapterDraftRunSummary> Runs, int? NewerOffset, int? OlderOffset, string? ApiRevision = null);
 
 public sealed record ChapterDraftTraceDetails(
     ChapterDraftRunSummary Task, ChapterDraftTraceResponse? Trace, string? CandidateText);

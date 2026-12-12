@@ -66,5 +66,6 @@ jobs:
             ghcr.io/${{ env.OWNER }}/musespace-web:latest
             ghcr.io/${{ env.OWNER }}/musespace-web:${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
+          build-args: VITE_BUILD_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -26,7 +26,7 @@ public sealed class ChapterDraftJob(
     MuseSpaceDbContext db,
     ILogger<ChapterDraftJob> logger)
 {
-    private static readonly string BuildVersion =
+    internal static readonly string BuildVersion =
         Environment.GetEnvironmentVariable("MUSESPACE_BUILD_REVISION")?.Trim() is { Length: > 0 } revision
             ? revision
             : typeof(ChapterDraftJob).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion

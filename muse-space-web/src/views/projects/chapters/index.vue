@@ -110,7 +110,9 @@ async function loadOutlines() {
       // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
       const stored = projectStore.activeOutlineId
       const matched = stored ? outlines.value.find((o) => o.id === stored) : undefined
-      const fallback = outlines.value.find((o) => o.isDefault) ?? outlines.value[0]
+      const populated = outlines.value.filter(o => o.chapterCount > 0)
+      const fallback = populated.find(o => o.isDefault) ?? populated[0]
+        ?? outlines.value.find(o => o.isDefault) ?? outlines.value[0]
       const chosen = matched ?? fallback
       if (chosen) {
         selectedOutlineId.value = chosen.id

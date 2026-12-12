@@ -16,6 +16,8 @@ const newerOffset = ref<number | null>(null)
 const olderOffset = ref<number | null>(null)
 const selected = ref('')
 const filter = ref('')
+const webRevision: string = import.meta.env.VITE_BUILD_REVISION || 'local'
+const apiRevision = ref('')
 const panel = ref<HTMLDetailsElement>()
 const targetOffset = ref(0)
 const hashes = ref<Record<number, string>>({})
@@ -97,6 +99,7 @@ async function loadRuns(offset = pageOffset.value, preferred = selected.value) {
   try {
     const result = await getChapterDraftRuns(props.projectId, props.chapterId, offset, filter.value)
     if (requestId !== runsRequest) return
+    apiRevision.value = result.apiRevision ?? ''
     pageOffset.value = offset
     newerOffset.value = result.newerOffset
     olderOffset.value = result.olderOffset
@@ -183,6 +186,9 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
   <details ref="panel" class="draft-trace" @toggle="toggle">
     <summary>本次依据与生成历史 · {{ currentId ? '当前草稿 ' + currentId.slice(0, 8) : '当前草稿无生成来源' }}</summary>
     <div class="trace-content">
+      <p>网页版本 <code>{{ webRevision.slice(0, 12) }}</code> · 接口版本 <code>{{ apiRevision.slice(0, 12) || '未记录' }}</code>
+        <strong v-if="webRevision !== 'local' && apiRevision && webRevision !== apiRevision"> · 版本不同，请先核对部署</strong>
+      </p>
       <div class="trace-toolbar">
         <AppButton v-if="currentId" size="sm" variant="secondary" @click="focusTask(currentId)">当前稿</AppButton>
         <AppButton v-if="latestTask && latestTask.id !== currentId" size="sm" variant="ghost" @click="focusTask(latestTask.id)">最近任务 {{ latestTask.id.slice(0, 8) }}</AppButton>
@@ -192,7 +198,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
         </select>
         <label for="draft-trace-run">生成记录</label>
         <select id="draft-trace-run" v-model="selected" :disabled="loadingRuns">
-          <option v-if="selected && !runs.some(r => r.id === selected)" :value="selected">{{ selected.slice(0, 8) }} · 直接定位</option>
+          <option v-if="selected && !runs.some(r => r.id === selected)" disabled :value="selected">{{ selected.slice(0, 8) }} · 列表外的指定任务</option>
           <option v-for="run in runs" :key="run.id" :value="run.id">
             {{ run.id.slice(0, 8) }} · {{ new Date(run.createdAt).toLocaleString() }} · {{ statusLabels[run.status] ?? run.status }}
           </option>

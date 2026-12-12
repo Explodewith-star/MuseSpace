@@ -40,7 +40,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                 t.CreatedAt, t.Provider, t.Model, t.PostProcessingPending, t.PostProcessingWarning, t.TraceWarning))
             .ToListAsync(ct);
         return new(runs.Take(pageSize).ToList(), offset == 0 ? null : Math.Max(0, offset - pageSize),
-            runs.Count > pageSize ? offset + pageSize : null);
+            runs.Count > pageSize ? offset + pageSize : null, Jobs.ChapterDraftJob.BuildVersion);
     }
 
     public async Task<ChapterDraftTraceDetails?> ReadTraceAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)

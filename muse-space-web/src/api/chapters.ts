@@ -189,7 +189,7 @@ export interface ChapterDraftTraceDetails {
 }
 
 export function getChapterDraftRuns(projectId: string, chapterId: string, offset: number, status = '') {
-  return request.get<{ runs: ChapterDraftRun[]; newerOffset: number | null; olderOffset: number | null }>(
+  return request.get<{ apiRevision?: string; runs: ChapterDraftRun[]; newerOffset: number | null; olderOffset: number | null }>(
     `/projects/${projectId}/chapters/${chapterId}/generate-draft/runs`, {
     params: { offset, status: status || undefined },
     silent: true,
