@@ -23,6 +23,9 @@ public sealed class ChapterDraftTraceResponse
     public bool WriterResponded { get; set; }
     public int WriterInputTokens { get; set; }
     public int WriterOutputTokens { get; set; }
+    public List<DraftOutputTrace> PostProcessing { get; init; } = [];
+    public string? SavedTextHash { get; set; }
+    public string? SavedSummary { get; set; }
     public string? OriginalDraft { get; set; }
     public List<ChapterDraftStepTrace> Steps { get; init; } = [];
     public List<ChapterDraftMaterialTrace> Materials { get; init; } = [];
@@ -45,11 +48,19 @@ public sealed record ChapterDraftMaterialTrace(Guid Id, string Kind, string Labe
 public sealed record ChapterDraftReviewTrace(
     int Round, string Status, double? OverallScore, IReadOnlyList<ChapterDraftScoreTrace> Scores,
     IReadOnlyList<ChapterDraftPointTrace> MustInclude, string? Evidence, string? RepairInstruction,
-    string SystemPrompt, string UserPrompt, int Attempt = 1);
+    string SystemPrompt, string UserPrompt, int Attempt = 1,
+    string? TextHash = null, string? ReviewModel = null, string? RuleVersion = null,
+    string? ModelEvidence = null, IReadOnlyList<string>? ProgramChecks = null);
 
 public sealed record ChapterDraftScoreTrace(string Dimension, double Score, bool Blocking, string? Evidence);
 
 public sealed record ChapterDraftPointTrace(
-    int Index, bool? Met, bool EvidenceFound, string? Evidence, IReadOnlyList<string>? EvidenceExcerpts = null);
+    int Index, bool? Met, bool EvidenceFound, string? Evidence, IReadOnlyList<string>? EvidenceExcerpts = null,
+    string? Requirement = null, bool? LiteralMatched = null);
 
-public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, string? Output);
+public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, string? Output,
+    string? SystemPrompt = null, string? UserPrompt = null);
+
+public sealed record DraftOutputTrace(string Step, Guid ChapterId, Guid TaskId, string TextHash,
+    bool Archived, IReadOnlyList<DraftOutputItem> Items);
+public sealed record DraftOutputItem(string Title, string? Detail, Guid? TargetId = null, string? Excerpt = null);

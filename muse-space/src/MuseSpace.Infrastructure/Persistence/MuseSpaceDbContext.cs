@@ -344,6 +344,9 @@ public class MuseSpaceDbContext : DbContext
         modelBuilder.Entity<AgentSuggestion>(entity =>
         {
             entity.ToTable("agent_suggestions");
+            entity.Property(e => e.SourceTextHash).HasMaxLength(64);
+            entity.HasIndex(e => new { e.StoryProjectId, e.SourceChapterId, e.SourceDraftTaskId })
+                .HasDatabaseName("IX_agent_suggestions_draft_source");
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Category).HasMaxLength(100).IsRequired();
             entity.Property(e => e.Title).HasMaxLength(500).IsRequired();
@@ -381,6 +384,8 @@ public class MuseSpaceDbContext : DbContext
         modelBuilder.Entity<ChapterEvent>(entity =>
         {
             entity.ToTable("chapter_events");
+            entity.HasIndex(e => new { e.StoryProjectId, e.ChapterId, e.SourceDraftTaskId })
+                .HasDatabaseName("IX_chapter_events_draft_source");
             entity.HasKey(e => e.Id);
             entity.Property(e => e.EventType).HasMaxLength(60).IsRequired();
             entity.Property(e => e.EventText).HasColumnType("text").IsRequired();

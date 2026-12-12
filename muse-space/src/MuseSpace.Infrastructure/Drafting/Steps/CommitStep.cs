@@ -92,6 +92,11 @@ public sealed class CommitStep : IDraftPipelineStep
 
         await _chapterRepo.SaveAsync(contract.ProjectId, chapter, ct);
 
+        if (context.Trace is { } trace)
+        {
+            trace.SavedTextHash = ChapterStoryText.Fingerprint(context.DraftText);
+            trace.SavedSummary = context.DraftSummary;
+        }
         context.State = DraftState.PostProcessing;
         _logger.LogInformation("Commit 完成 | 章节 {Number}, Status={Status}",
             chapter.Number, chapter.Status);

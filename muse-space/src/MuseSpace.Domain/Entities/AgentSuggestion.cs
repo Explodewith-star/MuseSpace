@@ -11,6 +11,9 @@ public class AgentSuggestion
     public Guid Id { get; set; } = Guid.NewGuid();
 
     /// <summary>关联的 AgentRun ID，标记由哪次 Agent 执行产出。</summary>
+    public Guid? SourceChapterId { get; set; }
+    public Guid? SourceDraftTaskId { get; set; }
+    public string? SourceTextHash { get; set; }
     public Guid AgentRunId { get; set; }
 
     /// <summary>所属故事项目。</summary>

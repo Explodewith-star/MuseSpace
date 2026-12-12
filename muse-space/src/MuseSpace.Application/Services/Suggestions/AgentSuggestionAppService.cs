@@ -29,7 +29,8 @@ public sealed class AgentSuggestionAppService
         string contentJson,
         Guid? targetEntityId = null,
         Guid? sourceNovelId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? sourceChapterId = null, Guid? sourceDraftTaskId = null, string? sourceTextHash = null)
     {
         var suggestion = new AgentSuggestion
         {
@@ -40,6 +41,9 @@ public sealed class AgentSuggestionAppService
             ContentJson = contentJson,
             TargetEntityId = targetEntityId,
             SourceNovelId = sourceNovelId,
+            SourceChapterId = sourceChapterId,
+            SourceDraftTaskId = sourceDraftTaskId,
+            SourceTextHash = sourceTextHash,
         };
 
         await _repository.AddAsync(suggestion, cancellationToken);
@@ -276,6 +280,9 @@ public sealed class AgentSuggestionAppService
         Status = s.Status.ToString(),
         TargetEntityId = s.TargetEntityId,
         SourceNovelId = s.SourceNovelId,
+        SourceChapterId = s.SourceChapterId,
+        SourceDraftTaskId = s.SourceDraftTaskId,
+        SourceTextHash = s.SourceTextHash,
         CreatedAt = s.CreatedAt,
         ResolvedAt = s.ResolvedAt,
     };

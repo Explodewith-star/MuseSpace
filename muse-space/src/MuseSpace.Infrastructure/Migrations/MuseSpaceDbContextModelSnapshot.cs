@@ -114,8 +114,18 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<DateTime?>("ResolvedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("SourceChapterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SourceDraftTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("SourceNovelId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("SourceTextHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -140,6 +150,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("StoryProjectId");
 
                     b.HasIndex("StoryProjectId", "Status");
+
+                    b.HasIndex("StoryProjectId", "SourceChapterId", "SourceDraftTaskId")
+                        .HasDatabaseName("IX_agent_suggestions_draft_source");
 
                     b.ToTable("agent_suggestions", (string)null);
                 });
@@ -574,6 +587,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.PrimitiveCollection<List<Guid>>("ActorCharacterIds")
                         .HasColumnType("uuid[]");
 
+                    b.Property<bool?>("AuthorManaged")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("ChapterId")
                         .HasColumnType("uuid");
 
@@ -602,6 +618,9 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<int>("Order")
                         .HasColumnType("integer");
+
+                    b.Property<Guid?>("SourceDraftTaskId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("SourceTextHash")
                         .HasMaxLength(64)
@@ -638,6 +657,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.HasIndex("StoryProjectId", "ChapterId");
 
                     b.HasIndex("StoryProjectId", "IsIrreversible");
+
+                    b.HasIndex("StoryProjectId", "ChapterId", "SourceDraftTaskId")
+                        .HasDatabaseName("IX_chapter_events_draft_source");
 
                     b.ToTable("chapter_events", (string)null);
                 });

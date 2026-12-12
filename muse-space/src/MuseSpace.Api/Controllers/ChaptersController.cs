@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Application.Services.Story;
 using MuseSpace.Contracts.Chapters;
+using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Contracts.Common;
 using Hangfire;
 using MuseSpace.Infrastructure.Jobs;
@@ -176,18 +177,25 @@ public class ChaptersController : ControllerBase
         if (task is null && taskId.HasValue)
             return NotFound(ApiResponse<ChapterDraftTaskResponse?>.Fail("生成任务不存在"));
 
-        var reviewId = task is null ? null : await _draftTasks.FindReviewIdAsync(projectId, chapterId, ct);
         return Ok(ApiResponse<ChapterDraftTaskResponse?>.Ok(
-            task is null ? null : ChapterDraftTracker.ToResponse(task, reviewId)));
+            task is null ? null : ChapterDraftTracker.ToResponse(task)));
     }
+
+    [HttpGet("{chapterId:guid}/generate-draft/checks")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ApiResponse<List<AgentSuggestionResponse>>>> GetDraftChecks(
+        Guid projectId, Guid chapterId, CancellationToken ct)
+        => Ok(ApiResponse<List<AgentSuggestionResponse>>.Ok(await _draftTasks.ReadChecksAsync(projectId, chapterId, ct)));
 
     [HttpGet("{chapterId:guid}/generate-draft/runs")]
     [ProjectAccess]
     [SkipLlmPreference]
     public async Task<ActionResult<ApiResponse<ChapterDraftRunPage>>> ListDraftRuns(
-        Guid projectId, Guid chapterId, [FromQuery] int? offset, CancellationToken ct)
+        Guid projectId, Guid chapterId, [FromQuery] int? offset, CancellationToken ct, [FromQuery] MuseSpace.Domain.Enums.BackgroundTaskStatus? status = null)
     {
-        var runs = await _draftTasks.ListRunsAsync(projectId, chapterId, offset ?? 0, ct);
+        var runs = await _draftTasks.ListRunsAsync(projectId, chapterId, offset ?? 0, ct, status);
         return Ok(ApiResponse<ChapterDraftRunPage>.Ok(runs));
     }
 

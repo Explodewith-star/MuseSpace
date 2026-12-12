@@ -1,4 +1,4 @@
-﻿using Hangfire;
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using System.Reflection;
 using Microsoft.Extensions.Logging;
@@ -37,8 +37,13 @@ public sealed class ChapterDraftJob(
         GenerateChapterDraftRequest? options = null, bool skipEnqueue = false) =>
         ExecuteForChapterAsync(projectId, chapterId, userId, options, skipEnqueue, CancellationToken.None);
 
-    public Task<bool> ExecuteBatchAsync(Guid projectId, Guid chapterId, Guid? userId, CancellationToken ct) =>
-        ExecuteForChapterAsync(projectId, chapterId, userId, null, true, ct);
+    public async Task<Guid?> ExecuteBatchAsync(Guid projectId, Guid chapterId, Guid? userId, CancellationToken ct)
+    {
+        var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
+        if (chapter is null) return null;
+        var (task, created) = await tasks.CreateAsync(chapter, userId, null, ct);
+        return created && await RunAsync(task, null, true, ct) ? task.Id : null;
+    }
 
     private async Task<bool> ExecuteForChapterAsync(Guid projectId, Guid chapterId, Guid? userId,
         GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken ct)

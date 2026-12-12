@@ -2,6 +2,8 @@ namespace MuseSpace.Contracts.Chapters;
 
 public sealed class ChapterResponse
 {
+    public Guid? LastDraftTaskId { get; init; }
+    public string? DraftTextHash { get; set; }
     public Guid Id { get; init; }
     public Guid StoryProjectId { get; init; }
     public Guid StoryOutlineId { get; init; }

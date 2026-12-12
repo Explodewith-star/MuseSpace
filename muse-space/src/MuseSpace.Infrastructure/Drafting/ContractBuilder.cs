@@ -99,6 +99,9 @@ public static class ContractBuilder
         if (contract.ChapterNumber <= 0) issues.Add("ChapterNumber");
         if (string.IsNullOrWhiteSpace(contract.SceneGoal)) issues.Add("SceneGoal");
 
+        var rules = contract.MustIncludePoints.Select(AuthorRequirement.Parse).OfType<AuthorRequirement>().ToList();
+        if (rules.Any(rule => rule.Phrase.Length == 0)) issues.Add("逐字要求不能为空");
+        if (rules.Count(rule => rule.AtEnd) > 1) issues.Add("仅可设置一条章末逐字要求");
         return issues;
     }
 

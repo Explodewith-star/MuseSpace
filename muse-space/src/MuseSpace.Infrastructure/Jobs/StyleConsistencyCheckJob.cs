@@ -54,7 +54,10 @@ public sealed class StyleConsistencyCheckJob
     /// <param name="draftText">待审查的草稿文本。</param>
     /// <param name="userId">用户 Id（可选）。</param>
     /// <returns>true 表示检查流程成功完成，false 表示失败。</returns>
-    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, string draftText, Guid? userId)
+    public Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, string draftText, Guid? userId)
+        => RunForDraftAsync(null, projectId, chapterId, draftText, userId);
+
+    internal async Task<bool> RunForDraftAsync(DraftOrigin? origin, Guid projectId, Guid chapterId, string draftText, Guid? userId)
     {
         // RE S4-3: Feature Flag 控制开关
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoStyleConsistency, defaultValue: true))
@@ -126,8 +129,13 @@ public sealed class StyleConsistencyCheckJob
             return false;
         }
 
+        await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "style",
+            items.Select(item => new MuseSpace.Contracts.Chapters.DraftOutputItem(
+                $"文风偏离 · {item.Dimension}", $"{item.Issue} {item.Suggestion}", chapterId, item.Excerpt)).ToList());
+        if (!write.CanApply) return write.AlreadyApplied;
         if (items.Count == 0)
         {
+            await write.CommitAsync();
             _logger.LogInformation("[StyleConsistency] No deviations for project {ProjectId}", projectId);
             return true;
         }
@@ -155,9 +163,11 @@ public sealed class StyleConsistencyCheckJob
                 category: SuggestionCategories.StyleConsistency,
                 title: $"文风偏离：{dim}",
                 contentJson: contentJson,
-                targetEntityId: chapterId == Guid.Empty ? null : chapterId);
+                targetEntityId: chapterId == Guid.Empty ? null : chapterId,
+                sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
         }
 
+        await write.CommitAsync();
         _logger.LogInformation("[StyleConsistency] Saved {Count} deviations for project {ProjectId}",
             items.Count, projectId);
 

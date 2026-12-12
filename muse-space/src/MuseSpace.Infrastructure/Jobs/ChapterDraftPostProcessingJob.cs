@@ -18,13 +18,17 @@ public sealed class ChapterDraftPostProcessingJob(
     [AutomaticRetry(Attempts = 0)]
     public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid taskId, string text, Guid? userId, CancellationToken ct)
     {
+        var initial = await tasks.ReadChapterAsync(projectId, chapterId, ct);
+        if (initial is null) return;
+        var source = new DraftOrigin(projectId, chapterId, taskId, initial.StoryOutlineId, initial.Number,
+            Domain.Entities.ChapterStoryText.Fingerprint(text));
         (string Name, Func<Task<bool>> Run)[] steps =
         [
-            ("章节事件", () => events.ExecuteAsync(projectId, chapterId, userId)),
-            ("剧情事实", () => facts.ExecuteAsync(projectId, chapterId, userId)),
-            ("伏笔追踪", () => threads.ExecuteAsync(projectId, chapterId, userId)),
-            ("角色一致性", () => characters.ExecuteAsync(projectId, text, userId)),
-            ("文风一致性", () => style.ExecuteAsync(projectId, chapterId, text, userId)),
+            ("章节事件", () => events.RunForDraftAsync(source, projectId, chapterId, userId)),
+            ("剧情事实", () => facts.RunForDraftAsync(source, projectId, chapterId, userId)),
+            ("伏笔追踪", () => threads.RunForDraftAsync(source, projectId, chapterId, userId)),
+            ("角色一致性", () => characters.RunForDraftAsync(source, projectId, text, userId)),
+            ("文风一致性", () => style.RunForDraftAsync(source, projectId, chapterId, text, userId)),
         ];
         var failures = new List<string>();
         string? warning = null;
@@ -32,7 +36,7 @@ public sealed class ChapterDraftPostProcessingJob(
         {
             ct.ThrowIfCancellationRequested();
             var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
-            if (chapter?.LastDraftTaskId != taskId || chapter.DraftText != text)
+            if (!source.Matches(chapter, false))
             {
                 warning = "章节正文已更新，旧草稿的剩余后处理已停止。";
                 break;

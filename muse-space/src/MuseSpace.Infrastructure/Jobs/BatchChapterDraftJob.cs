@@ -223,12 +223,12 @@ public sealed class BatchChapterDraftJob
                     await RefreshHeartbeatAsync(run, runItem);
 
                     // 直接同步调用 ChapterDraftJob，不入队（保证顺序）；skipEnqueue=true 避免后处理被重复入队
-                    var draftSucceeded = await jobs.GetRequiredService<ChapterDraftJob>().ExecuteBatchAsync(
+                    var draftTaskId = await jobs.GetRequiredService<ChapterDraftJob>().ExecuteBatchAsync(
                         run.StoryProjectId, chapter.Id, run.UserId, singleCts.Token);
-                    if (!draftSucceeded) singleCts.Token.ThrowIfCancellationRequested();
+                    if (draftTaskId is null) singleCts.Token.ThrowIfCancellationRequested();
 
-                    var refreshed = draftSucceeded
-                        ? await _db.Chapters.AsNoTracking().FirstOrDefaultAsync(c => c.Id == chapter.Id)
+                    var refreshed = draftTaskId.HasValue
+                        ? await _db.Chapters.AsNoTracking().FirstOrDefaultAsync(c => c.Id == chapter.Id && c.LastDraftTaskId == draftTaskId)
                         : null;
                     if (string.IsNullOrWhiteSpace(refreshed?.DraftText))
                     {
@@ -250,6 +250,8 @@ public sealed class BatchChapterDraftJob
 
                     // 步骤 3：同步后处理 — 确保下一章生成时能读到本章的上下文资产
                     var draftText = refreshed.DraftText;
+                    var origin = new DraftOrigin(run.StoryProjectId, chapter.Id, draftTaskId!.Value,
+                        refreshed.StoryOutlineId, refreshed.Number, Domain.Entities.ChapterStoryText.Fingerprint(draftText));
                     var postProcessFailed = false;
 
                     if (runItem != null) runItem.Status = ChapterBatchItemStatus.PostProcessing;
@@ -259,7 +261,7 @@ public sealed class BatchChapterDraftJob
                     // 3a. 提取章节事件（阻断）
                     await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                         $"{chapterLabel}：正在提取章节事件…");
-                    var eventOk = await jobs.GetRequiredService<ChapterEventExtractionJob>().ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                    var eventOk = await jobs.GetRequiredService<ChapterEventExtractionJob>().RunForDraftAsync(origin, run.StoryProjectId, chapter.Id, run.UserId);
                     if (!eventOk)
                     {
                         _logger.LogWarning("[BatchChapterDraft] ChapterEventExtraction failed for chapter {Id}", chapter.Id);
@@ -273,7 +275,7 @@ public sealed class BatchChapterDraftJob
                         await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在抽取正典事实…");
-                        var factOk = await jobs.GetRequiredService<CanonFactExtractionJob>().ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                        var factOk = await jobs.GetRequiredService<CanonFactExtractionJob>().RunForDraftAsync(origin, run.StoryProjectId, chapter.Id, run.UserId);
                         if (!factOk)
                         {
                             _logger.LogWarning("[BatchChapterDraft] CanonFactExtraction failed for chapter {Id}", chapter.Id);
@@ -288,7 +290,7 @@ public sealed class BatchChapterDraftJob
                         await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在追踪伏笔线索…");
-                        var plotOk = await jobs.GetRequiredService<PlotThreadTrackingJob>().ExecuteAsync(run.StoryProjectId, chapter.Id, run.UserId);
+                        var plotOk = await jobs.GetRequiredService<PlotThreadTrackingJob>().RunForDraftAsync(origin, run.StoryProjectId, chapter.Id, run.UserId);
                         if (!plotOk)
                         {
                             _logger.LogWarning("[BatchChapterDraft] PlotThreadTracking failed for chapter {Id}", chapter.Id);
@@ -303,7 +305,7 @@ public sealed class BatchChapterDraftJob
                         await RefreshHeartbeatAsync(run, runItem);
                         await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                             $"{chapterLabel}：正在检查角色一致性…");
-                        var charOk = await jobs.GetRequiredService<CharacterConsistencyCheckJob>().ExecuteAsync(run.StoryProjectId, draftText, run.UserId);
+                        var charOk = await jobs.GetRequiredService<CharacterConsistencyCheckJob>().RunForDraftAsync(origin, run.StoryProjectId, draftText, run.UserId);
                         if (!charOk)
                         {
                             _logger.LogWarning("[BatchChapterDraft] CharacterConsistencyCheck failed for chapter {Id}", chapter.Id);
@@ -316,7 +318,7 @@ public sealed class BatchChapterDraftJob
                     await RefreshHeartbeatAsync(run, runItem);
                     await _taskProgress.ReportProgressAsync(bgTaskId, CalcPercent(run),
                         $"{chapterLabel}：正在检查文风一致性…");
-                    var styleOk = await jobs.GetRequiredService<StyleConsistencyCheckJob>().ExecuteAsync(run.StoryProjectId, chapter.Id, draftText, run.UserId);
+                    var styleOk = await jobs.GetRequiredService<StyleConsistencyCheckJob>().RunForDraftAsync(origin, run.StoryProjectId, chapter.Id, draftText, run.UserId);
                     if (!styleOk)
                     {
                         _logger.LogWarning("[BatchChapterDraft] StyleConsistencyCheck failed for chapter {Id}, continuing", chapter.Id);

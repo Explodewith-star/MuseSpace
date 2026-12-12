@@ -43,6 +43,9 @@ public class ChapterEvent
     public bool IsIrreversible { get; set; }
 
     /// <summary>Fingerprint of the chapter text used by automatic extraction.</summary>
+    public Guid? SourceDraftTaskId { get; set; }
+    // null means a legacy record whose origin was never recorded.
+    public bool? AuthorManaged { get; set; }
     public string? SourceTextHash { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

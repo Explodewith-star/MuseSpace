@@ -33,6 +33,6 @@ jobs:
         run: |
           bash scripts/cloud-sandbox.sh --smoke
           # A second run must work while sockets from the first are in TIME_WAIT.
-          bash scripts/cloud-sandbox.sh --smoke
+          MUSESPACE_TEST_DRAFT_OUTPUTS=1 bash scripts/cloud-sandbox.sh --smoke
           test ! -e muse-space/data/files/.storage-id
           test -z "$(git status --porcelain -- muse-space/data)"

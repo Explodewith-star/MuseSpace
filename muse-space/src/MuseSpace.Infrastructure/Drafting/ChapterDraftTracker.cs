@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MuseSpace.Contracts.Chapters;
+using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Persistence;
@@ -27,15 +28,13 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         ForChapter(projectId, chapterId).Where(t => taskId == null || t.Id == taskId)
             .OrderByDescending(t => t.CreatedAt).FirstOrDefaultAsync(ct);
 
-    public Task<Guid?> FindReviewIdAsync(Guid projectId, Guid chapterId, CancellationToken ct) =>
-        ForChapter(projectId, chapterId).Where(t => t.CandidateText != null)
-            .OrderByDescending(t => t.CreatedAt).Select(t => (Guid?)t.Id).FirstOrDefaultAsync(ct);
-
-    public async Task<ChapterDraftRunPage> ListRunsAsync(Guid projectId, Guid chapterId, int offset, CancellationToken ct)
+    public async Task<ChapterDraftRunPage> ListRunsAsync(Guid projectId, Guid chapterId, int offset, CancellationToken ct, BackgroundTaskStatus? status = null)
     {
         const int pageSize = 15;
         offset = Math.Max(0, offset);
-        var runs = await ForChapter(projectId, chapterId).OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
+        var query = ForChapter(projectId, chapterId);
+        if (status is not null) query = query.Where(t => t.Status == status.Value);
+        var runs = await query.OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
             .Skip(offset).Take(pageSize + 1)
             .Select(t => new ChapterDraftRunSummary(t.Id, t.Status.ToString(), t.Stage, t.FailureCode, t.ErrorMessage,
                 t.CreatedAt, t.Provider, t.Model, t.PostProcessingPending, t.PostProcessingWarning, t.TraceWarning))
@@ -61,6 +60,26 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             ? null
             : new(row.Task, row.Payload is null ? null : JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, TraceJson),
                 row.CandidateText);
+    }
+
+    public async Task<List<AgentSuggestionResponse>> ReadChecksAsync(Guid projectId, Guid chapterId, CancellationToken ct)
+    {
+        var chapter = await ReadChapterAsync(projectId, chapterId, ct);
+        if (chapter is null) return [];
+        var hash = chapter.DraftText is { Length: > 0 } text ? ChapterStoryText.Fingerprint(text) : null;
+        var rows = await db.AgentSuggestions.AsNoTracking()
+            .Where(s => s.StoryProjectId == projectId && s.Category.EndsWith("Consistency")
+                && ((s.SourceChapterId == chapterId && s.SourceDraftTaskId != null
+                    && s.SourceDraftTaskId == chapter.LastDraftTaskId && s.SourceTextHash == hash)
+                    || (s.SourceDraftTaskId == null && s.TargetEntityId == chapterId)))
+            .OrderByDescending(s => s.CreatedAt).ToListAsync(ct);
+        return rows.Select(s => new AgentSuggestionResponse
+        {
+            Id = s.Id, AgentRunId = s.AgentRunId, StoryProjectId = s.StoryProjectId,
+            Category = s.Category, Title = s.Title, ContentJson = s.ContentJson, TargetEntityId = s.TargetEntityId,
+            Status = s.Status.ToString(), CreatedAt = s.CreatedAt, SourceDraftTaskId = s.SourceDraftTaskId,
+            SourceChapterId = s.SourceChapterId, SourceTextHash = s.SourceTextHash
+        }).ToList();
     }
 
     public async Task SaveTraceAsync(Guid taskId, ChapterDraftTraceResponse trace, CancellationToken ct)
@@ -194,10 +213,6 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 
         if (updated == 1)
         {
-            if (candidate is not null)
-                await db.BackgroundTasks.Where(t => t.ChapterId == task.ChapterId && t.Id != task.Id
-                        && t.CreatedAt <= task.CreatedAt && t.CandidateText != null)
-                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.CandidateText, (string?)null), ct);
             if (transaction is not null)
                 await transaction.CommitAsync(ct);
         }
@@ -222,11 +237,11 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             .OrderBy(t => t.FinishedAt).Take(100).ToListAsync(ct);
     }
 
-    public static ChapterDraftTaskResponse ToResponse(BackgroundTaskRecord task, Guid? reviewId = null) => new(
+    public static ChapterDraftTaskResponse ToResponse(BackgroundTaskRecord task) => new(
         task.Id, task.RequestId, task.ChapterId!.Value, task.Status.ToString(), task.Stage, task.ErrorMessage, task.FailureCode,
         task.PostProcessingWarning, task.PostProcessingPending, task.CreatedAt, task.StartedAt, task.FinishedAt,
         task.FinishedAt is { } finished ? (long)(finished - task.CreatedAt).TotalMilliseconds : null,
-        task.Provider, task.Model, task.CandidateText is null ? reviewId : task.Id, task.CandidateText,
+        task.Provider, task.Model, task.CandidateText is null ? null : task.Id, task.CandidateText,
         task.CandidateText?.Length ?? 0,
         task.ValidationDetails is { } details
             ? JsonSerializer.Deserialize<ChapterDraftValidationDetail[]>(details) ?? []

@@ -2,6 +2,9 @@ namespace MuseSpace.Contracts.CanonFacts;
 
 public sealed class ChapterEventResponse
 {
+    public Guid? SourceDraftTaskId { get; init; }
+    public string? SourceTextHash { get; init; }
+    public bool? AuthorManaged { get; init; }
     public Guid Id { get; set; }
     public Guid StoryProjectId { get; set; }
     public Guid StoryOutlineId { get; set; }

@@ -60,7 +60,10 @@ public sealed class ChapterEventExtractionJob
         _logger = logger;
     }
 
-    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+    public Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+        => RunForDraftAsync(null, projectId, chapterId, userId);
+
+    internal async Task<bool> RunForDraftAsync(DraftOrigin? origin, Guid projectId, Guid chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoChapterEventExtraction, defaultValue: true))
         {
@@ -79,6 +82,7 @@ public sealed class ChapterEventExtractionJob
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无正文");
                 return false;
             }
+            if (origin is not null && !origin.Matches(chapter, true)) return false;
             var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
@@ -128,6 +132,8 @@ public sealed class ChapterEventExtractionJob
                     StoryOutlineId = chapter.StoryOutlineId,
                     ChapterId = chapterId,
                     SourceTextHash = sourceTextHash,
+                    SourceDraftTaskId = origin?.TaskId,
+                    AuthorManaged = false,
                     Order = e.Order > 0 ? e.Order : idx + 1,
                     EventType = e.EventType!.Trim(),
                     EventText = e.EventText!.Trim(),
@@ -140,6 +146,10 @@ public sealed class ChapterEventExtractionJob
                 })
                 .ToList();
 
+            await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "events",
+                entities.Select(ev => new MuseSpace.Contracts.Chapters.DraftOutputItem(
+                    ev.EventType, ev.EventText, ev.Id)).ToList(), requiresStoryText: true);
+            if (!write.CanApply) return write.AlreadyApplied;
             var current = await _chapterRepo.GetSnapshotAsync(projectId, chapterId);
             if (current is null || current.StoryOutlineId != chapter.StoryOutlineId
                 || !ChapterStoryText.Matches(current, sourceTextHash))
@@ -148,7 +158,7 @@ public sealed class ChapterEventExtractionJob
                 return false;
             }
 
-            await _eventRepo.ReplaceForChapterAsync(projectId, chapterId, entities);
+            await _eventRepo.ReplaceAutomaticAsync(projectId, chapterId, entities);
 
             if (entities.Count > 0)
             {
@@ -174,9 +184,11 @@ public sealed class ChapterEventExtractionJob
                     storyProjectId: projectId,
                     category: SuggestionCategories.CanonEvent,
                     title: $"事件抽取：第 {chapter.Number} 章 - {entities.Count} 条",
-                    contentJson: contentJson);
+                    contentJson: contentJson,
+                sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
             }
 
+            await write.CommitAsync();
             await _progressNotifier.NotifyDoneAsync(projectId, TaskType,
                 $"事件抽取完成：第 {chapter.Number} 章共 {entities.Count} 条");
             _logger.LogInformation("[ChapterEventExtract] chapter={ChapterId} extracted={N}", chapterId, entities.Count);

@@ -45,7 +45,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         // ── 从 Contract 填充场景级变量 ──
         vars.TryAdd("scene_goal", contract.SceneGoal ?? string.Empty);
         vars.TryAdd("plan_summary", contract.PlanSummary ?? string.Empty);
-        vars.TryAdd("must_include_points", string.Join("\n", contract.MustIncludePoints.Select((point, i) => $"{i + 1}. {point}")));
+        vars.TryAdd("must_include_points", string.Join("\n", contract.MustIncludePoints.Select((point, i) => $"{i + 1}. {AuthorRequirement.ForWriter(point)}")));
         vars.TryAdd("conflict", contract.Conflict ?? string.Empty);
         vars.TryAdd("emotion_curve", contract.EmotionCurve ?? string.Empty);
         vars.TryAdd("chapter_boundary", contract.BoundaryInstruction ?? string.Empty);

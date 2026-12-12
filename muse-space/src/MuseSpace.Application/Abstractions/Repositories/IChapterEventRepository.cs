@@ -15,6 +15,9 @@ public interface IChapterEventRepository
     Task UpdateAsync(ChapterEvent ev, CancellationToken ct = default);
     Task DeleteAsync(Guid projectId, Guid id, CancellationToken ct = default);
 
+    Task ReplaceAutomaticAsync(Guid projectId, Guid chapterId, IReadOnlyList<ChapterEvent> events, CancellationToken ct = default);
+    Task<List<ChapterEvent>> GetUnattributedAsync(Guid projectId, Guid chapterId, CancellationToken ct = default);
+
     /// <summary>批量替换某章事件（PUT 语义）。</summary>
     Task ReplaceForChapterAsync(Guid projectId, Guid chapterId, IReadOnlyList<ChapterEvent> events, CancellationToken ct = default);
 }

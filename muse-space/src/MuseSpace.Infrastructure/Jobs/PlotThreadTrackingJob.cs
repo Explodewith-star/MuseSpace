@@ -60,7 +60,10 @@ public sealed class PlotThreadTrackingJob
     /// <summary>
     /// 扫描指定章节草稿，更新 PlotThread；chapterId=null 时扫描项目全部草稿（取最近 10 章）。
     /// </summary>
-    public async Task<bool> ExecuteAsync(Guid projectId, Guid? chapterId, Guid? userId)
+    public Task<bool> ExecuteAsync(Guid projectId, Guid? chapterId, Guid? userId)
+        => RunForDraftAsync(null, projectId, chapterId, userId);
+
+    internal async Task<bool> RunForDraftAsync(DraftOrigin? origin, Guid projectId, Guid? chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoPlotThreadTracking, defaultValue: true))
         {
@@ -86,6 +89,7 @@ public sealed class PlotThreadTrackingJob
                     await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无草稿");
                     return false;
                 }
+                if (origin is not null && !origin.Matches(ch, true)) return false;
                 draftText = $"【第{ch.Number}章 {ch.Title}】\n{ch.DraftText}";
                 currentOutlineId = ch.StoryOutlineId;
                 if (currentOutlineId.HasValue)
@@ -150,6 +154,9 @@ public sealed class PlotThreadTrackingJob
                 return false;
             }
 
+            await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "threads",
+                [], requiresStoryText: true);
+            if (!write.CanApply) return write.AlreadyApplied;
             int created = 0, updated = 0;
 
             // 3. 写入新线索
@@ -215,9 +222,11 @@ public sealed class PlotThreadTrackingJob
                     storyProjectId: projectId,
                     category: SuggestionCategories.PlotThread,
                     title: $"伏笔追踪：新埋 {created} 条 / 更新 {updated} 条",
-                    contentJson: contentJson);
+                    contentJson: contentJson,
+                sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
             }
 
+            await write.CommitAsync();
             await _progressNotifier.NotifyDoneAsync(projectId, TaskType,
                 $"伏笔追踪完成：新增 {created}，更新 {updated}");
             _logger.LogInformation("[PlotThreadTracking] project={ProjectId} created={C} updated={U}",

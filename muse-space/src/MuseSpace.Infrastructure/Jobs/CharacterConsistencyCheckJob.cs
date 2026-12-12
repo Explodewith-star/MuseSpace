@@ -52,7 +52,10 @@ public sealed class CharacterConsistencyCheckJob
     /// <param name="draftText">待检查的草稿文本。</param>
     /// <param name="userId">触发用户 ID（可选）。</param>
     /// <returns>true 表示检查成功完成（包括无冲突），false 表示检查流程失败。</returns>
-    public async Task<bool> ExecuteAsync(Guid projectId, string draftText, Guid? userId)
+    public Task<bool> ExecuteAsync(Guid projectId, string draftText, Guid? userId)
+        => RunForDraftAsync(null, projectId, draftText, userId);
+
+    internal async Task<bool> RunForDraftAsync(DraftOrigin? origin, Guid projectId, string draftText, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoCharacterConsistency, defaultValue: true))
         {
@@ -139,8 +142,14 @@ public sealed class CharacterConsistencyCheckJob
             return false;
         }
 
+        await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "characters",
+            items.Select(item => new MuseSpace.Contracts.Chapters.DraftOutputItem(
+                $"角色冲突 · {item.CharacterName}", $"{item.Explanation} {item.Suggestion}",
+                Helpers.CharacterNameMatcher.FindBestMatch(item.CharacterName, characters), item.ConflictSnippet)).ToList());
+        if (!write.CanApply) return write.AlreadyApplied;
         if (items.Count == 0)
         {
+            await write.CommitAsync();
             _logger.LogInformation("[CharacterConsistency] No conflicts found for project {ProjectId}", projectId);
             return true;
         }
@@ -163,12 +172,14 @@ public sealed class CharacterConsistencyCheckJob
                 category: SuggestionCategories.CharacterConsistency,
                 title: $"角色冲突：{item.CharacterName} - {item.ConflictType}",
                 contentJson: contentJson,
-                targetEntityId: matchedCharId);
+                targetEntityId: matchedCharId,
+                sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
 
             _logger.LogDebug("[CharacterConsistency] Saved conflict for character {CharacterName}, severity {Severity}",
                 item.CharacterName, item.Severity);
         }
 
+        await write.CommitAsync();
         _logger.LogInformation("[CharacterConsistency] Saved {Count} conflicts for project {ProjectId}",
             items.Count, projectId);
 

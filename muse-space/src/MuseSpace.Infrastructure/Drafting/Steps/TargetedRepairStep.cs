@@ -50,7 +50,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 ## 章节目标和章纲概要
                 {contract.SceneGoal}
                 {contract.PlanSummary}
-                {string.Join("\n", contract.MustIncludePoints)}
+                {string.Join("\n", contract.MustIncludePoints.Select(AuthorRequirement.ForWriter))}
 
                 ## 本章边界
                 {contract.BoundaryInstruction}
@@ -65,7 +65,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             var repairs = context.Trace?.Repairs;
             if (repairs is not null)
             {
-                repairs.Add(new(context.RepairRounds, instruction, null));
+                repairs.Add(new(context.RepairRounds, instruction, null, systemPrompt, userPrompt));
                 if (context.SaveTraceAsync is not null)
                     await context.SaveTraceAsync(ct);
             }

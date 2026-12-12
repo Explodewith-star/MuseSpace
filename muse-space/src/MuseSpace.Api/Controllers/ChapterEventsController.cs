@@ -20,9 +20,11 @@ public class ChapterEventsController : ControllerBase
 
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<ChapterEventResponse>>>> GetByChapter(
-        Guid projectId, Guid chapterId, CancellationToken ct)
+        Guid projectId, Guid chapterId, CancellationToken ct, [FromQuery] bool includeUnattributed = false)
     {
         var list = await _repo.GetByChapterAsync(projectId, chapterId, ct);
+        list.RemoveAll(ev => ev.AuthorManaged != true && ev.SourceDraftTaskId == null);
+        if (includeUnattributed) list.AddRange(await _repo.GetUnattributedAsync(projectId, chapterId, ct));
         return Ok(ApiResponse<List<ChapterEventResponse>>.Ok(list.Select(ToResp).ToList()));
     }
 
@@ -33,6 +35,7 @@ public class ChapterEventsController : ControllerBase
     {
         var entities = (req.Events ?? new()).Select((e, idx) => new ChapterEvent
         {
+            AuthorManaged = true,
             Id = e.Id ?? Guid.NewGuid(),
             StoryProjectId = projectId,
             ChapterId = chapterId,
@@ -58,6 +61,7 @@ public class ChapterEventsController : ControllerBase
     {
         var ev = new ChapterEvent
         {
+            AuthorManaged = true,
             StoryProjectId = projectId,
             ChapterId = chapterId,
             Order = req.Order,
@@ -83,6 +87,9 @@ public class ChapterEventsController : ControllerBase
         if (item is null || item.ChapterId != chapterId)
             return NotFound(ApiResponse<ChapterEventResponse>.Fail("事件不存在"));
 
+        item.AuthorManaged = true;
+        item.SourceTextHash = null;
+        item.SourceDraftTaskId = null;
         item.Order = req.Order;
         item.EventType = req.EventType;
         item.EventText = req.EventText;
@@ -111,6 +118,9 @@ public class ChapterEventsController : ControllerBase
     private static ChapterEventResponse ToResp(ChapterEvent e) => new()
     {
         Id = e.Id,
+        AuthorManaged = e.AuthorManaged,
+        SourceDraftTaskId = e.SourceDraftTaskId,
+        SourceTextHash = e.SourceTextHash,
         StoryProjectId = e.StoryProjectId,
         StoryOutlineId = e.StoryOutlineId,
         ChapterId = e.ChapterId,

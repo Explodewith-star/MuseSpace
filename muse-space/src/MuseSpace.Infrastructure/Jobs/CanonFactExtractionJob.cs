@@ -63,7 +63,10 @@ public sealed class CanonFactExtractionJob
         _logger = logger;
     }
 
-    public async Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+    public Task<bool> ExecuteAsync(Guid projectId, Guid chapterId, Guid? userId)
+        => RunForDraftAsync(null, projectId, chapterId, userId);
+
+    internal async Task<bool> RunForDraftAsync(DraftOrigin? origin, Guid projectId, Guid chapterId, Guid? userId)
     {
         if (!await _featureFlags.IsEnabledAsync(FeatureFlagKeys.AutoCanonFactExtraction, defaultValue: true))
         {
@@ -82,6 +85,7 @@ public sealed class CanonFactExtractionJob
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无正文");
                 return false;
             }
+            if (origin is not null && !origin.Matches(chapter, true)) return false;
             var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
@@ -137,6 +141,9 @@ public sealed class CanonFactExtractionJob
                 return false;
             }
 
+            await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "facts",
+                [], requiresStoryText: true);
+            if (!write.CanApply) return write.AlreadyApplied;
             var current = await _chapterRepo.GetSnapshotAsync(projectId, chapterId);
             if (current is null || current.StoryOutlineId != chapter.StoryOutlineId || current.Number != chapter.Number
                 || !ChapterStoryText.Matches(current, sourceTextHash))
@@ -234,9 +241,11 @@ public sealed class CanonFactExtractionJob
                     storyProjectId: projectId,
                     category: SuggestionCategories.CanonFact,
                     title: $"Canon 事实：新增 {created} / 更新 {updated} / 失效 {invalidated}",
-                    contentJson: contentJson);
+                    contentJson: contentJson,
+                sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
             }
 
+            await write.CommitAsync();
             await _progressNotifier.NotifyDoneAsync(projectId, TaskType,
                 $"Canon 事实抽取完成：新增 {created}，更新 {updated}，失效 {invalidated}");
             _logger.LogInformation("[CanonFactExtract] chapter={ChapterId} created={C} updated={U} invalidated={I}",

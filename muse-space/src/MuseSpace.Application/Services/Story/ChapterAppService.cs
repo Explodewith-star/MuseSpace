@@ -91,6 +91,7 @@ public sealed class ChapterAppService
     private static ChapterResponse ToChapterResponse(Chapter chapter)
     {
         var response = chapter.Adapt<ChapterResponse>();
+        response.DraftTextHash = chapter.DraftText is { Length: > 0 } text ? ChapterStoryText.Fingerprint(text) : null;
         if (chapter.Status is ChapterStatus.AwaitingReview or ChapterStatus.PartiallyProcessed
             && !string.IsNullOrWhiteSpace(chapter.FinalText))
             response.Status = (int)ChapterStatus.Finalized;

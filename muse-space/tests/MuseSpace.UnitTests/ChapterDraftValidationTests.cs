@@ -526,6 +526,109 @@ public sealed class ChapterDraftValidationTests
         Assert.DoesNotContain(chapter.DraftText, runner.Prompt);
     }
 
+    [Theory]
+    [InlineData("【章末逐字】最后只剩八个活人。", "最后只剩八个人。", false)]
+    [InlineData("【章末逐字】最后只剩八个活人。", "最后只剩八个活人。雨停了。", false)]
+    [InlineData("【章末逐字】最后只剩八个活人。", "最后只剩八个活人。\r\n", true)]
+    [InlineData("【逐字】问过了，没见过。", "问过了，他说，没见过。", false)]
+    [InlineData("【逐字】问过了，没见过。", "问过了，没见过。雨没停。", true)]
+    [InlineData("【逐字】九人全在厅内", "门外数了数，算上自己共有九人。", false)]
+    [InlineData("【逐字】九人全在厅内", "九人全在厅内，门外落着雨。", true)]
+    [InlineData("【逐字】撑船", "他修好了船板，船靠岸了。", false)]
+    [InlineData("撑船靠岸", "他拿篙点住河底，把小船送向岸边。", true)]
+    [InlineData("结尾交代人数", "还剩八个人。", true)]
+    public async Task ExplicitRequirementsOverridePlausibleButInsufficientQuotes(string point, string draft, bool pass)
+    {
+        var evidence = System.Text.Json.JsonSerializer.Serialize(new[] { draft.Trim() });
+        var client = new ScriptedClient(ReviewForFirstPoint(evidence));
+        var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
+        var verdict = await new SemanticJudge(client, NullLogger<SemanticJudge>.Instance).JudgeAsync(
+            new ChapterContract { MustIncludePoints = [point] }, draft, default, draftContext: new() { Trace = trace });
+        Assert.Equal(pass, verdict.Passed);
+        Assert.False(verdict.ReviewUnavailable);
+        Assert.Equal(0.9, verdict.OverallScore, 5);
+        var review = Assert.Single(trace.Reviews);
+        Assert.Equal(ChapterStoryText.Fingerprint(draft), review.TextHash);
+        Assert.True(Assert.Single(review.MustInclude).Met);
+        if (!pass)
+        {
+            Assert.Contains("author_literal", verdict.BlockingDimensions);
+            Assert.Contains(review.ProgramChecks!, reason => reason.Contains("作者要求"));
+        }
+        Assert.Single(client.Prompts);
+    }
+
+    [Fact]
+    public async Task ContradictoryChecksCannotCherryPickAPassingQuote()
+    {
+        var raw = ReviewForFirstPoint("""["灯亮"]""").Replace("}]}", "},{\"index\":1,\"met\":false}]}");
+        var trace = new ChapterDraftTraceResponse { BuildVersion = "duplicate" };
+        var verdict = await new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["灯亮"] }, "灯亮", default, draftContext: new() { Trace = trace });
+        Assert.False(verdict.Passed);
+        Assert.True(verdict.ReviewUnavailable);
+        Assert.Equal(2, trace.Reviews.Count);
+        Assert.Equal(trace.Reviews[0].TextHash, trace.Reviews[1].TextHash);
+        Assert.Equal(2, trace.Reviews[1].Attempt);
+    }
+
+    [Fact]
+    public async Task AFailedTaskCannotSupplyACandidateToAnotherTask()
+    {
+        var task = new BackgroundTaskRecord { ChapterId = Guid.NewGuid(), Status = BackgroundTaskStatus.Completed };
+        Assert.Null(ChapterDraftTracker.ToResponse(task).ReviewTaskId);
+        await using var db = NewDb();
+        var tracker = new ChapterDraftTracker(db);
+        var project = Guid.NewGuid();
+        var chapter = new Chapter { StoryProjectId = project, DraftText = "同一篇正文" };
+        chapter.LastDraftTaskId = Guid.NewGuid();
+        var hash = ChapterStoryText.Fingerprint(chapter.DraftText);
+        var origin = new DraftOrigin(project, chapter.Id, chapter.LastDraftTaskId.Value, chapter.StoryOutlineId, chapter.Number, hash);
+        Assert.True(origin.Matches(chapter, true));
+        Assert.False((origin with { TaskId = Guid.NewGuid() }).Matches(chapter, false));
+        var character = Guid.NewGuid();
+        db.AddRange(chapter,
+            new AgentSuggestion { StoryProjectId = project, Category = "CharacterConsistency", TargetEntityId = character,
+                SourceChapterId = chapter.Id, SourceDraftTaskId = chapter.LastDraftTaskId, SourceTextHash = hash },
+            new AgentSuggestion { StoryProjectId = project, Category = "StyleConsistency", TargetEntityId = chapter.Id,
+                SourceChapterId = chapter.Id, SourceDraftTaskId = Guid.NewGuid(), SourceTextHash = hash },
+            new AgentSuggestion { StoryProjectId = project, Category = "StyleConsistency", TargetEntityId = chapter.Id });
+        await db.SaveChangesAsync();
+        var checks = await tracker.ReadChecksAsync(project, chapter.Id, default);
+        Assert.Equal(2, checks.Count);
+        Assert.Equal(character, Assert.Single(checks.Where(r => r.SourceDraftTaskId.HasValue)).TargetEntityId);
+        chapter.FinalText = "作者另写的定稿";
+        Assert.False(origin.Matches(chapter, true));
+        chapter.DraftText = "手工修改";
+        Assert.False(origin.Matches(chapter, false));
+        await db.SaveChangesAsync();
+        Assert.Null(Assert.Single(await tracker.ReadChecksAsync(project, chapter.Id, default)).SourceDraftTaskId);
+    }
+
+    [Fact]
+    public async Task StatusFilterIsAppliedBeforePagination()
+    {
+        await using var db = NewDb();
+        var project = Guid.NewGuid();
+        var chapter = Guid.NewGuid();
+        db.AddRange(Enumerable.Range(0, 18).Select(n => new BackgroundTaskRecord
+        {
+            StoryProjectId = project, ChapterId = chapter, TaskType = BackgroundTaskType.ChapterDraftGeneration,
+            Status = n < 16 ? BackgroundTaskStatus.Failed : BackgroundTaskStatus.Completed,
+            CreatedAt = DateTime.UtcNow.AddMinutes(n)
+        }));
+        await db.SaveChangesAsync();
+        var tracker = new ChapterDraftTracker(db);
+        var page = await tracker.ListRunsAsync(project, chapter, 0, default, BackgroundTaskStatus.Failed);
+        Assert.Equal(15, page.Runs.Count);
+        Assert.All(page.Runs, r => Assert.Equal("Failed", r.Status));
+        var last = await tracker.ListRunsAsync(project, chapter, page.OlderOffset!.Value, default, BackgroundTaskStatus.Failed);
+        Assert.Single(last.Runs);
+        Assert.Empty(last.Runs.Select(r => r.Id).Intersect(page.Runs.Select(r => r.Id)));
+        Assert.Null(last.OlderOffset);
+        Assert.Equal(0, last.NewerOffset);
+    }
+
     private static MuseSpaceDbContext NewDb()
     {
         var options = new DbContextOptionsBuilder<MuseSpaceDbContext>()

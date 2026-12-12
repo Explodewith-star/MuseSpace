@@ -27,6 +27,9 @@ public sealed class ChapterDraftSchemaMigrationService(
         await runner.RunOnceAsync(ChapterDraftTraceSchema.Version,
             (context, ct) => context.Database.ExecuteSqlRawAsync(ChapterDraftTraceSchema.UpSql, ct),
             cancellationToken, ChapterDraftTraceSchema.LockSql);
+        await runner.RunOnceAsync(DraftOutputSchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(DraftOutputSchema.UpSql, ct),
+            cancellationToken, DraftOutputSchema.LockSql);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

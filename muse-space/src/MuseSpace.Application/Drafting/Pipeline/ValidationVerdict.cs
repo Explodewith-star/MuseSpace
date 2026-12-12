@@ -24,6 +24,8 @@ public sealed class ValidationVerdict
     public string? RepairInstruction { get; init; }
 
     /// <summary>违规证据摘要</summary>
+    public string? ModelEvidence { get; init; }
+    public IReadOnlyList<string> ProgramChecks { get; init; } = [];
     public string? ViolationEvidence { get; init; }
 }
 
