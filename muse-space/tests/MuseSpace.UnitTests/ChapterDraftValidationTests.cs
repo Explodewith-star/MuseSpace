@@ -400,8 +400,10 @@ public sealed class ChapterDraftValidationTests
     [InlineData("sequence", "推车", "", false)]
     public async Task ConsecutiveActionsNeedTwoOrderedQuotes(string basis, string action, string then, bool pass)
     {
-        var reply = ReviewForFirstPoint("""["他推车上了坡","他转身离开"]""")
-            .Replace("\"basis\":\"direct\"", $"\"basis\":\"{basis}\",\"action\":\"{action}\",\"then\":\"{then}\"");
+        var details = $$"""
+            "basis":"{{basis}}","actor":"","steps":[{"need":"推车","quote":"{{action}}"},{"need":"上坡","quote":"上了坡"}],"then":"{{then}}"
+            """;
+        var reply = ReviewForFirstPoint("""["他推车上了坡","他转身离开"]""").Replace("\"basis\":\"direct\"", details);
         var llm = new ScriptedClient(reply, reply);
         var verdict = await new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance)
             .JudgeAsync(new ChapterContract { MustIncludePoints = ["推车上坡后离开"] },

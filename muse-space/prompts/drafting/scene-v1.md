@@ -132,6 +132,8 @@ Use the above information as your creative context. Focus on the scene goal and 
 - Preserve the source and sensory channel of specified clues. A visual cue cannot replace a sound. A similar atmosphere cannot replace the particular event.
 - Ground prior meetings, memories, knowledge of rules and prior visits in the supplied facts. Recognition by one person need not be mutual. If a viewpoint character has no established history with someone, show what they can observe now.
 - Before writing, check each required action against its result. Show the actor using the specified means to bring about that result, in the right direction and order. A later, unrelated use of the same object cannot fulfill an earlier action.
+- Before anyone exits a place, establish how they came inside. If the ending counts everyone in one place, account for people who were previously elsewhere. Show actual movement when crossing a threshold matters.
+- Keep each distinct verb of a compound plan visible on the page. A job title, a prop or an arrival cannot stand in for the physical action that causes it.
 - Track who enters, leaves and remains in each scene. Keep counts consistent with membership, including the viewpoint character only once. Do not substitute a different physical state for the one specified. If a total is given, avoid inventing a breakdown.
 - Do not invent a count of the characters in a phrase. Avoid explanatory asides that name a required beat. Let gestures, interrupted speech and visible consequences carry the turn.
 - Keep specified dialogue close to the supplied wording. Preserve the requested closing beat at the very end. Silently verify these constraints before returning prose.
@@ -158,6 +160,6 @@ Return a JSON object with the following structure:
     "scene_text": "The full scene draft text here...",
     "word_count": 0,
     "characters_appeared": ["character names"],
-    "summary": "A one-sentence summary of this scene"
+    "summary": "One sentence covering the causal turn and the final location and state after the last movement"
 }
 ```
