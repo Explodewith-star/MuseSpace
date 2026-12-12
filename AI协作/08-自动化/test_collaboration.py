@@ -142,6 +142,16 @@ class DocumentationTests(unittest.TestCase):
         self.changed.remove(check.HANDOFF)
         self.assertTrue(any("交接" in e for e in self.issues()))
 
+    def test_docs_alone_also_require_a_real_handoff_update(self):
+        self.changed = {self.doc}
+        self.assertTrue(any("交接" in e for e in self.issues()))
+        self.changed.add(check.HANDOFF)
+        self.assertTrue(any("交接" in e for e in self.issues({check.HANDOFF: "T1\n"})))
+        self.assertEqual(self.issues(), [])
+        del self.files[self.doc]
+        self.changed.remove(check.HANDOFF)
+        self.assertTrue(any("交接" in e for e in self.issues()))
+
     def test_status_only(self):
         self.changed = {check.TASK}
         self.assertTrue(any("交接" in e for e in self.issues()))

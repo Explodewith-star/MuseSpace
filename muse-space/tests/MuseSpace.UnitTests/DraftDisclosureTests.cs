@@ -15,7 +15,7 @@ namespace MuseSpace.UnitTests;
 public sealed partial class ChapterDraftValidationTests
 {
     private sealed record Pair(string Id, int Chapter, string Allowed, string Restricted,
-        string Positive, string Negative, bool Holdout, int? PositiveChapter, int? ReleaseChapter);
+        string Positive, string Negative, bool Holdout, int? PositiveChapter, int? ReleaseChapter, string? Text);
 
     private static readonly Pair[] Pairs = JsonSerializer.Deserialize<Pair[]>(
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "DisclosurePairs.v1.json")),

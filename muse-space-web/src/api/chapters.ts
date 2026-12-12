@@ -171,10 +171,11 @@ export interface ChapterDraftTrace {
     reviewModel?: string
     modelEvidence?: string
     programChecks?: string[]
+    recheckedIndexes?: number[]
     status: string
     overallScore?: number
     scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
-    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean; finding?: string; reason?: string; quotesRestored?: boolean }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean; finding?: string; reason?: string; modelFinding?: string; modelReason?: string; quotesRestored?: boolean }[]
     evidence?: string
     repairInstruction?: string
     systemPrompt: string

@@ -50,13 +50,15 @@ public sealed record ChapterDraftReviewTrace(
     IReadOnlyList<ChapterDraftPointTrace> MustInclude, string? Evidence, string? RepairInstruction,
     string SystemPrompt, string UserPrompt, int Attempt = 1,
     string? TextHash = null, string? ReviewModel = null, string? RuleVersion = null,
-    string? ModelEvidence = null, IReadOnlyList<string>? ProgramChecks = null);
+    string? ModelEvidence = null, IReadOnlyList<string>? ProgramChecks = null,
+    IReadOnlyList<int>? RecheckedIndexes = null);
 
 public sealed record ChapterDraftScoreTrace(string Dimension, double Score, bool Blocking, string? Evidence);
 
 public sealed record ChapterDraftPointTrace(
     int Index, bool? Met, bool EvidenceFound, string? Evidence, IReadOnlyList<string>? EvidenceExcerpts = null,
-    string? Requirement = null, bool? LiteralMatched = null, string? Finding = null, string? Reason = null, bool QuotesRestored = false);
+    string? Requirement = null, bool? LiteralMatched = null, string? Finding = null, string? Reason = null, bool QuotesRestored = false,
+    string? ModelFinding = null, string? ModelReason = null);
 
 public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, string? Output,
     string? SystemPrompt = null, string? UserPrompt = null, string? SourceTextHash = null, string? Error = null);

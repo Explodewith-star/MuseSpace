@@ -33,6 +33,9 @@ const statusLabels: Record<string, string> = {
   Pending: '排队中', Running: '进行中', Completed: '完成', Failed: '失败',
   Interrupted: '中断', Passed: '通过', Rejected: '未通过', Unavailable: '校验不可用',
 }
+const findingLabels: Record<string, string> = {
+  supported: '已落实', missing: '未落实', contradicted: '原文矛盾', uncertain: '证据有歧义',
+}
 const stepLabels: Record<string, string> = {
   Prepare: '任务准备', ContractBuild: '章节计划', TokenBudget: '预算分配',
   CharacterContext: '角色取材', TimelineContext: '时间线', WorldRuleContext: '世界规则',
@@ -245,7 +248,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
         <p v-if="task.id === currentId && currentHash && selectedHash && currentHash !== selectedHash" role="alert">
           当前正文和该任务的候选稿不同，以下仅展示该任务的记录。
         </p>
-        <p v-if="lastReview">末次模型均分 {{ lastReview.overallScore?.toFixed(2) ?? '未记录' }} · 程序结论 {{ statusLabels[lastReview.status] ?? lastReview.status }}</p>
+        <p v-if="lastReview">{{ lastReview.recheckedIndexes?.length ? '首轮模型均分' : '末次模型均分' }} {{ lastReview.overallScore?.toFixed(2) ?? '未记录' }} · 程序结论 {{ statusLabels[lastReview.status] ?? lastReview.status }}</p>
         <details v-if="repairChanges.length">
           <summary>修复改动范围</summary>
           <p v-for="change in repairChanges" :key="change.round">
@@ -375,7 +378,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
           <section v-for="review in trace.reviews" :key="`${review.round}-${review.attempt ?? 1}`">
             <p><strong>{{ review.round === 0 ? '初稿评审' : `第 ${review.round} 轮复审` }}</strong>
               · {{ statusLabels[review.status] ?? review.status }}
-              <span v-if="(review.attempt ?? 1) > 1"> · 同稿重审</span>
+              <span v-if="(review.attempt ?? 1) > 1"> · {{ review.recheckedIndexes?.length ? '同稿复核合并结果' : '同稿重审' }}</span>
               <span v-if="review.overallScore != null"> · 综合分 {{ Number(review.overallScore.toFixed(6)) }}</span>
             </p>
             <p>第 {{ review.attempt ?? 1 }} 次评审 · {{ review.reviewModel || '评审模型未记录' }} · {{ review.ruleVersion || '规则版本未记录' }}</p>
@@ -399,7 +402,11 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
               <li v-for="point in review.mustInclude" :key="point.index">
                 {{ trace.contract?.mustIncludePoints?.[point.index - 1] ?? `要点 ${point.index}` }}
                 · {{ point.met == null ? (point.finding === 'uncertain' ? '证据有歧义' : '缺少可核验结论') : !point.met ? (point.finding === 'contradicted' ? '评审判定原文矛盾' : '评审判定未落实') : point.evidenceFound ? '模型判定已落实，记录显示引文通过' : '评审判定已落实，原文证据无法定位' }}
-                <p v-if="point.reason">评审依据 · {{ point.reason }}</p>
+                <strong v-if="review.recheckedIndexes?.length"> · {{ review.recheckedIndexes.includes(point.index) ? '本次复核' : '沿用首轮' }}</strong>
+                <p v-if="point.modelFinding && (point.modelFinding !== point.finding || point.modelReason !== point.reason)">
+                  模型原判 · {{ findingLabels[point.modelFinding] ?? point.modelFinding }}<span v-if="point.modelReason"> · {{ point.modelReason }}</span>
+                </p>
+                <p v-if="point.reason">{{ point.modelFinding && point.modelFinding !== point.finding ? '程序核验' : '评审依据' }} · {{ point.reason }}</p>
                 <p v-if="point.quotesRestored">评审摘录使用了直引号，下方按唯一匹配位置显示正文原句。</p>
                 <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
                 <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">

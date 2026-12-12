@@ -60,6 +60,14 @@ async function verify() {
     assert(!(await panel.innerText()).includes('乙稿独有的石桥'))
     await page.reload()
     await open()
+    await select.selectOption(runs[3])
+    await panel.getByText('评审未完成，但已有要点被判为未落实或矛盾', { exact: false }).waitFor()
+    const merged = panel.locator('section').filter({ hasText: '同稿复核合并结果' })
+    await merged.getByText('沿用首轮', { exact: false }).waitFor()
+    await merged.getByText('本次复核', { exact: false }).waitFor()
+    await merged.getByText('模型原判 · 已落实 · 已抓牢', { exact: false }).waitFor()
+    assert.match(await merged.innerText(), /动作前有否定/)
+    assert.match(await merged.innerText(), /开门者不同/)
     await page.route(api + '/' + rejected, route => route.fulfill({
       status: 503, json: { success: false, errorMessage: '详情测试失败' },
     }), { times: 1 })

@@ -62,7 +62,7 @@ public sealed partial class SemanticJudge
         if (first.Scores.Count == 0 || original is null)
             return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
 
-        var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。";
+        var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。请保留原文中的执行者、动作方向、否定或数量限定和中间返场。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。";
         var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n" + scope,
             userPrompt + "\n" + scope, draftContext, 2, ct, original, unresolved);
         // An unusable retry is recorded separately. It cannot erase an earlier finding or authorize a rewrite.
@@ -79,8 +79,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v9+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v9+disclosure-v2" : "evidence-v9"));
+                    ? "evidence-v10+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v10+disclosure-v2" : "evidence-v10"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -122,6 +122,7 @@ public sealed partial class SemanticJudge
                 Evidence = verdict.ViolationEvidence,
                 ModelEvidence = verdict.ModelEvidence,
                 ProgramChecks = verdict.ProgramChecks,
+                RecheckedIndexes = verdict.Scores.Count > 0 ? unresolved : null,
                 RepairInstruction = verdict.RepairInstruction,
             };
         return verdict;
@@ -235,7 +236,7 @@ public sealed partial class SemanticJudge
         for (var i = 0; i < points.Count; i++)
         {
             if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
-                yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。不能从结果或身份倒推手段。";
+                yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。尽量引出首个动作的实际执行者，要求返场时须引用返回动作。不能从结果或身份倒推手段。";
             if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
             var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
             yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。未能对账时给 uncertain。";
@@ -438,7 +439,9 @@ public sealed partial class SemanticJudge
                 check.TryGetProperty("evidence", out var evidence);
                 var (excerpts, found, restored) = ReadEvidence(evidence, draftText);
                 var finding = ReadOptionalString(check, "finding");
-                var reason = ReadOptionalString(check, "reason");
+                var modelFinding = finding;
+                var modelReason = ReadOptionalString(check, "reason");
+                var reason = modelReason;
                 bool? met = string.IsNullOrWhiteSpace(reason) ? null : finding switch
                 {
                     "supported" => true,
@@ -474,6 +477,11 @@ public sealed partial class SemanticJudge
                     && !excerpts.Any(x => x.Contains(cue.Groups["cue"].Value, StringComparison.Ordinal)))
                     uncertainty = "计划指出了抢答前即将说出的字，所引原文未能确认这个话头。请核对打断时点。";
 
+                if (met == true && found && uncertainty is null && basis != "balance"
+                    && AuthorRequirement.Parse(points[number - 1]) is null)
+                    uncertainty = DraftActionCheck.Check(points[number - 1], draftText, excerpts,
+                        basis == "sequence" ? ReadOptionalString(check, "actor")?.Trim() : null);
+
                 if (uncertainty is not null)
                 {
                     met = null;
@@ -495,7 +503,8 @@ public sealed partial class SemanticJudge
                 }
                 pointChecks[number - 1] = new(number, met, found,
                     excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts,
-                    Finding: finding, Reason: reason, QuotesRestored: restored);
+                    Finding: finding, Reason: reason, QuotesRestored: restored,
+                    ModelFinding: modelFinding, ModelReason: modelReason);
             }
         }
 

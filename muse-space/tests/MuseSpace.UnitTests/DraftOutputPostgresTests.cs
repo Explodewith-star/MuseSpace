@@ -53,6 +53,13 @@ public sealed class DraftOutputPostgresTests
             runs.Add(task.Id);
             if (n == 1) chapter.LastDraftTaskId = task.Id;
             if (n == 0) db.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = "{}" });
+            if (n == 3)
+            {
+                var mixed = await ChapterDraftValidationTests.MixedActionTrace();
+                task.CandidateText = mixed.OriginalDraft;
+                task.FailureCode = "VALIDATION_UNAVAILABLE";
+                db.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = JsonSerializer.Serialize(mixed, json) });
+            }
             if (n is not (1 or 2)) continue;
             var text = n == 1 ? chapter.DraftText : "甲稿独有的纸灯。";
             var hash = ChapterStoryText.Fingerprint(text);

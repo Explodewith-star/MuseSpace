@@ -64,11 +64,11 @@ def validate(tree, changed, get, old):
                 found = True
         if not found and p != TASK and not p.endswith(".md"):
             scopes["其他"] = policy["fallback"]
+    if (scopes or TASK in changed or any(p.lower().endswith(".md") for p in changed)) and HANDOFF not in docs:
+        errors.append("变更缺少交接记录 " + HANDOFF)
     if scopes or TASK in changed:
         if TASK not in changed or state == json.loads(old(TASK) or "{}"):
             errors.append("变更缺少任务检查点 " + TASK)
-        if HANDOFF not in docs:
-            errors.append("变更缺少交接记录 " + HANDOFF)
         waived = state.get("exceptions", {})
         previous = json.loads(old(TASK) or "{}").get("exceptions", {})
         for module, allowed in scopes.items():
