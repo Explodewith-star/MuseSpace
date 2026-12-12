@@ -79,8 +79,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v10+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v10+disclosure-v2" : "evidence-v10"));
+                    ? "evidence-v11+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v11+disclosure-v2" : "evidence-v11"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -419,6 +419,7 @@ public sealed partial class SemanticJudge
 
         var pointChecks = Enumerable.Range(1, pointCount)
             .Select(number => new ChapterDraftPointTrace(number, null, false, null)).ToArray();
+        var names = new DraftNames(draftText);
         var seen = new HashSet<int>();
         if (result.TryGetProperty("must_include_checks", out var checks) && checks.ValueKind == JsonValueKind.Array)
         {
@@ -459,7 +460,7 @@ public sealed partial class SemanticJudge
                 else if (basis == "balance"
                     || DraftQuantityCheck.RequiresBalance(points, number - 1))
                 {
-                    uncertainty = DraftQuantityCheck.CheckBalance(check, draftText,
+                    uncertainty = DraftQuantityCheck.CheckBalance(check, draftText, names,
                         DraftQuantityCheck.RequiresLocalScope(points[number - 1]), excerpts, out var calculation);
                     if (calculation is not null && uncertainty is null) reason = $"{reason} {calculation}";
                 }
@@ -479,7 +480,7 @@ public sealed partial class SemanticJudge
 
                 if (met == true && found && uncertainty is null && basis != "balance"
                     && AuthorRequirement.Parse(points[number - 1]) is null)
-                    uncertainty = DraftActionCheck.Check(points[number - 1], draftText, excerpts,
+                    uncertainty = DraftActionCheck.Check(points[number - 1], draftText, excerpts, names,
                         basis == "sequence" ? ReadOptionalString(check, "actor")?.Trim() : null);
 
                 if (uncertainty is not null)

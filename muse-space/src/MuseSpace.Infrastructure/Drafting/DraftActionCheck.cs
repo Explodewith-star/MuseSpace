@@ -33,7 +33,7 @@ internal static partial class DraftActionCheck
         return draft[left..(start + quote.Length)];
     }
 
-    internal static string? Check(string point, string draft, IReadOnlyList<string> quotes, string? actor)
+    internal static string? Check(string point, string draft, IReadOnlyList<string> quotes, DraftNames names, string? actor)
     {
         point = point.Trim();
         if (AuthorRequirement.SequencePrefix(point) is { } prefix)
@@ -64,10 +64,53 @@ internal static partial class DraftActionCheck
             return "计划要求全组行动，引文有部分成员行动的限定，请核对范围。";
 
         var plan = SimpleAction().Match(point);
-        if (!plan.Success) return null;
+        return plan.Success ? CheckSimple(plan, draft, quotes, names) : null;
+    }
+
+    [GeneratedRegex(@"(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:伸手|伸出手|转身|上前|抬手|弯腰|点头|停下|起身|走近|回头)[，,]$")]
+    private static partial Regex PreviousSubject();
+
+    [GeneratedRegex(@"^(?:这|那|这一切|那一切)(?:都)?(?:只是|不过是)(?:[他她我]的)?(?:想象|幻觉|梦境|错觉|一场梦)(?:[。！\n]|$)")]
+    private static partial Regex Imagined();
+
+    [GeneratedRegex(@"^(?:其实|实际上|事实上|不对|不|看错了|更正)[，,：:]?")]
+    private static partial Regex Correction();
+
+    private static string? CheckCorrection(string draft, int end, string who, string subject, string verb, string target)
+    {
+        // Examine just the next sentence, never a later scene or another draft.
+        var next = draft.Substring(end, Math.Min(80, draft.Length - end)).TrimStart('。', '！', '，', '\r', '\n', ' ');
+        if (Imagined().IsMatch(next))
+            return "紧邻引文的叙述将动作描述为想象或幻觉，请核对实际发生的动作。";
+        var cue = Correction().Match(next);
+        if (!cue.Success) return null;
+        var correction = next[cue.Length..].Split(['。', '！', '？', '\r', '\n'], 2)[0];
+        var at = correction.IndexOf(verb, StringComparison.Ordinal);
+        if (at < 0 || !correction[(at + verb.Length)..].TrimStart('了').StartsWith(target, StringComparison.Ordinal))
+            return null;
+        var before = correction[..at];
+        if ((before.Contains(who, StringComparison.Ordinal)
+            || (subject.Length > 0 && before.Contains(subject, StringComparison.Ordinal))) && NotCompleted().IsMatch(before))
+            return "下一句更正了引文中的动作，需核对同一人物是否完成。";
+        var after = correction[(at + verb.Length)..].TrimStart('了')[target.Length..];
+        if (after.StartsWith("的是", StringComparison.Ordinal) && !after[2..].StartsWith(who, StringComparison.Ordinal)
+            && (subject.Length == 0 || !after[2..].StartsWith(subject, StringComparison.Ordinal)))
+            return "下一句更正了动作的执行者，请引用更正后的原文。";
+        return null;
+    }
+
+    [GeneratedRegex(@"(?:轻轻|缓缓|悄悄|慢慢|用力|突然|终于|随即|再次|已经|已|又|才|就|便|也|正)$")]
+    private static partial Regex Adverb();
+
+    [GeneratedRegex(@"^(?<actor>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:替|帮|代替)[\p{IsCJKUnifiedIdeographs}]{2,4}$")]
+    private static partial Regex OnBehalfOf();
+
+    private static string? CheckSimple(Match plan, string draft, IReadOnlyList<string> quotes, DraftNames names)
+    {
         var who = plan.Groups["who"].Value;
         var verb = plan.Groups["verb"].Value;
         var target = plan.Groups["target"].Value;
+        if (target.Length > 1 && target[0] == '了') target = target[1..];
         if (NotCompleted().IsMatch(who)) return null;
         var opposite = verb[1] switch
         {
@@ -75,24 +118,65 @@ internal static partial class DraftActionCheck
         };
         foreach (var quote in quotes)
         {
-            if (quote.Contains(verb, StringComparison.Ordinal) && !quote.Contains(who, StringComparison.Ordinal)
-                && draft.IndexOf(quote, StringComparison.Ordinal) != draft.LastIndexOf(quote, StringComparison.Ordinal))
+            var start = draft.IndexOf(quote, StringComparison.Ordinal);
+            var unique = start >= 0 && start == draft.LastIndexOf(quote, StringComparison.Ordinal);
+            if (!unique && quote.Contains(verb, StringComparison.Ordinal) && !quote.Contains(who, StringComparison.Ordinal))
                 return "动作引文重复且未指明执行者，请补充可唯一定位的原文。";
-            var clause = WithLead(draft, quote).TrimEnd('。', '！', '，');
-            var at = clause.IndexOf(verb, StringComparison.Ordinal);
-            if (at >= 0 && clause[at..].Contains(target, StringComparison.Ordinal))
+
+            var span = WithLead(draft, quote);
+            var spanStart = start + quote.Length - span.Length;
+            // A verb alone can hide a negation just before it. Restore nearby
+            // context for conflict detection only, never as a model quotation.
+            if (unique && quote.EndsWith(verb, StringComparison.Ordinal))
             {
-                var lead = clause[..at];
-                if (NotCompleted().IsMatch(lead))
-                    return "动作前有否定、意向或未遂表述，请引用已实际完成的动作。";
-                if (lead.Length is >= 2 and <= 6 && who.Length >= 2 && !lead.Contains(who, StringComparison.Ordinal)
-                    && !who.Contains(lead, StringComparison.Ordinal) && SimpleAction().IsMatch(clause))
-                    return "同一动作的主语与计划不同，请核对执行者。";
+                var right = start + quote.Length;
+                var limit = Math.Min(draft.Length, right + 16);
+                while (right < limit && char.IsLetterOrDigit(draft[right])) right++;
+                span = draft[spanStart..right];
             }
-            if (at < 0 && opposite.Length > 0 && clause.Contains(who, StringComparison.Ordinal)
-                && opposite.Any(c => clause.Contains($"{verb[0]}{c}{target}", StringComparison.Ordinal)
-                    || clause.Contains($"{verb[0]}{c}了{target}", StringComparison.Ordinal)))
-                return "引文对同一目标的动作方向相反，请核对方向与时点。";
+            // A second attempt can succeed after an earlier failure. Bind the
+            // subject and the negation to the clause containing the action.
+            var clauses = span.Split('，', ',', '。', '！', '；', '\n');
+            var clause = clauses.LastOrDefault(c =>
+            {
+                var index = c.IndexOf(verb, StringComparison.Ordinal);
+                return index >= 0 && c[(index + verb.Length)..].Contains(target, StringComparison.Ordinal);
+            });
+            if (clause is null)
+            {
+                if (opposite.Length > 0 && span.Contains(who, StringComparison.Ordinal)
+                    && opposite.Any(c => span.Contains($"{verb[0]}{c}{target}", StringComparison.Ordinal)
+                        || span.Contains($"{verb[0]}{c}了{target}", StringComparison.Ordinal)))
+                    return "引文对同一目标的动作方向相反，请核对方向与时点。";
+                continue;
+            }
+
+            var at = spanStart + span.LastIndexOf(clause, StringComparison.Ordinal);
+            var lead = clause[..clause.IndexOf(verb, StringComparison.Ordinal)];
+            var subject = Adverb().Replace(lead, "");
+            if (clause.StartsWith(verb + target + "的是", StringComparison.Ordinal))
+            {
+                subject = clause[(verb.Length + target.Length + 2)..];
+                if (names.Resolve(subject, at) != names.Resolve(who, at))
+                    return "引文为该动作指定了另一执行者，请核对主体。";
+            }
+            if (NotCompleted().IsMatch(lead) || NotCompleted().IsMatch(subject))
+                return "动作前有否定、意向或未遂表述，请引用已实际完成的动作。";
+            if (unique && subject.Length == 0)
+            {
+                var before = draft[Math.Max(0, at - 16)..at];
+                var previous = PreviousSubject().Match(before);
+                if (previous.Success) subject = previous.Groups["who"].Value;
+            }
+            if (OnBehalfOf().Match(subject) is { Success: true } delegation)
+                subject = delegation.Groups["actor"].Value;
+            var same = names.Resolve(who, at) == names.Resolve(subject, at);
+            if (!same && (subject.StartsWith(who + "的", StringComparison.Ordinal)
+                || (subject.Length is >= 2 and <= 6 && who.Length >= 2 && !subject.Contains(who, StringComparison.Ordinal)
+                    && !who.Contains(subject, StringComparison.Ordinal) && SimpleAction().IsMatch(subject + verb + target))))
+                return "同一动作的主语与计划不同，请核对执行者和别名依据。";
+            if (unique && CheckCorrection(draft, at + clause.Length, who, subject, verb, target) is { } reason)
+                return reason;
         }
         return null;
     }

@@ -47,7 +47,11 @@ internal static partial class DraftQuantityCheck
     [GeneratedRegex(@"^(?<who>[\p{IsCJKUnifiedIdeographs}]{1,4}?)(?:又|再次|已经|已)?(?:(?<death>死亡|死去|死了|身亡|丧生)|(?<exit>离开|离场|出门|走出|出屋|退场)|(?<enter>进门|进屋|回屋|返回|回来|折返|入场))(?:了)?[。！]?$")]
     private static partial Regex ParticipantEvent();
 
-    private static string? CheckParticipant(string quote, string? change, Dictionary<string, string> states)
+    [GeneratedRegex(@"(?:^|[。！；，\n])[\t ]*(?<clause>[\p{IsCJKUnifiedIdeographs}]{2,12})(?=[。！；，\n]|$)")]
+    private static partial Regex BetweenQuotes();
+
+    private static string? CheckParticipant(string quote, string? change, Dictionary<string, string> states,
+        DraftNames names, int position)
     {
         var match = ParticipantEvent().Match(quote);
         if (!match.Success) return null;
@@ -57,6 +61,7 @@ internal static partial class DraftQuantityCheck
         var actual = match.Groups["death"].Success ? "death" : match.Groups["exit"].Success ? "exit" : "enter";
         if (actual != change) return "人数变化类型与引文的进出或死亡动作不符。";
         if (who is "他" or "她" or "它" or "有人" or "一人" or "另一人" or "其中一人") return null;
+        who = names.Resolve(who, position);
         if (states.TryGetValue(who, out var previous) && (previous == "death" || previous == actual))
             return $"「{who}」的状态变化重复或与死亡记录冲突，请核对是否遗漏中间事件。";
         states[who] = actual;
@@ -65,7 +70,7 @@ internal static partial class DraftQuantityCheck
 
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
-    public static string? CheckBalance(JsonElement point, string text, bool localRequired,
+    public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired,
         IReadOnlyList<string> evidence, out string? calculation)
     {
         calculation = null;
@@ -79,6 +84,7 @@ internal static partial class DraftQuantityCheck
             return "人数核对需要起始、每次变化和最后人数各一段原文，事件数与引文数量不符。";
 
         // One ordered set of quotes is shared by the trace and the calculation.
+        var positions = new int[evidence.Count];
         var offset = 0;
         for (var i = 0; i < evidence.Count; i++)
         {
@@ -88,6 +94,7 @@ internal static partial class DraftQuantityCheck
             if (pos < 0) return $"人数引文 {i + 1} 无法在原文定位。";
             if (pos != text.LastIndexOf(quote, StringComparison.Ordinal)) return $"人数引文 {i + 1} 重复，请补充相邻文字。";
             if (pos < offset) return $"人数引文 {i + 1} 与前一段重叠或顺序颠倒。";
+            positions[i] = pos;
             offset = pos + quote.Length;
         }
 
@@ -106,7 +113,9 @@ internal static partial class DraftQuantityCheck
         foreach (var change in events.EnumerateArray())
         {
             var type = change.ValueKind == JsonValueKind.String ? change.GetString() : null;
-            if (CheckParticipant(evidence[++eventIndex], type, states) is { } conflict) return conflict;
+            eventIndex++;
+            if (CheckParticipant(evidence[eventIndex], type, states, names, positions[eventIndex]) is { } conflict)
+                return conflict;
             switch (type)
             {
                 case "death": deaths++; remaining--; break;
@@ -115,6 +124,22 @@ internal static partial class DraftQuantityCheck
                 default: return $"第 {deaths + exits + entries + 1} 个人数变化未标明死亡、离场或进入。";
             }
             if (remaining < 0) return "按所引事件计算人数已小于零，请检查人员是否重复统计。";
+        }
+        // A correct sum may hide a skipped event. Check only complete clauses
+        // between these exact excerpts and only people named in the ledger.
+        for (var i = 1; i < positions.Length && states.Count > 0; i++)
+        {
+            var gapStart = positions[i - 1] + evidence[i - 1].Length;
+            if (gapStart >= positions[i]) continue;
+            var gap = text[gapStart..positions[i]];
+            foreach (Match clause in BetweenQuotes().Matches(gap))
+            {
+                var action = ParticipantEvent().Match(clause.Groups["clause"].Value);
+                if (!action.Success || (!local && !action.Groups["death"].Success)) continue;
+                var person = names.Resolve(action.Groups["who"].Value, gapStart + clause.Index);
+                if (states.ContainsKey(person))
+                    return $"人数引文 {i} 与 {i + 1} 之间另有「{clause.Groups["clause"].Value}」，请复核有无遗漏事件。";
+            }
         }
         var group = local ? "场内存活" : "全组存活";
         calculation = $"起始 {start} 人，死亡 {deaths}，离场 {exits}，进入 {entries}，{group}应为 {remaining} 人。";
