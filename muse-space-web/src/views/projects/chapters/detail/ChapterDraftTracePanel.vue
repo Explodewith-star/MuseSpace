@@ -78,6 +78,23 @@ const stepNames: Record<string, string> = {
 }
 const textFor = (round: number) => round === 0 ? trace.value?.originalDraft
   : trace.value?.repairs.find(item => item.round === round)?.output
+// Recompute only from the two snapshots of this task. A rewritten quote
+// calls for a new reading, it does not imply that an event was omitted.
+const repairChanges = computed(() => (trace.value?.repairs ?? []).flatMap(repair => {
+  const before = textFor(repair.round - 1)
+  const after = repair.output
+  if (!before || !after) return []
+  const review = trace.value?.reviews.filter(r => r.round === repair.round - 1).at(-1)
+  const changed = (review?.mustInclude ?? []).filter(point => {
+    if (!point.met || !point.evidenceFound) return false
+    const excerpts = point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []
+    return excerpts.some(s => !!s && before.includes(s) && !after.includes(s))
+  }).map(point => point.index)
+  const sentences = before.replace(/\s/g, '').split(/[。？！!?]+/).filter(s => Array.from(s).length >= 10)
+  const updated = after.replace(/\s/g, '')
+  return [{ round: repair.round, retained: sentences.filter(s => updated.includes(s)).length,
+    total: sentences.length, changed }]
+}))
 const selectedText = computed(() => details.value?.candidateText ||
   trace.value?.repairs.filter(item => item.output).at(-1)?.output || trace.value?.originalDraft)
 const selectedHash = computed(() => hashes.value[trace.value?.repairs.filter(item => item.output).at(-1)?.round ?? 0])
@@ -219,6 +236,14 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
           当前正文和该任务的候选稿不同，以下仅展示该任务的记录。
         </p>
         <p v-if="lastReview">末次模型均分 {{ lastReview.overallScore?.toFixed(2) ?? '未记录' }} · 程序结论 {{ statusLabels[lastReview.status] ?? lastReview.status }}</p>
+        <details v-if="repairChanges.length">
+          <summary>修复改动范围</summary>
+          <p v-for="change in repairChanges" :key="change.round">
+            第 {{ change.round }} 轮 · 修复前较长句段保留 {{ change.retained }}/{{ change.total }}
+            <span v-if="change.changed.length"> · 旧引文有变化的要点 {{ change.changed.join('、') }}，请核对新证据</span>
+          </p>
+          <p>去空白后按句末标点分隔，统计至少 10 字的句段能否在修复后逐字找到。改写比例不能代替情节核对。</p>
+        </details>
         <p v-if="!selectedText">此任务未留存正文。</p>
         <p v-if="!trace?.reviews.length">未记录逐轮评分、评审输入和引文。</p>
         <p v-if="selectedText" class="trace-lines">实际结尾 · {{ selectedText.trimEnd().slice(-90) }}</p>
@@ -236,6 +261,10 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
         <p v-if="task.postProcessingPending">正文已保存，正在提取剧情记忆。</p>
         <p v-if="task.provider || task.model">模型 {{ task.provider }} {{ task.model }}</p>
         <p v-if="!trace">这次任务没有可用的输入快照。任务可能发生于记录功能上线前，或未进入写作流程。</p>
+        <details v-if="details?.candidateText && trace && details.candidateText !== (trace.repairs.filter(r => r.output).at(-1)?.output || trace.originalDraft)" open>
+          <summary>该任务另存的候选正文 · 与最后一个快照不同</summary>
+          <pre>{{ details.candidateText }}</pre>
+        </details>
         <pre v-if="!trace && details?.candidateText">{{ details.candidateText }}</pre>
       </template>
 
@@ -328,6 +357,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
         <p v-else-if="!task?.postProcessingPending">未记录可归属到本任务的后处理明细。</p>
         <details v-if="trace.reviews.length || trace.structuralIssues.length" open>
           <summary>评审证据</summary>
+          <p>引文定位只确认原句存在。请另核对谁实施了动作、位置、前因和结果。</p>
           <ul v-if="trace.structuralIssues.length">
             <li v-for="issue in trace.structuralIssues" :key="issue">{{ issue }}</li>
           </ul>
@@ -335,7 +365,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
             <p><strong>{{ review.round === 0 ? '初稿评审' : `第 ${review.round} 轮复审` }}</strong>
               · {{ statusLabels[review.status] ?? review.status }}
               <span v-if="(review.attempt ?? 1) > 1"> · 同稿重审</span>
-              <span v-if="review.overallScore != null"> · 综合分 {{ review.overallScore.toFixed(2) }}</span>
+              <span v-if="review.overallScore != null"> · 综合分 {{ review.overallScore }}</span>
             </p>
             <p>第 {{ review.attempt ?? 1 }} 次评审 · {{ review.reviewModel || '评审模型未记录' }} · {{ review.ruleVersion || '规则版本未记录' }}</p>
             <p>正文 SHA-256 · <code>{{ review.textHash || hashes[review.round] || '未记录' }}</code>
@@ -349,7 +379,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
             <p v-for="reason in review.programChecks" :key="reason">程序核验 · {{ reason }}</p>
             <ul v-if="review.scores.length">
               <li v-for="score in review.scores" :key="score.dimension">
-                {{ dimensions[score.dimension] ?? score.dimension }} {{ score.score.toFixed(2) }}
+                {{ dimensions[score.dimension] ?? score.dimension }} {{ score.score }}
                 <strong v-if="score.blocking"> · 拦截</strong>
                 <span v-if="score.evidence"> · {{ score.evidence }}</span>
               </li>
@@ -357,7 +387,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
             <ol v-if="review.mustInclude.length">
               <li v-for="point in review.mustInclude" :key="point.index">
                 {{ trace.contract?.mustIncludePoints?.[point.index - 1] ?? `要点 ${point.index}` }}
-                · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '记录显示核验通过' : '评审判定已落实，原文证据无法定位' }}
+                · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '模型判定已落实，记录显示引文通过' : '评审判定已落实，原文证据无法定位' }}
                 <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
                 <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">
                   <blockquote v-if="textFor(review.round)?.includes(excerpt) && (!review.textHash || review.textHash === hashes[review.round])">

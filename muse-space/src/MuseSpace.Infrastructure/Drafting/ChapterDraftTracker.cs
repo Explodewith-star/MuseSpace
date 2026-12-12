@@ -56,10 +56,18 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                              task.CandidateText,
                              Payload = trace == null ? null : trace.Payload
                          }).SingleOrDefaultAsync(ct);
-        return row is null
-            ? null
-            : new(row.Task, row.Payload is null ? null : JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, TraceJson),
-                row.CandidateText);
+        if (row is null) return null;
+        if (row.Payload is null) return new(row.Task, null, row.CandidateText);
+        try
+        {
+            var trace = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, TraceJson);
+            if (trace is not null && trace.Reviews is not null && trace.Repairs is not null
+                && trace.Steps is not null && trace.Materials is not null && trace.StructuralIssues is not null
+                && trace.Reviews.All(r => r?.Scores is not null && r.MustInclude is not null))
+                return new(row.Task, trace, row.CandidateText);
+        }
+        catch (JsonException) { /* Keep task metadata and candidate independently readable. */ }
+        return new(row.Task with { TraceWarning = "历史快照格式异常，无法还原该任务的完整评审。" }, null, row.CandidateText);
     }
 
     public async Task<List<AgentSuggestionResponse>> ReadChecksAsync(Guid projectId, Guid chapterId, CancellationToken ct)

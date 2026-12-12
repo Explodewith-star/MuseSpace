@@ -10,6 +10,13 @@ namespace MuseSpace.Infrastructure.Jobs;
 
 public sealed record DraftOrigin(Guid ProjectId, Guid ChapterId, Guid TaskId, Guid OutlineId, int Number, string Hash)
 {
+    public bool MatchesContract(JsonElement? contract) =>
+        contract is null || (contract.Value.ValueKind == JsonValueKind.Object
+            && contract.Value.TryGetProperty("projectId", out var project) && project.GetGuid() == ProjectId
+            && contract.Value.TryGetProperty("chapterId", out var chapter) && chapter.GetGuid() == ChapterId
+            && contract.Value.TryGetProperty("outlineId", out var outline) && outline.GetGuid() == OutlineId
+            && contract.Value.TryGetProperty("chapterNumber", out var number) && number.GetInt32() == Number);
+
     public bool Matches(Chapter? chapter, bool requiresStoryText) =>
         chapter is not null && chapter.Id == ChapterId && chapter.StoryProjectId == ProjectId
         && chapter.StoryOutlineId == OutlineId && chapter.Number == Number && chapter.LastDraftTaskId == TaskId
@@ -62,7 +69,7 @@ public sealed class DraftOutputWrite : IAsyncDisposable
                 write.AlreadyApplied = !previous.Archived && previous.TextHash == origin.Hash;
                 return write;
             }
-            write.CanApply = origin.Matches(chapter, requiresStoryText);
+            write.CanApply = origin.MatchesContract(trace.Contract) && origin.Matches(chapter, requiresStoryText);
             trace.PostProcessing.Add(new(step, origin.ChapterId, origin.TaskId, origin.Hash, !write.CanApply, items));
             var updated = JsonSerializer.Serialize(trace, Json);
             await db.ChapterDraftTraces.Where(x => x.TaskId == origin.TaskId)

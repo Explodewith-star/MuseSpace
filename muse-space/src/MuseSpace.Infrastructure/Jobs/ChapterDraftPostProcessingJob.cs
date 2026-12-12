@@ -19,7 +19,11 @@ public sealed class ChapterDraftPostProcessingJob(
     public async Task ExecuteAsync(Guid projectId, Guid chapterId, Guid taskId, string text, Guid? userId, CancellationToken ct)
     {
         var initial = await tasks.ReadChapterAsync(projectId, chapterId, ct);
-        if (initial is null) return;
+        if (initial is null)
+        {
+            await tasks.FinishPostProcessingAsync(taskId, "原章节已不存在，后处理已停止。", ct);
+            return;
+        }
         var source = new DraftOrigin(projectId, chapterId, taskId, initial.StoryOutlineId, initial.Number,
             Domain.Entities.ChapterStoryText.Fingerprint(text));
         (string Name, Func<Task<bool>> Run)[] steps =

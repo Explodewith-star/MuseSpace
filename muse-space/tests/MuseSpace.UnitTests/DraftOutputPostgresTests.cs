@@ -52,11 +52,19 @@ public sealed class DraftOutputPostgresTests
             db.Add(task);
             runs.Add(task.Id);
             if (n == 1) chapter.LastDraftTaskId = task.Id;
+            if (n == 0) db.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = "{}" });
             if (n is not (1 or 2)) continue;
             var text = n == 1 ? chapter.DraftText : "甲稿独有的纸灯。";
             var hash = ChapterStoryText.Fingerprint(text);
-            var trace = new ChapterDraftTraceResponse { BuildVersion = "fixture", OriginalDraft = text, SavedTextHash = hash };
-            trace.Reviews.Add(new(0, "Passed", n == 1 ? 0.91 : 0.82, [], [new(1, true, true, text, [text])],
+            const string before = "城里的最后一盏灯在夜里熄灭了。";
+            var trace = new ChapterDraftTraceResponse { BuildVersion = "fixture", OriginalDraft = n == 1 ? before : text, SavedTextHash = hash };
+            if (n == 1)
+            {
+                trace.Reviews.Add(new(0, "Rejected", 0.934, [], [new(1, true, true, before, [before])],
+                    null, null, "测试系统", "初轮 " + before, TextHash: ChapterStoryText.Fingerprint(before)));
+                trace.Repairs.Add(new(1, "测试替换", text));
+            }
+            trace.Reviews.Add(new(n == 1 ? 1 : 0, "Passed", n == 1 ? 0.91 : 0.82, [], [new(1, true, true, text, [text])],
                 null, null, "测试系统", "本轮评审 " + text, TextHash: hash, ReviewModel: "fixture", RuleVersion: "evidence-v2"));
             db.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = JsonSerializer.Serialize(trace, json) });
         }
@@ -65,6 +73,10 @@ public sealed class DraftOutputPostgresTests
         Assert.Equal(15, (await tracker.ListRunsAsync(project.Id, chapter.Id, 0, default)).Runs.Count);
         Assert.Single((await tracker.ListRunsAsync(project.Id, chapter.Id, 15, default, BackgroundTaskStatus.Failed)).Runs);
         Assert.Null((await tracker.FindAsync(project.Id, chapter.Id, runs[1], default))!.CandidateText);
+        var partial = await tracker.ReadTraceAsync(project.Id, chapter.Id, runs[0], default);
+        Assert.Null(partial!.Trace);
+        Assert.Contains("快照格式异常", partial.Task.TraceWarning);
+        Assert.Equal("未采用的丙稿", partial.CandidateText);
         if (Environment.GetEnvironmentVariable("MUSESPACE_TEST_FIXTURE") is { } path)
             await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new { project = project.Id, chapter = chapter.Id, runs }));
     }
@@ -93,6 +105,11 @@ public sealed class DraftOutputPostgresTests
             return new(project.Id, chapter.Id, task.Id, outline.Id, 1, hash);
         }
         var old = Seed("甲稿独有的灯");
+        var contract = JsonSerializer.SerializeToElement(new { projectId = project.Id, chapterId = chapter.Id,
+            outlineId = outline.Id, chapterNumber = chapter.Number });
+        Assert.True(old.MatchesContract(contract));
+        Assert.False((old with { Number = 2 }).MatchesContract(contract));
+        Assert.False((old with { OutlineId = Guid.NewGuid() }).MatchesContract(contract));
         var current = Seed("乙稿独有的桥");
         var sameText = Seed("乙稿独有的桥");
         chapter.DraftText = "乙稿独有的桥";

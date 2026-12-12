@@ -82,7 +82,11 @@ public sealed class ChapterEventExtractionJob
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "章节不存在或暂无正文");
                 return false;
             }
-            if (origin is not null && !origin.Matches(chapter, true)) return false;
+            if (origin is not null ? !origin.Matches(chapter, true) : chapter.LastDraftTaskId is not null)
+            {
+                await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "正文来源已改变，停止本次事件提取");
+                return false;
+            }
             var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
             var characters = await _characterRepo.GetByProjectAsync(projectId);
@@ -150,8 +154,15 @@ public sealed class ChapterEventExtractionJob
                 entities.Select(ev => new MuseSpace.Contracts.Chapters.DraftOutputItem(
                     ev.EventType, ev.EventText, ev.Id)).ToList(), requiresStoryText: true);
             if (!write.CanApply) return write.AlreadyApplied;
+            // Manual revisions have no task receipt. Lock before re-reading, even for an empty extraction.
+            await using var revision = origin is null ? await _db.Database.BeginTransactionAsync() : null;
+            if (revision is not null)
+                await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT "Id" FROM chapters WHERE "Id" = {chapterId} AND "StoryProjectId" = {projectId} FOR UPDATE
+                    """);
             var current = await _chapterRepo.GetSnapshotAsync(projectId, chapterId);
-            if (current is null || current.StoryOutlineId != chapter.StoryOutlineId
+            if (current is null || current.LastDraftTaskId != origin?.TaskId
+                || current.Number != chapter.Number || current.StoryOutlineId != chapter.StoryOutlineId
                 || !ChapterStoryText.Matches(current, sourceTextHash))
             {
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "正文已更新，旧版本的事件未写入");
@@ -188,6 +199,7 @@ public sealed class ChapterEventExtractionJob
                 sourceChapterId: origin?.ChapterId, sourceDraftTaskId: origin?.TaskId, sourceTextHash: origin?.Hash);
             }
 
+            if (revision is not null) await revision.CommitAsync();
             await write.CommitAsync();
             await _progressNotifier.NotifyDoneAsync(projectId, TaskType,
                 $"事件抽取完成：第 {chapter.Number} 章共 {entities.Count} 条");

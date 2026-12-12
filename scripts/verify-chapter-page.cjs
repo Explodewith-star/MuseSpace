@@ -29,6 +29,9 @@ async function verify() {
     await page.goto(app)
     await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click()
     await open()
+    await panel.getByText('修复改动范围', { exact: true }).click()
+    await panel.getByText('旧引文有变化的要点 1', { exact: false }).waitFor()
+    await panel.getByText('综合分 0.934', { exact: false }).waitFor()
     await select.selectOption(a)
     await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
     let release
@@ -64,6 +67,7 @@ async function verify() {
     await panel.getByRole('alert').filter({ hasText: '503' }).waitFor()
     await panel.getByRole('button', { name: '重试' }).click()
     await panel.getByText('未采用的丙稿', { exact: true }).waitFor()
+    await panel.getByText('历史快照格式异常', { exact: false }).waitFor()
     await panel.getByLabel('按任务状态筛选').selectOption('Failed')
     await panel.getByText('历史任务 · ' + rejected, { exact: true }).waitFor()
     await panel.getByRole('button', { name: '更早记录' }).click()
