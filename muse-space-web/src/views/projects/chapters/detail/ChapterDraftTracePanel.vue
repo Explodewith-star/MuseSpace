@@ -65,7 +65,17 @@ const missingPoints = computed(() => lastReview.value?.mustInclude.filter(point 
 const diagnosis = computed(() => {
   if (task.value?.postProcessingWarning) return task.value.postProcessingWarning
   if (task.value?.status !== 'Failed') return ''
-  if (task.value.failureCode === 'VALIDATION_UNAVAILABLE') return '评审没有返回可用结论。请查看此次评审的错误说明。'
+  if (task.value.failureCode === 'VALIDATION_UNAVAILABLE') {
+    const reviews = trace.value?.reviews ?? []
+    const last = reviews[reviews.length - 1]
+    const sameDraft = last?.textHash
+      ? reviews.filter(r => r.textHash === last.textHash && r.round === last.round) : []
+    if (sameDraft.some(r => r.mustInclude.some(p => p.met === false || p.literalMatched === false)))
+      return '评审未完成，但已有要点被判为未落实或矛盾。请逐项核对下方同稿评审记录，未核验项暂不改写。'
+    if (sameDraft.some(r => r.mustInclude.some(p => p.met == null || (p.met && !p.evidenceFound))))
+      return '部分要点的正文证据未核实，请先核对引文。系统未据此改写原稿。'
+    return '评审未返回可用结果，请查看错误说明。'
+  }
   if (task.value.failureCode === 'CHAPTER_CHANGED') return '章节或前文在执行期间已变化。请核对下方记录的依据。'
   if (task.value.failureCode !== 'VALIDATION_REJECTED') return ''
   if (missingFields.value.length) return '部分已加载的资料未进入写作模板。请先核对写作输入，再检查候选稿。'

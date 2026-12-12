@@ -42,7 +42,10 @@ public sealed partial class SemanticJudge
     {
         var systemPrompt = BuildJudgeSystemPrompt();
         var userPrompt = BuildJudgeUserPrompt(contract, draftText, reviewContext);
-        var first = await JudgeAttemptAsync(contract, draftText, systemPrompt, userPrompt, draftContext, 1, ct);
+        // Local to this exact draft and this invocation. Never carry review state across repairs.
+        string? original = null;
+        var first = await JudgeAttemptAsync(contract, draftText, systemPrompt, userPrompt, draftContext, 1, ct,
+            capture: raw => original = raw);
         if (!first.ReviewUnavailable) return first;
 
         var unresolved = first.MustIncludeChecks
@@ -56,20 +59,28 @@ public sealed partial class SemanticJudge
             涉及结局人数时按 basis=balance 的格式给出 scope 和 changes，不得遗漏离场和重返。指定手段必须摘录实际执行该动作的短语，不能由工具或结果倒推。
             逐字摘录确凿原文，每段在数组中单独列出。省略号、概述、合并不相邻的内容均无法作为逐字引文。
             """;
-        return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
+        if (first.Scores.Count == 0 || original is null)
+            return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
+
+        var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。";
+        var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n" + scope,
+            userPrompt + "\n" + scope, draftContext, 2, ct, original, unresolved);
+        // An unusable retry is recorded separately. It cannot erase an earlier finding or authorize a rewrite.
+        return retry.Scores.Count == 0 ? first : retry;
     }
 
     private async Task<ValidationVerdict> JudgeAttemptAsync(
         ChapterContract contract, string draftText, string systemPrompt, string userPrompt,
-        DraftPipelineContext? draftContext, int attempt, CancellationToken ct)
+        DraftPipelineContext? draftContext, int attempt, CancellationToken ct,
+        string? original = null, int[]? unresolved = null, Action<string>? capture = null)
     {
         var reviews = draftContext?.Trace?.Reviews;
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v8+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v8+disclosure-v2" : "evidence-v8"));
+                    ? "evidence-v9+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v9+disclosure-v2" : "evidence-v9"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -86,7 +97,8 @@ public sealed partial class SemanticJudge
         try
         {
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
-            verdict = ParseVerdict(result.Content, contract, draftText);
+            capture?.Invoke(result.Content);
+            verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -291,11 +303,12 @@ public sealed partial class SemanticJudge
         }
     }
 
-    private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText)
+    private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText,
+        string? original, int[]? unresolved)
     {
         try
         {
-            var json = StripMarkdownCodeFence(rawOutput);
+            var json = StripMarkdownCodeFence(original ?? rawOutput);
             using var doc = JsonDocument.Parse(json);
 
             if (!doc.RootElement.TryGetProperty("scores", out var scoresEl) || scoresEl.ValueKind != JsonValueKind.Object)
@@ -337,6 +350,14 @@ public sealed partial class SemanticJudge
                 violation = string.IsNullOrEmpty(violation) ? conflict : $"{violation}\n{conflict}";
             }
             var pointChecks = ReadPointChecks(doc.RootElement, contract.MustIncludePoints, draftText);
+            if (original is not null && unresolved is not null)
+            {
+                using var retry = JsonDocument.Parse(StripMarkdownCodeFence(rawOutput));
+                var replacements = ReadPointChecks(retry.RootElement, contract.MustIncludePoints, draftText);
+                pointChecks = pointChecks.Select(p => unresolved.Contains(p.Index)
+                    ? replacements[p.Index - 1] : p).ToArray();
+                reasons.Add($"同稿仅复核第 {string.Join("、", unresolved)} 项，评分和其他结论沿用首次评审。");
+            }
             foreach (var point in pointChecks)
             {
                 var index = point.Index;

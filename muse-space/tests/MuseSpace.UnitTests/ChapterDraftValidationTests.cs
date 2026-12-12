@@ -797,6 +797,42 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Equal(0, last.NewerOffset);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvidenceRetryCannotEraseLocatedContradiction(bool invalidRetry)
+    {
+        const string draft = "阿照合上箱盖。阿岑走出内院。";
+        const string initial = """
+            {"scores":{"goal_adherence":0.9,"character_fidelity":0.9,"temporal_boundary":0.9,"continuity":0.9,"reveal_compliance":0.9},
+             "must_include_checks":[
+               {"index":1,"finding":"contradicted","evidence":["阿照合上箱盖"],"reason":"动作主体不同"},
+               {"index":2,"basis":"direct","finding":"supported","evidence":["不存在的引文"],"reason":"离开"}]}
+            """;
+        const string retry = """
+            {"scores":{"goal_adherence":1,"character_fidelity":1,"temporal_boundary":1,"continuity":1,"reveal_compliance":1},
+             "must_include_checks":[
+               {"index":1,"basis":"direct","finding":"supported","evidence":["阿照合上箱盖"],"reason":"改判"},
+               {"index":2,"basis":"direct","finding":"supported","evidence":["阿岑走出内院"],"reason":"方向一致"}]}
+            """;
+        var client = new ScriptedClient(initial, invalidRetry ? "broken" : retry);
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        var context = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { MustIncludePoints = ["阿岑合上箱盖", "阿岑走出内院"] },
+            DraftText = draft, Trace = new ChapterDraftTraceResponse { BuildVersion = "test" }
+        };
+        var verdict = await judge.JudgeAsync(context.Contract, draft, default, null, context);
+        Assert.False(verdict.Passed);
+        Assert.Equal(invalidRetry, verdict.ReviewUnavailable);
+        Assert.Equal(0.9, verdict.OverallScore, 5);
+        Assert.Equal("contradicted", verdict.MustIncludeChecks[0].Finding);
+        Assert.Equal(!invalidRetry, verdict.MustIncludeChecks[1].EvidenceFound);
+        Assert.Equal(2, client.Prompts.Count);
+        Assert.Contains("要点编号为 2", client.Prompts[1]);
+        Assert.Equal(context.Trace.Reviews[0].TextHash, context.Trace.Reviews[1].TextHash);
+    }
+
     private static MuseSpaceDbContext NewDb()
     {
         var options = new DbContextOptionsBuilder<MuseSpaceDbContext>()
