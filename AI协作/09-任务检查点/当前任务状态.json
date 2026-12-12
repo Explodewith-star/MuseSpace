@@ -1,0 +1,12 @@
+{
+  "id": "GEN-P2-P0-1",
+  "stage": "第二阶段 P0-1 待开始，产品未通过",
+  "goal": "限制写手与修复输入提前揭示信息，同时保留当章行为约束和作者例外",
+  "branch": "codex/chapter-generation-phase2",
+  "base": "a01109a5a815e12c2454aabc186505b9c65f24c7",
+  "updated": "2026-12-12",
+  "record": "AI协作/05-任务记录/进行中/GEN-P2-P0-1.md",
+  "verification": "基线 CI 通过。协作工具本地 12 项通过。P0-1 尚未验证，生成质量未通过。按目标提交查 Actions。",
+  "next": "固定两组共十二对合成正反例，预留至少四对。先复现 P0-1 写手、修复和评审最终输入差异，再改实现。",
+  "exceptions": {}
+}
