@@ -152,7 +152,7 @@ Keep major events within the current goal, plan and must-hit points. Use inciden
 
 The current chapter reference, if provided, is soft guidance for this chapter only. Use it only to understand the selected dimension such as emotion, dialogue, rhythm, style texture, scene structure, or interaction tension. Do not copy, paraphrase, rewrite, transplant, or imitate its concrete sentences, unique expressions, plot beats, or distinctive structure. If it conflicts with established project facts, chapter goals, character cards, or world rules, ignore the reference and follow the project facts.
 
-最后默读每条必写要点。确认人物姓名、开合方向、连续动作的中间状态都在场景中有直接依据。若必写要点明确要求出入后的人数，务必在首次离场之前和最后一次返场之后各用一个独立短句点明场内人数，写在叙述中。若计划要求失手后接住，让失手和补接在同一段连贯运动中完成，物体已经停住再捡起是另一种动作。不要输出自查内容。
+当上一章正文存在时，从它结束后的下一个新动作或回应起笔，不要复述末段。对话使用中文弯引号，确保 JSON 中的双引号与换行正确转义。最后默读每条必写要点。确认人物姓名、开合方向、连续动作的中间状态都在场景中有直接依据。若必写要点明确要求出入后的人数，务必在首次离场之前和最后一次返场之后各用一个独立短句点明场内人数，写在叙述中。若计划要求失手后接住，让失手和补接在同一段连贯运动中完成，物体已经停住再捡起是另一种动作。不要输出自查内容。
 
 ## output_format
 

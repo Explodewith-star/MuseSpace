@@ -87,8 +87,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v13+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v13+disclosure-v2" : "evidence-v13"));
+                    ? "evidence-v14+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v14+disclosure-v2" : "evidence-v14"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -246,6 +246,8 @@ public sealed partial class SemanticJudge
             if (indexes is not null && !indexes.Contains(i + 1)) continue;
             if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
                 yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。尽量引出首个动作的实际执行者，要求返场时须引用返回动作。不能从结果或身份倒推手段。";
+            if (AuthorRequirement.RequiredAlias(points[i]) is { } alias)
+                yield return $"第 {i + 1} 项引用正文中出现「{alias}」的片段。仅计划提到或正文只出现本名判 missing。";
             if (AuthorRequirement.IsOpening(points[i]))
                 yield return $"第 {i + 1} 项核对谁打开了什么。引文带上真实执行者和开启动作。关闭、上闩、只解除门闩或他人推开均不能替代。缺证据时回查全文，确实未写则 missing。";
             if (AuthorRequirement.RetryVerb(points[i]) is { } verb)
@@ -465,7 +467,10 @@ public sealed partial class SemanticJudge
                 };
                 var basis = ReadOptionalString(check, "basis");
                 string? uncertainty = null;
-                if (met == true && AuthorRequirement.SequencePrefix(points[number - 1]) is { } prefix)
+                if (met == true && AuthorRequirement.RequiredAlias(points[number - 1]) is { } alias
+                    && !excerpts.Any(q => q.Contains(alias, StringComparison.Ordinal)))
+                    uncertainty = "未引出指定别名，请核对正文是否实际交代该称呼。";
+                else if (met == true && AuthorRequirement.SequencePrefix(points[number - 1]) is { } prefix)
                 {
                     uncertainty = CheckSequence(check, prefix, draftText, excerpts, out var proof);
                     if (proof is not null) reason = $"{reason} {proof}";

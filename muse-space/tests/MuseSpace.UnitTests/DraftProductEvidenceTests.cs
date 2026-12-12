@@ -2,11 +2,45 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Drafting.Steps;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.UnitTests;
 
 public sealed partial class ChapterDraftValidationTests
 {
+    [Theory]
+    [InlineData("{\"scene_text\":\"他说\"停\"。\",\"summary\":\"结局\"}", null)]
+    [InlineData("~~~json\n{\"scene_text\":\"断裂", null)]
+    [InlineData("```json\n{\"scene_text\":\"他说\"停\"。\"}\n```", null)]
+    [InlineData("```json\n{\"scene_text\":\"他说“停”。\"}\n```", "他说“停”。")]
+    [InlineData("{\"summary\":\"正文以外\"}", null)]
+    [InlineData("{\"scene_text\":123}", null)]
+    [InlineData("{\"scene_text\":\"正文\",\"summary\":\"结局\"}", "正文")]
+    [InlineData("无包装正文", "无包装正文")]
+    [InlineData("[夜班] 风很大。", "[夜班] 风很大。")]
+    public async Task ProductWriterEnvelopeCannotBecomeProse(string raw, string? expected)
+    {
+        var client = new ScriptedClient(raw);
+        var ctx = new DraftPipelineContext
+        {
+            RenderedSystemPrompt = "写作", RenderedUserPrompt = "计划",
+            Trace = new ChapterDraftTraceResponse { BuildVersion = "test" }
+        };
+        var step = new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance);
+        Assert.Equal(expected is not null, await step.ExecuteAsync(ctx, default));
+        Assert.Equal(expected, ctx.Trace.OriginalDraft);
+        Assert.Equal(expected, ctx.DraftText);
+        Assert.True(ctx.Trace.WriterResponded);
+        if (expected is null) Assert.Equal("MODEL_FORMAT", ctx.FailureCode);
+    }
+
+    [Theory]
+    [InlineData("杜青坐下了。", false)]
+    [InlineData("杜青的小名叫云松。", true)]
+    public Task ProductAliasNeedsText(string text, bool pass) =>
+        CheckActionProof("杜青又名云松", text, [text], pass);
+
     [Theory]
     [InlineData("杜青推上木门，扣好门闩。", "杜青推上木门", false)]
     [InlineData("杜青关上了木门。", "杜青关上了木门", false)]
@@ -50,6 +84,8 @@ public sealed partial class ChapterDraftValidationTests
 
     [Theory]
     [InlineData("屋内两人", "最后屋里两人", true)]
+    [InlineData("这屋里只有你我", "最后屋里两人", true)]
+    [InlineData("这屋里有两盏灯", "最后屋里两人", false)]
     [InlineData("屋内三人", "最后屋里三人", false)]
     public async Task ProductBalancedCountMustMeetPlan(string start, string end, bool pass)
     {

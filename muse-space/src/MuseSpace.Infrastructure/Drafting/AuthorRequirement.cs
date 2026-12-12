@@ -42,12 +42,20 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
 
     internal static bool IsOpening(string point) => Opening().IsMatch(point.Trim());
 
+    [GeneratedRegex(@"^[\p{IsCJKUnifiedIdeographs}]{2,4}(?:又名|小名叫|外号叫|绰号叫)(?<alias>[\p{IsCJKUnifiedIdeographs}]{2,4})[。！]?$")]
+    private static partial Regex AliasDeclaration();
+
+    internal static string? RequiredAlias(string point) =>
+        AliasDeclaration().Match(point.Trim()) is { Success: true } match ? match.Groups["alias"].Value : null;
+
     public static string ForWriter(string point) => Parse(point) switch
     {
         { AtEnd: true } rule => $"正文必须以以下原文结束，保留标点，之后不再续写：{rule.Phrase}",
         { } rule => $"正文必须连续逐字包含以下原文，保留标点：{rule.Phrase}",
         _ when SequencePrefix(point) is { } prefix =>
             $"{point}（写清「{prefix}」的实际动作及结果，再写后续动作。人物惯常行为、身份称谓和使用后的工具不能代替指定动作。）",
+        _ when RequiredAlias(point) is { } alias =>
+            $"{point}（让读者从实际称呼或叙述中看到「{alias}」这个名字，并明白它指的是谁。）",
         _ when IsOpening(point) =>
             $"{point}（让指定人物亲手完成开启。在同一句中写出人名、开启动作与物件。不要换人或写反方向。）",
         _ when RetryVerb(point) is { } verb =>

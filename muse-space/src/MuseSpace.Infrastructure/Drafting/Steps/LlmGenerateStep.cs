@@ -70,6 +70,14 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         }
 
         var (sceneText, summary) = TryExtractDraftOutput(result.Content);
+        if (sceneText is null)
+        {
+            context.ShouldAbort = true;
+            context.FailureCode = "MODEL_FORMAT";
+            context.AbortReason = "模型返回的正文格式损坏或缺少正文，未进入评审，当前草稿未变。请重试生成。";
+            context.State = DraftState.Failed;
+            return false;
+        }
         context.DraftText = sceneText;
         if (context.Trace is { } draftTrace)
             draftTrace.OriginalDraft = sceneText;
@@ -81,33 +89,34 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         return true;
     }
 
-    /// <summary>
-    /// 宽松 JSON 解析：提取 scene_text 和 summary。
-    /// 与 SceneDraftSkill.TryExtractDraftOutput 保持一致。
-    /// </summary>
-    private static (string SceneText, string? Summary) TryExtractDraftOutput(string rawOutput)
+    // Accept bare prose from legacy writers. Never treat a broken envelope (including
+    // summary and character metadata) as a chapter or feed it into review and repair.
+    private static (string? SceneText, string? Summary) TryExtractDraftOutput(string rawOutput)
     {
+        var json = StripMarkdownCodeFence(rawOutput);
+        var fenced = rawOutput.TrimStart().StartsWith("```json", StringComparison.OrdinalIgnoreCase)
+            || rawOutput.TrimStart().StartsWith("~~~json", StringComparison.OrdinalIgnoreCase);
+        if (!fenced && !json.StartsWith('{') && !json.StartsWith("[{", StringComparison.Ordinal)
+            && !json.Contains("\"scene_text\"", StringComparison.Ordinal))
+            return (rawOutput, null);
+
         try
         {
-            var json = StripMarkdownCodeFence(rawOutput);
             using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("scene_text", out var scene) || scene.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(scene.GetString()))
+                return (null, null);
 
-            string? sceneText = null;
-            string? summary = null;
-
-            if (doc.RootElement.TryGetProperty("scene_text", out var el))
-                sceneText = el.GetString();
-            if (doc.RootElement.TryGetProperty("summary", out var sumEl))
-                summary = sumEl.GetString();
-
-            if (!string.IsNullOrWhiteSpace(sceneText))
-                return (sceneText, string.IsNullOrWhiteSpace(summary) ? null : summary.Trim());
+            var summary = root.TryGetProperty("summary", out var item) && item.ValueKind == JsonValueKind.String
+                ? item.GetString()?.Trim() : null;
+            return (scene.GetString(), string.IsNullOrEmpty(summary) ? null : summary);
         }
         catch (JsonException)
         {
-            // 降级使用原始文本
+            return (null, null);
         }
-        return (rawOutput, null);
     }
 
     private static string StripMarkdownCodeFence(string text)
@@ -117,6 +126,6 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         return match.Success ? match.Groups[1].Value.Trim() : trimmed;
     }
 
-    [GeneratedRegex(@"^```(?:json)?\s*\n([\s\S]*?)\n\s*```$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^```(?:json)?\s*\n([\s\S]*?)\n\s*```$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CodeFenceRegex();
 }

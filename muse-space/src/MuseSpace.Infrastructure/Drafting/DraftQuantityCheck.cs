@@ -85,6 +85,12 @@ internal static partial class DraftQuantityCheck
         return null;
     }
 
+    [GeneratedRegex(@"(?:里|内|现场|在场)(?:仍|还|就)?(?:只有|只剩|仅有)(?:你我|我俩|咱俩|我们俩|他们俩|她们俩)[。！]?$")]
+    private static partial Regex ExclusivePair();
+
+    [GeneratedRegex(@"[零一二两三四五六七八九十百\d]+(?:个|名|位)?(?:活人|人|幸存者)")]
+    private static partial Regex PeopleCount();
+
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
     public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired, int? expectedAfterReturn,
@@ -115,8 +121,13 @@ internal static partial class DraftQuantityCheck
             offset = pos + quote.Length;
         }
 
-        static int? Count(string quote)
+        int? Count(string quote)
         {
+            if (expectedAfterReturn is not null)
+            {
+                if (ExclusivePair().IsMatch(quote) && !Numbers().IsMatch(quote)) return 2;
+                if (!PeopleCount().IsMatch(quote)) return null;
+            }
             var numbers = Numbers().Matches(quote.Replace("一共", "共", StringComparison.Ordinal));
             return numbers.Count == 1 ? Value(numbers[0].Value) : null;
         }
