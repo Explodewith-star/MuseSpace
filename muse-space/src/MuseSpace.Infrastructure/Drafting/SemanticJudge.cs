@@ -49,6 +49,7 @@ public sealed partial class SemanticJudge
 
             ## 评审复核
             只重新评审上面的原稿。核实动作发生的时点和方向，省略不适用的 cause 和 effect，分项加总以原句为准。返回完整且可解析的 JSON，包含五项评分以及每条必写要点的结论。
+            对结局人数重新逐人核对死亡、离场、重返，给出 balance。指定手段必须摘录实际执行该动作的短语，不能由工具或结果倒推。
             逐字摘录确凿原文，每段在数组中单独列出。省略号、概述、合并不相邻的内容均无法作为逐字引文。
             """;
         return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
@@ -62,7 +63,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v3.1"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v4"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -125,7 +126,12 @@ public sealed partial class SemanticJudge
         未标【逐字】或【章末逐字】时，引号内的要点同样允许等义措辞、断句、插入发言动作。合理的过渡细节不构成越界。评审引用本身仍须逐字来自草稿。
         遍读完整场景再判遗漏，手段可出现在结果前几个段落。不得要求手段和结果同句。死亡、离场、重返是不同的事件，依发生顺序分别计算当时在场者和存活者。
         首先按原句提取 counts。只收录有明确相加关系的分项与总数。quote 必须逐字包含全部分项和总数。把额外加入的叙述者单列为 1，按出现顺序抄录 parts 和原文声称的 total。互斥的分组才标 disjoint=true。没有加总句时填 []。
-        在要求以某手段产生特定结果的要点中，另列 cause 和 effect，分别逐字摘录手段动作、达成结果。只在正文顺叙且为两个不同片段时填写。若动作只发生在结果之后，判 missing，不得将后来的动作当作前因。
+        每项先给 basis，再给结论。按以下优先顺序选一种：
+        1. 人员发生变化后的人数要求用 balance。先从正文摘录起始计数 start、所有改变成员状态的 events、最后计数 end，按发生顺序给出，各段必须能唯一定位。起始和最后各只摘一个数字及附近文字。例：
+        "basis":"balance","balance":{"scope":"alive_here","start":"屋里原有五人","events":[{"kind":"exit","quote":"他走出屋去"},{"kind":"enter","quote":"他又回到屋里"}],"end":"屋里仍有五人"}
+        scope 用 alive_here 表示此地活人，alive 表示整组存活者。逐个列出当场死亡 death、活人离开 exit、活人进入或重返 enter。务必包括视角人物！离场后在别处回望仍在场外。不得假设有人重返或用旁观者凑数。组别、时点不清或要求相互冲突则 uncertain，不擅改作者意图。
+        2. 对连续动词表达的要求，逐个核对谓语。例如“蹬车到校后离开”，锁车、车到校、人离开不能证明曾经蹬车，缺少动作判 missing；“踩着踏板一路到校”可支持。指定实现手段用 method，另填 action，逐字摘录实际执行手段的动词短语，放在 evidence 的一段中。先检查动词实际指向。出现工具、收起工具、完成后善后都不能证明此前使用工具完成了指定动作，只有结果则 missing。顺叙中手段与结果明确分段时另填 cause 和 effect，分别逐字引用前因与后果。
+        3. 其余有明确证据或同义表达用 direct。只靠推断用 inferred，不能 supported。
         先核查全文中的反证。逐场景复算分项之和、总数是否含叙述者、出入和状态变化。检查人物移动、行动方向、发言人、动作发生的先后与因果。
         若全文明确自相矛盾，goal_adherence 必须低于 0.7，在 violation_evidence 给出两处冲突原文和理由。不要将视角限制或合理留白当作矛盾。
         每个编号只输出一次。把复合要求拆成主体、动作、方向、时序、位置、数量、状态和结果中实际要求的条件。reason 简述每个条件与证据的对应关系或缺口。
@@ -149,7 +155,7 @@ public sealed partial class SemanticJudge
             "reveal_compliance": 0.8
           },
           "violation_evidence": "如有违规，简要描述证据",
-          "must_include_checks": [{ "index": 1, "evidence": ["第一处原文", "第二处原文"], "cause": "动作原句", "effect": "结果原句", "reason": "各条件如何满足或缺少什么", "finding": "supported" }],
+          "must_include_checks": [{ "index": 1, "basis": "direct", "evidence": ["第一处原文", "第二处原文"], "reason": "各条件如何满足或缺少什么", "finding": "supported" }],
           "dimension_evidence": {
             "temporal_boundary": "对照章纲指出越界的约束和正文片段"
           },
@@ -189,9 +195,20 @@ public sealed partial class SemanticJudge
             parts.Add(reviewContext);
         }
 
+        parts.AddRange(BalanceInstructions(contract.MustIncludePoints));
         parts.Add("\n## 草稿全文");
         parts.Add(draftText);
         return string.Join("\n", parts);
+    }
+
+    private static IEnumerable<string> BalanceInstructions(IReadOnlyList<string> points)
+    {
+        for (var i = 0; i < points.Count; i++)
+        {
+            if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
+            var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
+            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。先列起始人数、逐人死亡及所有进出事件（包括观察者离场）、最后人数，均引用原文。balance 之外也须填写 evidence 数组。未能对账时给 uncertain。";
+        }
     }
 
     private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText)
@@ -244,7 +261,7 @@ public sealed partial class SemanticJudge
             {
                 var index = point.Index;
                 if (point.Met is null) reasons.Add(point.Finding == "uncertain"
-                    ? $"第 {index} 项证据有歧义" : $"第 {index} 项缺少唯一有效的结论或反证");
+                    ? $"第 {index} 项证据有歧义 · {point.Reason}" : $"第 {index} 项缺少唯一有效的结论或反证");
                 else if (!point.Met.Value) reasons.Add($"第 {index} 项{(point.Finding == "contradicted" ? "与原文矛盾" : "被模型判为未落实")} · {point.Reason}");
                 else if (!point.EvidenceFound) reasons.Add($"第 {index} 项引文无法在本轮正文定位");
                 if (point.LiteralMatched == false)
@@ -258,7 +275,9 @@ public sealed partial class SemanticJudge
             var missingPoints = pointChecks.Where(point => point.Met == false)
                 .Select(point => $"{contract.MustIncludePoints[point.Index - 1]}（{point.Reason}）").ToArray();
             var unverifiedPoints = pointChecks.Where(point => point.Met is null || (point.Met == true && !point.EvidenceFound))
-                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToArray();
+                .Select(point => point.Finding == "uncertain"
+                    ? $"{contract.MustIncludePoints[point.Index - 1]}（{point.Reason}）"
+                    : contract.MustIncludePoints[point.Index - 1]).ToArray();
             if (missingPoints.Length != 0 || unverifiedPoints.Length != 0)
             {
                 var details = string.Join("\n", new[]
@@ -326,6 +345,30 @@ public sealed partial class SemanticJudge
                     "contradicted" when found => false,
                     _ => null
                 };
+                var basis = ReadOptionalString(check, "basis");
+                string? uncertainty = null;
+                if (basis == "balance" || check.TryGetProperty("balance", out _)
+                    || DraftQuantityCheck.RequiresBalance(points, number - 1))
+                {
+                    uncertainty = DraftQuantityCheck.CheckBalance(check, draftText,
+                        DraftQuantityCheck.RequiresLocalScope(points[number - 1]), out var anchors);
+                    excerpts = excerpts.Concat(anchors).Distinct().ToList();
+                }
+                else if (met == true && basis == "method")
+                {
+                    var action = ReadOptionalString(check, "action")?.Trim();
+                    if (string.IsNullOrEmpty(action) || !excerpts.Any(x => x.Contains(action, StringComparison.Ordinal)))
+                        uncertainty = "缺少执行指定动作的原文，请核对动作与结果。";
+                }
+                else if (met == true && basis != "direct")
+                    uncertainty = "缺少可核验的依据类型，不能用推断证明要点。";
+
+                if (uncertainty is not null)
+                {
+                    met = null;
+                    finding = "uncertain";
+                    reason = uncertainty;
+                }
                 var cause = ReadOptionalString(check, "cause")?.Trim();
                 var effect = ReadOptionalString(check, "effect")?.Trim();
                 if (met == true && (!string.IsNullOrEmpty(cause) || !string.IsNullOrEmpty(effect)))
