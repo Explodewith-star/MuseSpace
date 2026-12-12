@@ -10,6 +10,7 @@
 ## 本地开发
 
 - [本地开发快速开始](GettingStarted.md) — 准备数据库、运行迁移并启动前后端。
+- [Codex 开发环境](deployment/codex-cloud.md) — 隔离开发、验证和分支协作。
 - [前端开发规范](../../muse-space-web/docs/frontend-guide.md) — 组件、样式和 API 封装约定。
 - [章节草稿 API 与排查](plan/RE/02-DraftGenerationUserGuide.md) — 生成、修改、定稿、导出和批量任务接口。
 - [EF Core 迁移规范](EF-MigrationGuide.md) — 数据库迁移的生成、检查和应用。
@@ -18,6 +19,7 @@
 ## 部署
 
 - [deployment/README.md](deployment/README.md) — 部署与服务器文档总览
+- [版本核对与发布验收](deployment/release-checks.md) — 分开验证构建、运行版本和线上功能。
 - [deployment/server-handbook.md](deployment/server-handbook.md) — ★ 服务器对接手册（服务器信息、发布流程、代理加速、排查）
 - [deployment/deployment.md](deployment/deployment.md) — 首次部署指南（GitHub Actions + ghcr.io）
 - [deployment/deployment-ssh.md](deployment/deployment-ssh.md) — SSH 直推部署方案（备选）

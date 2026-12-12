@@ -1,6 +1,6 @@
 # MuseSpace 服务器对接手册
 
-> 最后更新：2026-12-08。这是**服务器现状的唯一事实来源**；与 [deployment.md](./deployment.md) 等早期文档有出入时，以本文为准。
+> 2026-12-12 更新。生产版本以运行容器的版本标签和镜像 ID 为准。参见 [版本核对与发布验收](./release-checks.md)。
 >
 > 本文只写结构、命令和约定，**不含任何密码 / Token**。凭据存放位置见 [第 2 节](#2-凭据存放位置)。
 
@@ -15,15 +15,15 @@
 | 访问地址 | **`https://152.136.11.140`**（前端 Nginx 容器，`/api`、`/hubs` 反代到后端）。`http://` 会自动 301 跳转到 https；证书是 Let's Encrypt **IP 证书**（浏览器可信，6 天有效期，自动续期，见 [第 6 节](#6-https-证书)） |
 | 代码仓库 | `https://github.com/Explodewith-star/MuseSpace`（服务器用 **HTTPS** 克隆，公开仓库，拉代码无需凭据） |
 | 镜像仓库 | `ghcr.io/explodewith-star/musespace-api`、`musespace-web`（**私有**，服务器必须登录才能拉） |
-| 构建方式 | push 到 `main` → GitHub Actions 构建并推送镜像。**CI 不会自动部署**，服务器要手动更新 |
+| 构建方式 | 分支验证只运行测试和编译。main 推送触发构建及镜像发布，生产容器仍由运维人员切换 |
+| 国内网络 | 直连已验证可读取 GitHub Actions 和 GHCR 镜像配置。传输速度以当次测试为准，[代理](#5-代理加速重点)可按需使用。 |
 
-原著上传支持单文件 50 MiB。Nginx 的原著上传路由和 API 都为 multipart 请求预留至 52 MiB。更新后从公网 HTTPS 入口验证上传，确保服务器上的实际配置生效。
-| 国内网络 | 服务器直连 ghcr.io 极慢（约 60KB/s），**已部署代理加速，见 [第 5 节](#5-代理加速重点)** |
+原著上传支持单文件 50 MiB。Nginx 和 API 为 multipart 请求预留 52 MiB。更新上传功能后从公网 HTTPS 入口验证。
 
 ```
-本地 git push ──► GitHub Actions 构建镜像 ──► ghcr.io (私有)
+main 收到推送 ──► GitHub Actions 构建镜像 ──► ghcr.io (私有)
                                                   │
-        服务器（经代理拉取）◄──────────────────────┘
+        服务器（按提交拉取）◄──────────────────────┘
         ~/musespace/code/muse-space/deployment
         ├─ musespace-api  (:8080，仅容器网络内部)
         └─ musespace-web  (:80 跳转 / :443 对外)
@@ -99,48 +99,60 @@ Git 仓库根目录是 `~/musespace/code`，与本地仓库结构一致。
 
 ## 4. 日常发布流程（最常用）
 
-### 4.1 本机
+### 4.1 确定目标提交
 
-1. 本地确认能构建：后端 `dotnet build`，前端在 `muse-space-web` 下 `npx vue-tsc -b && npx vite build`。
-   > Docker 构建前端时会执行 `vue-tsc`，**任何 TypeScript 类型错误（包括未使用的变量 / 导入）都会让整个 CI 失败**，后端镜像可能已推送成功，但前端失败时整个 workflow 显示红色。
-2. `git push origin main`，到 GitHub → Actions → `Build & Push Docker Images` 等待变绿（约 3 分钟）。
+开发分支先运行 `bash scripts/verify.sh`。合并后确认 main 对应的 `Build & Push Docker Images` 运行成功，复制它的**完整提交号**。两份镜像必须属于同一次成功发布。参照[发布验收](./release-checks.md)检查任务、资源、迁移及回退准备。
 
-### 4.2 服务器
+### 4.2 手动切换
+
+在已获授权的维护窗口执行。先检查工作区及配置差异。下面的 Bash 函数只接受指定 main 提交，保留当前容器的镜像 ID，并在两份候选镜像校验成功后才重建服务。记录它打印的回退信息。单机切换可能短暂中断服务。
 
 ```bash
-ssh ubuntu@152.136.11.140
-cd ~/musespace/code
-
-# 1) 同步代码（compose 等配置有变更时需要；务必走代理，见第 5 节）
-git -c http.proxy=http://127.0.0.1:7890 pull --ff-only origin main
-
-# 2) 经代理拉取最新镜像并导入本地 Docker（比 docker compose pull 快约 100 倍）
-export HTTPS_PROXY=http://127.0.0.1:7890
-for n in api web; do
-  skopeo copy --authfile ~/.docker/config.json \
-    docker://ghcr.io/explodewith-star/musespace-$n:latest \
-    docker-daemon:ghcr.io/explodewith-star/musespace-$n:latest
-done
-
-# 3) 用本地镜像重建容器（--pull never 防止 compose 又去直连 ghcr）
-cd ~/musespace/code/muse-space/deployment
-docker compose up -d --no-build --pull never --no-deps api web
+publish_musespace() (
+  set -euo pipefail
+  local sha="$1" service image ref old
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+  cd ~/musespace/code
+  test "$(git branch --show-current)" = main
+  test -z "$(git status --porcelain --untracked-files=no)"
+  git fetch origin main
+  test "$(git rev-parse FETCH_HEAD)" = "$sha"
+  git merge --ff-only "$sha"
+  test "$(git rev-parse HEAD)" = "$sha"
+  cd muse-space/deployment
+  for service in api web; do
+    old=$(docker inspect -f '{{.Image}}' "musespace-$service")
+    printf '%s previous=%s\n' "$service" "$old"
+    docker image tag "$old" "musespace-rollback-$service:$sha"
+    image="ghcr.io/explodewith-star/musespace-$service"
+    ref="$image:$sha"
+    skopeo copy --authfile "$HOME/.docker/config.json" "docker://$ref" "docker-daemon:$ref"
+    test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$sha"
+    docker image inspect -f '{{.Id}}' "$ref"
+  done
+  test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$sha"
+  for service in api web; do
+    image="ghcr.io/explodewith-star/musespace-$service"
+    docker image tag "$image:$sha" "$image:latest"
+  done
+  docker compose up -d --no-build --pull never --no-deps api web
+)
 ```
 
-只改了后端就只更新 `api`，只改了前端就只更新 `web`。
+传入确认过的提交号执行 `publish_musespace "$SHA"`。上述步骤保留了现有 Compose 的本地 latest 引用，禁止在切换时再从网络拉取 latest。首次部署没有旧容器，请走[首次初始化](./deployment.md)流程。
 
 ### 4.3 验证
 
 ```bash
-cd ~/musespace/code/muse-space/deployment
-docker compose ps                                   # 两个容器都是 Up
-docker logs musespace-api --since 3m 2>&1 | grep -E 'ERR|Migration'
-curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/               # 期望 200（-k：本机回环地址和证书里的 IP 不匹配）
-curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/api/projects    # 期望 200
-curl -s  -o /dev/null -w '%{http_code}\n' http://127.0.0.1/                  # 期望 301（跳转 HTTPS）
-# 在任意机器上做真实证书校验（不要加 -k）：
-curl -sI https://152.136.11.140/ | head -1
+cd ~/musespace/code
+docker inspect -f '{{.Name}} {{.State.Status}} {{.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}' musespace-api musespace-web
+# 以下命令需在 scripts/release_status.py 已合入后执行
+python3 -I -B scripts/release_status.py --registry
+curl -fsS --max-time 12 -o /dev/null -w '%{http_code}\n' https://152.136.11.140/projects
+curl -fsS --max-time 12 https://152.136.11.140/api/projects | python3 -c 'import json,sys; json.load(sys.stdin)'
 ```
+
+逐项确认状态、镜像 ID 和版本标签。浏览器打开项目并复测本次修复。若启动失败且数据兼容，恢复上版配置，将两个 `musespace-rollback-<服务名>:<本次目标 SHA>` 分别标记为对应的本地 latest，使用相同的 `--no-build --pull never --no-deps` 参数重建两项服务，按回退版本重新验收。
 
 - 启动时会自动执行数据迁移，成功会看到 `[Migration] <版本号> applied`；失败会看到 `[WRN] ... Skipped ...`，需要排查。
 - `/api/health` **不存在**，返回 404 是正常的，不要拿它判断健康。
@@ -150,11 +162,11 @@ curl -sI https://152.136.11.140/ | head -1
 
 ## 5. 代理加速（重点）
 
-### 为什么需要
+### 使用条件
 
-服务器在国内，直连 GitHub / ghcr.io 非常慢（实测约 60KB/s，拉一个后端镜像要几十分钟甚至超时）。我们在另一台**首尔服务器**上搭了代理，并在这台服务器上跑了 Clash Meta（mihomo）客户端，**需要时显式走代理**。
+2026-12-12 核对时，直连 GitHub 和 GHCR 元数据成功，原代理路径不可用。读取镜像配置不代表完整镜像的下载速度。优先验证直连，仅在确认代理可用后按命令启用。不要更改 Docker 守护进程的全局设置。
 
-### 现状
+### 历史配置
 
 | 项目 | 内容 |
 |---|---|
@@ -162,7 +174,7 @@ curl -sI https://152.136.11.140/ | head -1
 | 配置 | `~/mihomo/config.yaml`（权限 600），由首尔服务器提供的 Clash Meta 订阅生成；订阅链接在本机 `.env.cloud` 的 `CLASH_SUB_URL` |
 | 监听 | **仅 `127.0.0.1:7890`**（HTTP + SOCKS 混合端口，`allow-lan: false`，外部访问不到） |
 | 节点 | 订阅里有 4 个首尔节点（Shadowsocks ×3、Hysteria2 ×1），策略组 `Proxy`，规则 `MATCH,Proxy`（走代理的流量全部出首尔） |
-| 实测 | 经代理下载约 6.7MB/s，30 秒拉完整个后端镜像 |
+| 历史实测 | 经代理下载约 6.7MB/s，30 秒拉完整个后端镜像 |
 
 ### 关键约定
 
@@ -177,16 +189,11 @@ curl -sI https://152.136.11.140/ | head -1
 ss -ltnp | grep 7890
 curl -s -x http://127.0.0.1:7890 -o /dev/null -w '%{http_code}\n' https://ghcr.io/v2/   # 401 表示通了（未认证）
 
-# 拉代码
-git -c http.proxy=http://127.0.0.1:7890 pull --ff-only origin main
-
-# 拉镜像
-HTTPS_PROXY=http://127.0.0.1:7890 skopeo copy --authfile ~/.docker/config.json \
-  docker://ghcr.io/explodewith-star/musespace-api:latest \
-  docker-daemon:ghcr.io/explodewith-star/musespace-api:latest
+# 需要时仅为当前子进程启用已验证的代理
+HTTPS_PROXY=http://127.0.0.1:7890 git ls-remote origin refs/heads/main
 ```
 
-### 代理没起来 / 服务器重启后
+### 恢复代理（仅在确需使用时）
 
 mihomo 目前是用 `nohup` 手动启动的，**不会开机自启**，服务器重启后需要重新启动：
 
@@ -274,10 +281,7 @@ sudo HTTPS_PROXY=http://127.0.0.1:7890 /opt/certbot/bin/certbot renew --force-re
 
 - PostgreSQL 在**同一台服务器**上，容器名 `musespace_db`（`pgvector/pgvector:pg16`），数据库 `musespace_dev`，Hangfire 使用其中的 `hangfire` Schema。
 - 连接串在服务器 `deployment/.env` 的 `DB_CONNECTION_STRING`。
-- ⚠️ **本机开发环境连接的也是这个库**（本机后端日志里 `Host: 152.136.11.140, DB: musespace_dev`）。也就是说：
-  - 本机跑迁移 / 启动后台任务会直接改线上数据；
-  - 启动时自动执行的一次性迁移（`schema_migrations` 表记录版本）无论在本机还是服务器先执行，另一边都会跳过；
-  - 本机后端和服务器后端会**同时消费同一份 Hangfire 队列**。
+- 历史配置曾将开发机连接到生产库。即便库名含 `dev`，也不能据此判断环境。运行 API 前核对实际主机和库名，避免消费生产 Hangfire 队列或触发线上迁移。Codex 环境使用[独立开发数据库](./codex-cloud.md)。
 - 数据库初始化步骤见 [pg/创建pg数据库.md](../pg/创建pg数据库.md)。
 
 ---
@@ -307,6 +311,6 @@ sudo HTTPS_PROXY=http://127.0.0.1:7890 /opt/certbot/bin/certbot renew --force-re
 - 配置 SSH 密钥免密登录，并关闭密码登录。
 - **安全风险**：腾讯云防火墙目前对**全部 IPv4** 放行了 `6286`（`musespace-PG`，PostgreSQL）以及 `3389`（Windows 远程桌面，本机是 Linux 用不到）。数据库暴露在公网，建议把 6286 的来源限制为公司网络 `69.41.68.0/24` 和本机出口 IP，并关闭 3389。注意：容器内的后端连接数据库用的是公网 IP，收紧前要确认服务器自己的访问不受影响（可改用 Docker 内网地址）。
 - 申请域名后改用普通域名证书（90 天，续期更稳，也不再绑定 IP）。
-- 把 GitHub Actions 改成构建完成后自动部署（目前需手动登录服务器）。
+- 只读核对和生产切换分开管理。启用自动切换前，先验证资源余量、拉取速度、失败暂停和数据兼容回退。
 - `deployment/.env` 里 `DOCKERHUB_USERNAME` 是早期遗留项，可清理。
 - ASP.NET Data Protection 密钥目录没有持久化（容器重建后会丢），目前无影响，若以后依赖它加密 Cookie 需挂载卷。

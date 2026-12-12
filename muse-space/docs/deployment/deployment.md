@@ -1,40 +1,10 @@
 # MuseSpace 部署指南
 
-> ⚠️ **服务器现状请以 [server-handbook.md](./server-handbook.md) 为准。** 本文是早期的首次部署指南，其中的部分内容已过时：
-> - 服务器部署目录已是 `~/musespace/code/muse-space/deployment`，且 ghcr.io 镜像为**私有**，服务器需 `docker login ghcr.io` 才能拉取；
-> - 国内服务器直连 ghcr.io / GitHub 很慢，已部署代理，拉代码和镜像的写法见手册第 5 节。
+本文用于首次初始化。日常更新请查阅[服务器手册](./server-handbook.md)和[版本核对与发布验收](./release-checks.md)。镜像位于私有 GHCR。生产入口使用 HTTPS，HTTP 仅用于跳转及证书验证。
 
-> 目标服务器：`152.136.11.140`（腾讯云 Docker CE，ubuntu 用户）  
-> 部署完成后访问地址：`http://152.136.11.140`
+## 一、构建准备
 
----
-
-## 整体流程概览
-
-```
-① 本地推代码 → ② GitHub Actions 自动构建镜像并推送到 ghcr.io
-                                        ↓
-③ 服务器 git pull（同步配置）→ ④ docker compose pull（拉镜像）→ ⑤ docker compose up -d → ⑥ 浏览器访问
-```
-
-> **为什么用 ghcr.io 而不是 Docker Hub？**  
-> 腾讯云大陆服务器无法访问 Docker Hub（`registry-1.docker.io` 超时），ghcr.io（GitHub Container Registry）在大陆服务器上可以正常访问。
-
----
-
-## 一、本地准备（每次更新代码时执行）
-
-推送代码后 GitHub Actions 会自动构建镜像，**约需 5～10 分钟**，等 Actions 页面出现绿色 ✅ 后再继续服务器操作。
-
-```powershell
-cd C:\Users\E1557417\Documents\WorkItem\StoryWorkFlow\MuseSpaceNew
-git add .
-git commit -m "你的提交说明"
-# ⚠️ 推送前确认 .env 和 appsettings.Development.json 不在暂存区
-git push origin main
-```
-
----
+仓库根目录执行 `bash scripts/verify.sh`。合并到 main 后核对该提交的镜像工作流和两个镜像的完整 SHA 标签。分支验证流程不发布镜像。
 
 ## 二、服务器首次初始化（只做一次）
 
@@ -124,82 +94,45 @@ ADMIN_PASSWORD_HASH=
 
 ---
 
-### 步骤 4：开放腾讯云防火墙端口
+### 步骤 4　准备入口
 
-登录腾讯云控制台 → **云服务器** → 实例 → **安全组** → **入站规则** → **添加规则**：
-- 协议：`TCP`，端口：`80`，来源：`0.0.0.0/0`
+按[服务器手册](./server-handbook.md)配置 HTTP 证书验证和 HTTPS 入口。数据库和内部服务无需对外公开。
 
----
+### 步骤 5　登录私有镜像仓库
 
-### 步骤 5：登录 GitHub Container Registry
+用具备 `read:packages` 的部署账户在服务器交互式执行 `docker login ghcr.io`。按提示输入凭据，勿写入命令行、仓库或日志。
 
-ghcr.io 的包默认私有，需要用 GitHub PAT 登录。
+### 步骤 6　首次启动
 
-1. 打开 https://github.com/settings/tokens → **Generate new token (classic)**
-2. Note 填 `musespace-deploy`，勾选 `read:packages`，点 **Generate token**
-3. 复制 token（离开页面后不可再查看）
+确认生产配置已经补齐，Git 检出与目标版本匹配，两个镜像都可用。将目标 main 的完整提交号放入 `SHA` 后，在服务器执行。
 
 ```bash
-docker login ghcr.io -u explodewith-star -p 你的PAT_TOKEN
+(
+  set -euo pipefail
+  cd ~/musespace/code/muse-space/deployment
+  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+  test "$(git rev-parse HEAD)" = "$SHA"
+  for service in api web; do
+    image="ghcr.io/explodewith-star/musespace-$service"
+    docker pull "$image:$SHA"
+    test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image:$SHA")" = "$SHA"
+    docker image tag "$image:$SHA" "$image:latest"
+  done
+  docker compose up -d --no-build --pull never api web
+)
 ```
 
-> **更简单的替代方案（免登录）**：GitHub → Profile → Packages → 找到 `musespace-api` / `musespace-web` → Settings → 改为 **Public**。
+### 步骤 7　完成验收
 
----
-
-### 步骤 6：首次启动
-
-> ⚠️ 确认 GitHub Actions 显示绿色 ✅ 再继续。  
-> ⚠️ 所有 docker compose 命令必须在 `docker-compose.yml` 所在目录执行。
-
-```bash
-cd ~/musespace/code/muse-space/deployment
-git pull origin main
-docker compose pull
-docker compose up -d
-```
-
----
-
-### 步骤 7：验证部署是否成功
-
-```bash
-docker compose ps                      # STATUS 全为 Up
-curl http://localhost/api/projects     # 返回 JSON 即后端正常
-curl http://localhost/                 # 返回 HTML 即前端正常
-```
-
-浏览器打开 `http://152.136.11.140` 确认页面可以访问。
-
----
+执行[服务器手册第 4 节](./server-handbook.md)的版本核对与 HTTPS 验证。检查证书、项目接口以及浏览器中的实际项目页。
 
 ## 三、日常更新部署
 
-### 标准流程（每次推代码后）
-
-```bash
-# 本地：推送代码，等 GitHub Actions 绿色 ✅（约 5～10 分钟）
-git push origin main
-
-# 服务器：
-cd ~/musespace/code/muse-space/deployment
-git pull origin main      # 同步 docker-compose.yml 等配置变更（不能省！）
-docker compose pull       # 拉取最新镜像
-docker compose up -d      # 滚动更新（不中断服务）
-```
+按[版本核对与发布验收](./release-checks.md)核对运行版本、收集回退信息。禁止把未核对的 latest 直接部署到生产环境。
 
 ### 有新环境变量时
 
-当 `docker-compose.yml` 新增了 `${VAR}` 引用，需要先补充 `.env` 再重启：
-
-```bash
-# 查看本次是否有新变量
-git diff HEAD~1 HEAD -- muse-space/deployment/docker-compose.yml | grep "^\+" | grep '\${'
-
-# 如有新变量，编辑 .env 追加后重启
-nano .env
-docker compose up -d
-```
+在仓库根目录比较当前部署版本和新版本的 `muse-space/deployment/docker-compose.yml` 及 `.env.example`。新增变量先在服务器私有配置中补齐，检查新旧配置兼容性，随后按手册切换。不要在日志或工单中复制配置值。
 
 ---
 
@@ -223,15 +156,8 @@ docker compose restart
 # 停止所有服务
 docker compose down
 
-# 验证容器实际收到的配置（排查变量是否生效）
-docker exec musespace-api printenv ConnectionStrings__DefaultConnection
-docker exec musespace-api printenv Auth__JwtSecret
-
-# 进入数据库
-docker exec -it musespace_db psql -U msadmin -d musespace_dev
-
-# 修改数据库密码
-docker exec -it musespace_db psql -U msadmin -d musespace_dev -c "ALTER USER msadmin WITH PASSWORD '新密码';"
+# 只检查配置存在性，不输出连接串
+docker exec musespace-api sh -c 'test -n "$ConnectionStrings__DefaultConnection"'
 ```
 
 ---
@@ -241,7 +167,7 @@ docker exec -it musespace_db psql -U msadmin -d musespace_dev -c "ALTER USER msa
 | 错误信息 | 原因 | 解决方法 |
 |---|---|---|
 | `permission denied while trying to connect to Docker daemon` | ubuntu 用户没有 Docker 权限 | `newgrp docker`，或重新登录 |
-| `context deadline exceeded` 拉取镜像时 | 旧 docker-compose.yml 还在用 Docker Hub | 先 `git pull origin main` 再重试 |
+| `context deadline exceeded` 拉取镜像时 | 旧 docker-compose.yml 还在用 Docker Hub | 核对目标提交、网络和仓库授权 |
 | `unauthorized` / `denied` 拉取 ghcr.io | ghcr.io 包是私有的，未登录 | `docker login ghcr.io` 或把包设为 Public |
 | `no such manifest` | ghcr.io 上还没有镜像 | 等 GitHub Actions 构建完成（绿色 ✅）再 pull |
 | `invalid reference format` | `.env` 中 `GITHUB_USERNAME` 为空 | `nano .env` 确认 `GITHUB_USERNAME=explodewith-star` |
@@ -259,7 +185,7 @@ docker exec -it musespace_db psql -U msadmin -d musespace_dev -c "ALTER USER msa
 ```
 浏览器
   │
-  ▼ :80
+  ▼ :443（HTTPS）
 [Nginx 容器]  musespace-web
   ├── /        → 返回 Vue 前端静态文件
   └── /api/**  → 反向代理到后端（容器内网）
@@ -271,37 +197,13 @@ docker exec -it musespace_db psql -U msadmin -d musespace_dev -c "ALTER USER msa
               [PostgreSQL]  musespace_db（独立 docker-compose，~/musespace/infra/）
 ```
 
-三个容器通过 Docker 内部网络 `musespace-net` 互通，外部只有 80 端口可访问。
-
-> ⚠️ `curl localhost:8080` 会失败（8080 未映射到宿主机）。测试后端要通过 nginx：`curl http://localhost/api/projects`。
+Web 将 `/api/` 和 `/hubs/` 转发给 API。HTTP 入口负责跳转及证书验证。用生产 HTTPS 地址验证接口，不要把内部端口作为公网健康检查入口。
 
 ---
 
 ## 七、数据库迁移说明
 
-> 本项目本地开发和生产使用**同一个数据库**（`152.136.11.140:6286`），在本地执行 `dotnet ef database update` 即同时更新了生产库，服务器上无需额外操作。
-
-**本地执行迁移（无需设置环境变量，自动读 appsettings.Development.json）：**
-
-```powershell
-cd muse-space
-dotnet ef database update --project src/MuseSpace.Infrastructure --startup-project src/MuseSpace.Api
-```
-
-**新建迁移：**
-
-```powershell
-dotnet ef migrations add 迁移名称 --project src/MuseSpace.Infrastructure --startup-project src/MuseSpace.Api
-```
-
-**验证所有迁移均已应用：**
-
-```powershell
-dotnet ef migrations list --project src/MuseSpace.Infrastructure --startup-project src/MuseSpace.Api
-# 结果里没有 (Pending) 即代表数据库是最新的
-```
-
-用 DBeaver 连接 `152.136.11.140:6286` 确认新表存在即可。
+开发和测试使用专用数据库，参见[开发快速开始](../GettingStarted.md)和[迁移规范](../EF-MigrationGuide.md)。执行迁移前核对 `MUSESPACE_CONN` 和运行时连接串的目标。生产迁移需要备份和兼容性评估，重建容器不能回滚数据。
 
 ---
 
@@ -311,7 +213,7 @@ dotnet ef migrations list --project src/MuseSpace.Infrastructure --startup-proje
 |---|---|---|---|
 | 1 | `docker compose pull` 超时 | 腾讯云大陆服务器无法访问 Docker Hub | 改用 ghcr.io |
 | 2 | GitHub Actions 报 `repository name must be lowercase` | `github.repository_owner` 含大写 | workflow 已用 `tr` 转小写，无需手动处理 |
-| 3 | `docker compose pull` 还是走 Docker Hub | 服务器 docker-compose.yml 是旧版本 | 每次部署必须先 `git pull origin main` |
+| 3 | `docker compose pull` 还是走 Docker Hub | 服务器 docker-compose.yml 是旧版本 | 核对服务器配置与目标 SHA 一致 |
 | 4 | `unauthorized` 拉取 ghcr.io | 包默认私有 | 创建 PAT 登录，或把包设为 Public |
 | 5 | `.env` 里 `GITHUB_USERNAME` 未生效 | 旧 `.env` 还是 `DOCKERHUB_USERNAME` | nano 重新编辑 |
 | 6 | `password authentication failed` | 密码末尾 `.` 紧接 `;` 被截断 | 去掉密码末尾的 `.` |
