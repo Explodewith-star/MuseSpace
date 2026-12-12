@@ -8,6 +8,10 @@ cd "$(dirname "$0")/.."
   exit 2
 }
 umask 077
+# Only operate on the local Linux daemon, even if a remote context is configured.
+unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+export DOCKER_HOST=unix:///var/run/docker.sock
+[[ -S /var/run/docker.sock ]] || { echo "Local Docker socket required" >&2; exit 1; }
 python3 -I -B - <<'PY'
 import socket
 for port in (5142, 5173):
@@ -27,6 +31,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+# MuseSpace resolves data and prompts five levels above the API assembly.
+# Reproduce that layout outside the checkout so a test never uses existing files.
+output=src/MuseSpace.Api/bin/Release/net10.0
+mkdir -p "$temp/$output"
+cp -R "muse-space/$output/." "$temp/$output/"
+cp -R muse-space/prompts "$temp/prompts"
 export NO_PROXY=localhost,127.0.0.1
 export no_proxy="$NO_PROXY"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -57,8 +67,8 @@ DOTNET_ROLL_FORWARD=Major "$temp/ef/dotnet-ef" database update --configuration R
   --project muse-space/src/MuseSpace.Infrastructure --startup-project muse-space/src/MuseSpace.Api
 
 (
-  cd muse-space/src/MuseSpace.Api
-  exec dotnet bin/Release/net10.0/MuseSpace.Api.dll
+  cd "$temp/$output"
+  exec dotnet MuseSpace.Api.dll
 ) >"$temp/api.log" 2>&1 &
 api=$!
 unset ConnectionStrings__DefaultConnection MUSESPACE_CONN Auth__JwtSecret
@@ -117,6 +127,12 @@ request(detail, "PUT", {"draftText": draft})
 assert request(detail)["draftText"] == draft
 print("Sandbox passed: Vite page, API proxy, create project and chapter, save and reload draft.")
 PY
+  # The cleanup worker initializes the storage ID asynchronously.
+  for _ in {1..10}; do
+    [[ -s "$temp/data/files/.storage-id" ]] && break
+    sleep 1
+  done
+  test -s "$temp/data/files/.storage-id" || { echo "Missing isolated storage marker" >&2; exit 1; }
 else
   echo "Press Ctrl+C to stop and discard the temporary database."
   wait -n "$api" "$web"
