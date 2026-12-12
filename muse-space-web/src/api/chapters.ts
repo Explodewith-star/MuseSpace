@@ -173,13 +173,13 @@ export interface ChapterDraftTrace {
     status: string
     overallScore?: number
     scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
-    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean; finding?: string; reason?: string }[]
     evidence?: string
     repairInstruction?: string
     systemPrompt: string
     userPrompt: string
   }[]
-  repairs: { round: number; instruction?: string; output?: string; userPrompt?: string; systemPrompt?: string }[]
+  repairs: { round: number; instruction?: string; output?: string; userPrompt?: string; systemPrompt?: string; sourceTextHash?: string; error?: string }[]
 }
 
 export interface ChapterDraftTraceDetails {

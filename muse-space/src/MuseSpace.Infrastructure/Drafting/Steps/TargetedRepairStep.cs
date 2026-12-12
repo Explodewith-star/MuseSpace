@@ -5,8 +5,7 @@ using MuseSpace.Application.Drafting.Pipeline;
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
 /// <summary>
-/// RE S3-4 (Order=75): 定向段落修复。
-/// 仅在 SemanticJudge 评分 0.4-0.7 时触发，最多修复 MaxRepairRounds 次。
+/// Apply bounded replacements to the reviewed version, then review the entire result.
 /// </summary>
 public sealed class TargetedRepairStep : IDraftPipelineStep
 {
@@ -31,8 +30,11 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
         const string systemPrompt = """
-            你是小说章节修复助手。根据修复指令修改有问题的段落，保留其他段落。
-            输出完整的修复后正文，不要输出 JSON。
+            你是小说章节修复助手。只修改指令指出的问题，保留视角、人物、动作因果和揭示边界。
+            只输出 JSON 对象 {"edits":[{"before":"原稿中可唯一定位的短句","after":"修正后短句"}]}。
+            每处 before 必须连续逐字来自当前原稿，包含原标点。多处替换互不重叠，不得基于修改后的句子再次替换。
+            若需增补，请选原文唯一的相邻短句作 before，并在 after 保留该句和新增内容。禁止输出整篇正文。
+            最多 6 处，所有替换按每处前后较长者累计不得超过全文三分之一且最多 1200 字。无法局部修正时返回 {"edits":[]}。
             """;
 
         var contract = context.Contract!;
@@ -42,6 +44,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
 
         while (context.RepairRounds < context.MaxRepairRounds)
         {
+            var source = context.DraftText!;
             context.RepairRounds++;
             var userPrompt = $"""
                 ## 修复指令
@@ -65,20 +68,23 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             var repairs = context.Trace?.Repairs;
             if (repairs is not null)
             {
-                repairs.Add(new(context.RepairRounds, instruction, null, systemPrompt, userPrompt));
+                repairs.Add(new(context.RepairRounds, instruction, null, systemPrompt, userPrompt,
+                    Domain.Entities.ChapterStoryText.Fingerprint(source)));
                 if (context.SaveTraceAsync is not null)
                     await context.SaveTraceAsync(ct);
             }
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
-            if (string.IsNullOrWhiteSpace(result.Content))
+            var (updated, error) = DraftRepairPatch.Apply(source, result.Content);
+            if (updated is null || source != context.DraftText)
             {
-                failureReason = "未获得修复后的草稿正文。" + failureReason;
+                failureReason = (error ?? "待修复正文已变化。") + "已保留修改前的候选稿，请人工复核。";
+                if (repairs is not null) repairs[^1] = repairs[^1] with { Error = failureReason };
                 break;
             }
 
-            context.DraftText = result.Content;
+            context.DraftText = updated;
             if (repairs is not null)
-                repairs[^1] = repairs[^1] with { Output = result.Content };
+                repairs[^1] = repairs[^1] with { Output = updated };
             context.DraftSummary = null;
             var verdict = await _judge.JudgeAsync(contract, context.DraftText, ct, context.ReviewContext, context);
             context.ValidationScores = verdict.Scores;

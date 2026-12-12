@@ -47,7 +47,7 @@ public sealed class FileSystemPromptTemplateProvider : IPromptTemplateProvider
             }
             else
             {
-                currentContent.AppendLine(line);
+                currentContent.Append(line.TrimEnd('\r')).Append('\n');
             }
         }
 

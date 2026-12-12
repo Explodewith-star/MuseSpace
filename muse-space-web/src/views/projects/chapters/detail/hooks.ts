@@ -182,7 +182,11 @@ export function initChapterDetailState() {
   }
 
   function startEdit(section: EditableSection) {
-    if (!chapter.value) return
+    if (!chapter.value || saving.value) return
+    if (editingSection.value) {
+      toast.error('请先保存或取消当前编辑。')
+      return
+    }
     if (section === 'meta') {
       metaForm.title = chapter.value.title ?? ''
       metaForm.goal = chapter.value.goal ?? ''
@@ -216,21 +220,30 @@ export function initChapterDetailState() {
 
   function addPlanPoint() {
     const v = planForm.pointInput.trim()
-    if (!v) return
-    if (planForm.pointPrefix === '【章末逐字】' && planForm.mustIncludePoints.some(p => p.startsWith('【章末逐字】'))) {
-      toast.error('请先移除已有的章末逐字要求。')
-      return
+    if (!v) return true
+    const point = planForm.pointPrefix + v
+    if (/^【(?:章末)?逐字】\s*(?:【(?:章末)?逐字】|$)/.test(point)) {
+      toast.error('逐字要求请只填写原句，核验方式选择一次即可。')
+      return false
     }
-    planForm.mustIncludePoints.push(planForm.pointPrefix + v)
+    if (point.startsWith('【章末逐字】') && planForm.mustIncludePoints.some(p => p.trimStart().startsWith('【章末逐字】'))) {
+      toast.error('请先移除已有的章末逐字要求。')
+      return false
+    }
+    planForm.mustIncludePoints.push(point)
     planForm.pointPrefix = ''
     planForm.pointInput = ''
+    return true
   }
   function removePlanPoint(idx: number) {
     planForm.mustIncludePoints.splice(idx, 1)
   }
 
   async function saveEdit() {
-    if (!chapter.value || !editingSection.value) return
+    if (!chapter.value || !editingSection.value || saving.value) return
+    if (editingSection.value === 'plan' && !addPlanPoint()) return
+    const pid = projectId.value
+    const cid = chapterId.value
     saving.value = true
     const payload: UpdateChapterRequest = {}
     if (editingSection.value === 'meta') {
@@ -250,7 +263,9 @@ export function initChapterDetailState() {
       payload.finalText = finalForm.finalText
     }
     try {
-      chapter.value = await updateChapter(projectId.value, chapterId.value, payload)
+      const updated = await updateChapter(pid, cid, payload)
+      if (pid !== projectId.value || cid !== chapterId.value) return
+      chapter.value = updated
       editingSection.value = null
       toast.success('保存成功')
     } catch {
@@ -304,7 +319,7 @@ export function initChapterDetailState() {
   }
 
   async function triggerGenerateDraft() {
-    if (generateDraftLoading.value) return
+    if (generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
     if (goalMissing.value) {
       startEdit('meta')
       toast.error('请先填写并保存本章目标。')

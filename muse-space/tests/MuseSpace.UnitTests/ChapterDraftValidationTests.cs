@@ -58,8 +58,8 @@ public sealed class ChapterDraftValidationTests
 
         var llm = new ScriptedClient(
             Rejected,
-            PrematureDraft, Rejected,
-            RepairedDraft, secondRepairPasses ? Accepted : Rejected,
+            """{"edits":[{"before":"冲过去","after":"停了一下"}]}""", Rejected,
+            """{"edits":[{"before":"看着球场边的影子，停了一下并掌握了控制影子的能力","after":"看见球场边的影子抖了一下，以为是灯光，转头继续看比赛"}]}""", secondRepairPasses ? Accepted : Rejected,
             """{"accurate":false,"corrected":"阿宁看见影子晃动后继续观赛。"}""");
         var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
         var grounder = new DraftSummaryGrounder(llm, NullLogger<DraftSummaryGrounder>.Instance);
@@ -96,7 +96,7 @@ public sealed class ChapterDraftValidationTests
         Assert.Equal(2, context.RepairRounds);
         Assert.Equal(new[] { "Rejected", "Rejected", secondRepairPasses ? "Passed" : "Rejected" },
             context.Trace.Reviews.Select(review => review.Status));
-        Assert.Equal(new[] { PrematureDraft, RepairedDraft }, context.Trace.Repairs.Select(repair => repair.Output));
+        Assert.Equal(new[] { PrematureDraft.Replace("冲过去", "停了一下"), RepairedDraft }, context.Trace.Repairs.Select(repair => repair.Output));
         Assert.Contains(context.Trace.Reviews[0].Scores, score => score.Dimension == "reveal_compliance" && score.Blocking);
         Assert.Contains("看球赛时注意到影子异动", llm.Prompts[0]);
         var persisted = await db.Chapters.AsNoTracking().SingleAsync();
@@ -238,7 +238,7 @@ public sealed class ChapterDraftValidationTests
         const string draft = "老人读出了灵位上自己的名字，忽然向沈默扑来。";
         const string accepted = """
             {"scores":{"goal_adherence":0.9,"character_fidelity":0.9,"temporal_boundary":0.9,"continuity":0.9,"reveal_compliance":0.9},
-             "must_include_checks":[{"index":1,"met":true,"evidence":"老人读出了灵位上自己的名字"}]}
+             "must_include_checks":[{"index":1,"finding":"supported","reason":"与原文一致","evidence":"老人读出了灵位上自己的名字"}]}
             """;
         var discontinuous = accepted.Replace("\"continuity\":0.9", "\"continuity\":0.2", StringComparison.Ordinal);
         var unsupported = accepted.Replace("老人读出了灵位上自己的名字", "木牌上写着儿子的名字", StringComparison.Ordinal);
@@ -316,13 +316,13 @@ public sealed class ChapterDraftValidationTests
 
     private static string ReviewForFirstPoint(string evidence) => $$"""
         {"scores":{"goal_adherence":0.9,"character_fidelity":0.9,"temporal_boundary":0.9,"continuity":0.9,"reveal_compliance":0.9},
-         "must_include_checks":[{"index":1,"met":true,"evidence":{{evidence}}}]}
+         "must_include_checks":[{"index":1,"finding":"supported","reason":"与原文一致","evidence":{{evidence}}}]}
         """;
 
     [Fact]
     public async Task ConfirmedMissingEventStillRequestsTextRepair()
     {
-        var response = ReviewForFirstPoint("[]").Replace("\"met\":true", "\"met\":false", StringComparison.Ordinal);
+        var response = ReviewForFirstPoint("[]").Replace("\"finding\":\"supported\"", "\"finding\":\"missing\"", StringComparison.Ordinal);
         var client = new ScriptedClient(response);
         var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
         var context = new DraftPipelineContext
@@ -561,7 +561,7 @@ public sealed class ChapterDraftValidationTests
     [Fact]
     public async Task ContradictoryChecksCannotCherryPickAPassingQuote()
     {
-        var raw = ReviewForFirstPoint("""["灯亮"]""").Replace("}]}", "},{\"index\":1,\"met\":false}]}");
+        var raw = ReviewForFirstPoint("""["灯亮"]""").Replace("}]}", "},{\"index\":1,\"finding\":\"missing\"}]}");
         var trace = new ChapterDraftTraceResponse { BuildVersion = "duplicate" };
         var verdict = await new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance)
             .JudgeAsync(new ChapterContract { MustIncludePoints = ["灯亮"] }, "灯亮", default, draftContext: new() { Trace = trace });
@@ -645,6 +645,92 @@ public sealed class ChapterDraftValidationTests
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<NovelChunkEmbedding>().Ignore(e => e.Embedding);
         }
+    }
+
+    [Fact]
+    public async Task ContradictionNeedsEvidenceAndAmbiguityCannotAuthorizeARewrite()
+    {
+        var raw = ReviewForFirstPoint("""["已经到了岸边"]""")
+            .Replace("supported", "contradicted");
+        var contract = new ChapterContract { MustIncludePoints = ["船未靠岸"] };
+        var judge = new SemanticJudge(new ScriptedClient(raw, raw, raw), NullLogger<SemanticJudge>.Instance);
+        var verified = await judge.JudgeAsync(contract, "已经到了岸边。", default);
+        Assert.False(verified.Passed);
+        Assert.False(verified.ReviewUnavailable);
+        Assert.Equal("contradicted", Assert.Single(verified.MustIncludeChecks).Finding);
+        var unverifiable = await judge.JudgeAsync(contract, "他们等着。", default);
+        Assert.True(unverifiable.ReviewUnavailable);
+        Assert.False(unverifiable.Passed);
+    }
+
+    [Theory]
+    [InlineData("她开窗。风吹进来。", true)]
+    [InlineData("风吹进来。她开窗。", false)]
+    public async Task OnlyExplicitCausalPairsRequireOrder(string draft, bool valid)
+    {
+        var raw = ReviewForFirstPoint("""["风吹进来","她开窗"]""")
+            .Replace("\"index\":1", """ "index":1,"cause":"她开窗","effect":"风吹进来" """);
+        var judge = new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance);
+        var result = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = ["开窗使风吹进来"] }, draft, default);
+        Assert.Equal(valid, result.Passed);
+        Assert.Equal(!valid, result.ReviewUnavailable);
+    }
+
+    [Theory]
+    [InlineData("两名老师，三名学生，加上自己共五人。", "2,3,1", 5, true, false)]
+    [InlineData("两名老师，三名学生，加上自己共六人。", "2,3,1", 6, true, true)]
+    [InlineData("十二张红纸，十张白纸，共二十张。", "12,10", 20, true, false)]
+    [InlineData("三名旅客，两名学生，共三人。", "3,2", 3, false, true)]
+    [InlineData("两名老师，三名学生，共五人。", "2,4", 5, true, true)]
+    public async Task ArithmeticRequiresMatchingSourceNumbersAndDisjointGroups(string quote, string parts, int total, bool disjoint, bool pass)
+    {
+        var counts = $$""" "counts":[{"quote":"{{quote}}","parts":[{{parts}}],"total":{{total}},"disjoint":{{(disjoint ? "true" : "false")}}}], """;
+        var raw = Accepted.Insert(1, counts);
+        var judge = new SemanticJudge(new ScriptedClient(raw), NullLogger<SemanticJudge>.Instance);
+        var verdict = await judge.JudgeAsync(new ChapterContract(), quote, default);
+        Assert.Equal(pass, verdict.Passed);
+        Assert.Equal(!pass, verdict.BlockingDimensions.Contains("quantity"));
+        Assert.Equal(0.9, verdict.OverallScore, 5);
+    }
+
+    [Fact]
+    public void AtomicRepairLeavesUntouchedTextByteForByteAndRejectsUnusableEdits()
+    {
+        const string source = "开场。\r\n雨点声。开窗。雨点声。\n关灯。收尾。";
+        const string patch = """{"edits":[{"before":"关灯","after":"开灯"},{"before":"开窗","after":"关窗"}]}""";
+        Assert.Equal("开场。\r\n雨点声。关窗。雨点声。\n开灯。收尾。", DraftRepairPatch.Apply(source, patch).Text);
+        foreach (var invalid in new[]
+        {
+            patch.Replace("开窗", "雨点声"), patch.Replace("开窗", "不存在"),
+            patch.Replace("开窗", "关灯。收尾"), patch.Replace("开灯", new string('灯', 200)),
+            source, "{}", """{"edits":[]}""", patch.Replace("开灯", "关灯")
+        })
+        {
+            var failed = DraftRepairPatch.Apply(source, invalid);
+            Assert.Null(failed.Text);
+            Assert.NotNull(failed.Error);
+        }
+    }
+
+    [Fact]
+    public async Task FailedPatchDoesNotReplaceOrReviewTheOriginal()
+    {
+        var model = new ScriptedClient("直接重写的正文");
+        var context = new DraftPipelineContext
+        {
+            Contract = new ChapterContract(), DraftText = "原稿保留。", State = DraftState.Repairing,
+            Trace = new ChapterDraftTraceResponse { BuildVersion = "fixture" }
+        };
+        var step = new TargetedRepairStep(model, new SemanticJudge(model, NullLogger<SemanticJudge>.Instance),
+            NullLogger<TargetedRepairStep>.Instance);
+        Assert.False(await step.ExecuteAsync(context, default));
+        Assert.True(context.ShouldAbort);
+        Assert.Equal("原稿保留。", context.DraftText);
+        var repair = Assert.Single(context.Trace.Repairs);
+        Assert.Equal(ChapterStoryText.Fingerprint("原稿保留。"), repair.SourceTextHash);
+        Assert.Null(repair.Output);
+        Assert.NotNull(repair.Error);
+        Assert.Empty(context.Trace.Reviews);
     }
 
     private sealed class ScriptedClient(params string[] responses) : ILlmClient

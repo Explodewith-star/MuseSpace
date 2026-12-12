@@ -56,10 +56,10 @@ public sealed record ChapterDraftScoreTrace(string Dimension, double Score, bool
 
 public sealed record ChapterDraftPointTrace(
     int Index, bool? Met, bool EvidenceFound, string? Evidence, IReadOnlyList<string>? EvidenceExcerpts = null,
-    string? Requirement = null, bool? LiteralMatched = null);
+    string? Requirement = null, bool? LiteralMatched = null, string? Finding = null, string? Reason = null);
 
 public sealed record ChapterDraftRepairTrace(int Round, string? Instruction, string? Output,
-    string? SystemPrompt = null, string? UserPrompt = null);
+    string? SystemPrompt = null, string? UserPrompt = null, string? SourceTextHash = null, string? Error = null);
 
 public sealed record DraftOutputTrace(string Step, Guid ChapterId, Guid TaskId, string TextHash,
     bool Archived, IReadOnlyList<DraftOutputItem> Items);

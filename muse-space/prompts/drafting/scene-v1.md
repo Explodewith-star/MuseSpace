@@ -129,6 +129,9 @@ Reference strength: {{reference_strength}}
 Use the above information as your creative context. Focus on the scene goal and ensure the conflict is reflected in the narrative. The emotion curve should guide the pacing.
 
 - Establish the opening from the previous chapter evidence, unless the current plan explicitly specifies a transition. For a transition, make the change legible and carry over the consequences.
+- Before writing, check each required action against its result. Show the actor using the specified means to bring about that result, in the right direction and order. A later, unrelated use of the same object cannot fulfill an earlier action.
+- Track who enters, leaves and remains in each scene. Keep counts consistent with membership, including the viewpoint character only once. Do not substitute a different physical state for the one specified. If a total is given, avoid inventing a breakdown.
+- Keep specified dialogue close to the supplied wording. Preserve the requested closing beat at the very end. Silently verify these constraints before returning prose.
 - Fulfill every Must-Hit Point and each causal trigger specified by the goal and plan. A different trigger or a mention of the event does not fulfill it.
 - World Rules, Outline Summary, and Character backgrounds exist so you know what is TRUE in this world — they are NOT instructions to write those elements into this chapter.
 - If Scene Goal describes a mundane daily scene, write a mundane daily scene — even if you know dramatic events happen later.

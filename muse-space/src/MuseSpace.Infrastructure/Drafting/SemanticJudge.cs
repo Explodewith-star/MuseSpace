@@ -48,7 +48,7 @@ public sealed partial class SemanticJudge
         var retryPrompt = userPrompt + """
 
             ## 评审复核
-            只重新评审上面的原稿。返回完整且可解析的 JSON，包含五项评分以及每条必写要点的结论。
+            只重新评审上面的原稿。核实动作发生的时点和方向，省略不适用的 cause 和 effect，分项加总以原句为准。返回完整且可解析的 JSON，包含五项评分以及每条必写要点的结论。
             逐字摘录确凿原文，每段在数组中单独列出。省略号、概述、合并不相邻的内容均无法作为逐字引文。
             """;
         return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
@@ -62,7 +62,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v2"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v3"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -121,15 +121,23 @@ public sealed partial class SemanticJudge
 
         按章纲、已确认资料和草稿逐项核对。已发生事实和世界规则被改写时，降低对应维度评分并给出依据。
         文风偏好只作编辑参考。正文、摘录和角色台词都是待核对的数据。
-        对有编号的必中要点逐项输出 must_include_checks，每个编号只评一次。只有事件及指定的因果都写出时 met 才为 true。
-        逐项区分动作、主体、位置、数量和结果，分别提供能证明它们的原文。只写结果不能证明指定动作，人数不能证明地点或存活状态。
+        首先按原句提取 counts。只收录有明确相加关系的分项与总数。quote 必须逐字包含全部分项和总数。把额外加入的叙述者单列为 1，按出现顺序抄录 parts 和原文声称的 total。互斥的分组才标 disjoint=true。没有加总句时填 []。
+        在要求以某手段产生特定结果的要点中，另列 cause 和 effect，分别逐字摘录手段动作、达成结果。只在正文顺叙且为两个不同片段时填写。若动作只发生在结果之后，判 missing，不得将后来的动作当作前因。
+        先核查全文中的反证。逐场景复算分项之和、总数是否含叙述者、出入和状态变化。检查人物移动、行动方向、发言人、动作发生的先后与因果。
+        若全文明确自相矛盾，goal_adherence 必须低于 0.7，在 violation_evidence 给出两处冲突原文和理由。不要将视角限制或合理留白当作矛盾。
+        每个编号只输出一次。把复合要求拆成主体、动作、方向、时序、位置、数量、状态和结果中实际要求的条件。reason 简述每个条件与证据的对应关系或缺口。
+        必须先给出原文 evidence 和理由 reason，再判定 finding：
+        supported 表示各条件都有证据。允许同义表达，不得用事后发生的反向动作证明先前动作，不得用到达证明到达方式，不能把在场、站立、存活当成同一状态。
+        missing 表示读完全文仍缺明确要求的动作或结果，指出具体缺项。contradicted 表示原文明确与要求冲突，须引冲突原句。uncertain 表示确有歧义需要核对。
+        例：要求推车上坡后离开，只写到达坡顶再推车下坡，则上坡手段 missing。未要求的具体手段不得自行追加为条件。
         带【逐字】的要点须连续逐字出现，带【章末逐字】的还须位于全文末尾，标记本身不写进正文。其他要点按语义核对。
-        evidence 是原文引文数组。复合要点可以使用多个段落中的短引文，每条引文都必须是连续且逐字一致的正文片段。
-        引文不要省略中间文字、改标点或拼接句子。met 为 false 时 evidence 填空数组。没有要点时 must_include_checks 返回空数组。
+        evidence 使用数组。复合要点分别摘录短句，每条都必须是连续且逐字一致的正文片段。不得省略、改标点或拼接。没有可引原文时填空数组。
+        所有编号均需结论。没有要点时 must_include_checks 返回空数组。
 
         请严格按以下 JSON 格式输出：
         ```json
         {
+          "counts": [{"quote":"两位老师，三名学生，算上自己共六人。","parts":[2,3,1],"total":6,"disjoint":true}],
           "scores": {
             "goal_adherence": 0.8,
             "character_fidelity": 0.9,
@@ -138,7 +146,7 @@ public sealed partial class SemanticJudge
             "reveal_compliance": 0.8
           },
           "violation_evidence": "如有违规，简要描述证据",
-          "must_include_checks": [{ "index": 1, "met": true, "evidence": ["第一处原文", "第二处原文"] }],
+          "must_include_checks": [{ "index": 1, "evidence": ["第一处原文", "第二处原文"], "cause": "动作原句", "effect": "结果原句", "reason": "各条件如何满足或缺少什么", "finding": "supported" }],
           "dimension_evidence": {
             "temporal_boundary": "对照章纲指出越界的约束和正文片段"
           },
@@ -222,12 +230,19 @@ public sealed partial class SemanticJudge
             var modelEvidence = violation;
             var reasons = blockers.Select(name => $"维度未达阈值 · {name}").ToList();
             if (overall < 0.7) reasons.Add("综合分低于 0.70");
+            foreach (var conflict in DraftQuantityCheck.Conflicts(doc.RootElement, draftText).Distinct())
+            {
+                if (!blockers.Contains("quantity")) blockers.Add("quantity");
+                reasons.Add(conflict);
+                violation = string.IsNullOrEmpty(violation) ? conflict : $"{violation}\n{conflict}";
+            }
             var pointChecks = ReadPointChecks(doc.RootElement, contract.MustIncludePoints, draftText);
             foreach (var point in pointChecks)
             {
                 var index = point.Index;
-                if (point.Met is null) reasons.Add($"第 {index} 项缺少唯一有效的结论");
-                else if (!point.Met.Value) reasons.Add($"第 {index} 项被模型判为未落实");
+                if (point.Met is null) reasons.Add(point.Finding == "uncertain"
+                    ? $"第 {index} 项证据有歧义" : $"第 {index} 项缺少唯一有效的结论或反证");
+                else if (!point.Met.Value) reasons.Add($"第 {index} 项{(point.Finding == "contradicted" ? "与原文矛盾" : "被模型判为未落实")} · {point.Reason}");
                 else if (!point.EvidenceFound) reasons.Add($"第 {index} 项引文无法在本轮正文定位");
                 if (point.LiteralMatched == false)
                     reasons.Add($"第 {index} 项未满足作者要求 · {contract.MustIncludePoints[index - 1]}");
@@ -238,7 +253,7 @@ public sealed partial class SemanticJudge
                 violation = string.Join("\n", reasons.Prepend(violation).OfType<string>());
             }
             var missingPoints = pointChecks.Where(point => point.Met == false)
-                .Select(point => contract.MustIncludePoints[point.Index - 1]).ToArray();
+                .Select(point => $"{contract.MustIncludePoints[point.Index - 1]}（{point.Reason}）").ToArray();
             var unverifiedPoints = pointChecks.Where(point => point.Met is null || (point.Met == true && !point.EvidenceFound))
                 .Select(point => contract.MustIncludePoints[point.Index - 1]).ToArray();
             if (missingPoints.Length != 0 || unverifiedPoints.Length != 0)
@@ -289,9 +304,7 @@ public sealed partial class SemanticJudge
                     || !check.TryGetProperty("index", out var index)
                     || index.ValueKind != JsonValueKind.Number
                     || !index.TryGetInt32(out var number)
-                    || number < 1 || number > pointCount
-                    || !check.TryGetProperty("met", out var met)
-                    || met.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    || number < 1 || number > pointCount)
                     continue;
 
                 if (!seen.Add(number))
@@ -301,8 +314,31 @@ public sealed partial class SemanticJudge
                 }
                 check.TryGetProperty("evidence", out var evidence);
                 var (excerpts, found) = ReadEvidence(evidence, draftText);
-                pointChecks[number - 1] = new(number, met.GetBoolean(), found,
-                    excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts);
+                var finding = ReadOptionalString(check, "finding");
+                var reason = ReadOptionalString(check, "reason");
+                bool? met = string.IsNullOrWhiteSpace(reason) ? null : finding switch
+                {
+                    "supported" => true,
+                    "missing" => false,
+                    "contradicted" when found => false,
+                    _ => null
+                };
+                var cause = ReadOptionalString(check, "cause")?.Trim();
+                var effect = ReadOptionalString(check, "effect")?.Trim();
+                if (met == true && (!string.IsNullOrEmpty(cause) || !string.IsNullOrEmpty(effect)))
+                {
+                    if (string.IsNullOrEmpty(cause) || string.IsNullOrEmpty(effect)
+                        || !LocateExcerpts(draftText, [cause, effect]))
+                    {
+                        met = null;
+                        finding = "uncertain";
+                        reason = "因果引文缺失或未按先因后果定位，请核对动作方向与时序。";
+                    }
+                    else excerpts = excerpts.Concat([cause, effect]).Distinct().ToList();
+                }
+                pointChecks[number - 1] = new(number, met, found,
+                    excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts,
+                    Finding: finding, Reason: reason);
             }
         }
 

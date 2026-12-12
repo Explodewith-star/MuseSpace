@@ -342,11 +342,11 @@ const validationLabels: Record<string, string> = {
           </div>
           <div class="field-block">
             <span class="field-label">必中要点</span>
-            <p class="empty-hint">逐字项请只填正文原句，保留标点。章末逐字要求末句完全相同。未标记的要点按语义核对。</p>
+            <p class="empty-hint">逐字项请只填正文原句，保留标点。章末逐字要求末句完全相同。未标记的要点按语义核对。保存时会添加输入框中尚未提交的要点。</p>
             <ul class="point-edit-list">
               <li v-for="(p, i) in planForm.mustIncludePoints" :key="i">
                 <span class="point-text">{{ p }}</span>
-                <button class="point-remove" @click="removePlanPoint(i)">
+                <button class="point-remove" :aria-label="'移除第 ' + (i + 1) + ' 条要点'" @click="removePlanPoint(i)">
                   <i class="i-lucide-x" />
                 </button>
               </li>
@@ -360,7 +360,7 @@ const validationLabels: Record<string, string> = {
               <AppInput
                 v-model="planForm.pointInput"
                 placeholder="输入一条要点后回车添加"
-                @keydown.enter.prevent="addPlanPoint"
+                @keydown.enter="!$event.isComposing && ($event.preventDefault(), addPlanPoint())"
               />
               <AppButton size="sm" variant="secondary" @click="addPlanPoint">添加</AppButton>
             </div>
@@ -393,7 +393,7 @@ const validationLabels: Record<string, string> = {
               variant="ghost"
               size="sm"
               :loading="generateDraftLoading"
-              :disabled="generateDraftLoading"
+              :disabled="generateDraftLoading || !!editingSection || autoPlanLoading"
               @click="triggerGenerateDraft"
             >
               <i class="i-lucide-wand-2" /> 生成本章草稿
@@ -437,7 +437,9 @@ const validationLabels: Record<string, string> = {
           :requested-id="typeof route.query.draftTask === 'string' ? route.query.draftTask : undefined"
           :latest-task="draftTask"
         />
-        <p v-if="goalMissing" class="empty-hint">
+        <p v-if="editingSection && editingSection !== 'draft'" class="empty-hint" role="status">请先保存或取消当前编辑，再生成草稿。</p>
+        <p v-else-if="autoPlanLoading" class="empty-hint" role="status">等待章节计划填充完成后再生成草稿。</p>
+        <p v-else-if="goalMissing" class="empty-hint">
           生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。
         </p>
         <div v-if="draftTask || draftStatusError" class="draft-result" aria-live="polite">
@@ -528,7 +530,7 @@ const validationLabels: Record<string, string> = {
           <div v-else-if="chapter.status === 4" class="empty-hint">
             上次生成的草稿未通过校验。请检查本章计划后重新生成，或手动编写草稿。
           </div>
-          <div v-else-if="chapter.conflict || chapter.emotionCurve" class="empty-hint draft-ready-hint">
+          <div v-else-if="chapter.goal?.trim() && (chapter.conflict || chapter.emotionCurve || chapter.mustIncludePoints?.length)" class="empty-hint draft-ready-hint">
             <i class="i-lucide-wand-2" />
             <span>章节计划已就绪，点击「<strong>生成本章草稿</strong>」让 AI 写出完整草稿，完成后将自动进行文风一致性审查。</span>
           </div>
