@@ -446,6 +446,29 @@ public sealed class StoryContextBuilderTests
         Assert.DoesNotContain(context.CharacterStateFacts, x => x.Contains("番外线敌对"));
     }
 
+    [Fact]
+    public async Task SharedContextDoesNotResurrectDraftWhenAnAuthorFinalExists()
+    {
+        await using var db = NewDb();
+        var project = new StoryProject { Name = "版本核对" };
+        var outline = new StoryOutline { StoryProjectId = project.Id, Name = "主线", IsDefault = true };
+        var previous = new Chapter { Number = 1, StoryProjectId = project.Id, StoryOutlineId = outline.Id,
+            DraftText = "废稿中的午后", DraftSummary = "废稿摘要", Summary = "原计划", FinalText = "当晚，船已离岸。" };
+        var next = new Chapter { Number = 2, StoryProjectId = project.Id, StoryOutlineId = outline.Id };
+        db.AddRange(project, outline, previous, next,
+            new ChapterEvent { StoryProjectId = project.Id, StoryOutlineId = outline.Id, ChapterId = previous.Id,
+                SourceTextHash = ChapterStoryText.Fingerprint(previous.DraftText), EventText = "废稿事件", IsIrreversible = true },
+            new ChapterEvent { StoryProjectId = project.Id, StoryOutlineId = outline.Id, ChapterId = previous.Id,
+                AuthorManaged = true, EventText = "手工确认事件" });
+        await db.SaveChangesAsync();
+        var result = await CreateBuilder(db, new RecordingNovelMemorySearchService()).BuildAsync(new StoryContextRequest
+            { StoryProjectId = project.Id, ChapterId = next.Id, SceneGoal = "接续上章" });
+        Assert.Equal(previous.FinalText, result.PreviousChapterTail);
+        Assert.Empty(result.RecentChapterSummaries);
+        Assert.DoesNotContain(result.ImmutableFacts, line => line.Contains("废稿"));
+        Assert.Contains(result.RecentEvents, line => line.Contains("手工确认事件"));
+    }
+
     private static MuseSpaceDbContext NewDb()
     {
         var opts = new DbContextOptionsBuilder<MuseSpaceDbContext>()

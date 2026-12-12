@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Memory;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Abstractions.Story;
@@ -106,24 +106,26 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             ? scopedChapters.Where(c => c.Number < currentChapterNumber.Value).ToList()
             : scopedChapters;
 
+        // Planning context is explicitly labelled. Once a chapter has prose we
+        // never substitute its plan or a superseded draft for the final text.
         var recentSummaries = priorChapters
-            .Where(c => !string.IsNullOrWhiteSpace(c.DraftSummary) || !string.IsNullOrWhiteSpace(c.Summary))
+            .Where(c => (!string.IsNullOrWhiteSpace(c.DraftSummary) && ChapterStoryText.Matches(c, null))
+                || (string.IsNullOrWhiteSpace(ChapterStoryText.GetCurrent(c)) && !string.IsNullOrWhiteSpace(c.Summary)))
             .OrderByDescending(c => c.Number)
             .Take(3)
-            // DraftSummary 优先：反映实际写了什么；回退到规划摘要
-            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…{c.DraftSummary ?? c.Summary}")
+            .Select(c => $"第 {c.Number} 章《{c.Title ?? "无标题"}》…" +
+                (string.IsNullOrWhiteSpace(c.DraftSummary) ? $"【仅计划，尚无正文】{c.Summary}" : c.DraftSummary))
             .ToList();
 
-        // 上一章结尾衔接锚点：取紧邻上一章草稿末尾约 400 字原文。
-        // 让 LLM 能从实际叙事断点处自然接续，而非仅靠抽象摘要猜测结尾情境。
+        // Use the same final-first rule as the chapter drafting pipeline.
         const int PreviousChapterTailLength = 400;
         string? previousChapterTail = null;
         if (currentChapterNumber.HasValue && currentChapterNumber.Value > 1)
         {
             var prevChapter = priorChapters.FirstOrDefault(c => c.Number == currentChapterNumber.Value - 1);
-            if (prevChapter is not null && !string.IsNullOrWhiteSpace(prevChapter.DraftText))
+            if (prevChapter is not null && ChapterStoryText.GetCurrent(prevChapter) is { } prose && !string.IsNullOrWhiteSpace(prose))
             {
-                var draftText = prevChapter.DraftText.Trim();
+                var draftText = prose.Trim();
                 previousChapterTail = draftText.Length <= PreviousChapterTailLength
                     ? draftText
                     : draftText[^PreviousChapterTailLength..];
@@ -240,7 +242,10 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
             .Select(c => c.Id)
             .ToHashSet();
         var chapterById = scopedChapters.ToDictionary(c => c.Id, c => c);
-        var projectEvents = await _eventRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken);
+        var projectEvents = (await _eventRepo.GetByProjectAsync(request.StoryProjectId, cancellationToken))
+            .Where(e => chapterById.TryGetValue(e.ChapterId, out var source)
+                && (e.AuthorManaged == true || ChapterStoryText.Matches(source, e.SourceTextHash)))
+            .ToList();
         var recentEventLines = projectEvents
             .Where(e => recentEventChapterIds.Contains(e.ChapterId))
             .OrderBy(e => chapterById.TryGetValue(e.ChapterId, out var ch) ? ch.Number : int.MaxValue)
@@ -579,11 +584,12 @@ public sealed class StoryContextBuilder : IStoryContextBuilder
         var currentChapterNumber = chapters.FirstOrDefault(c => c.Id == request.ChapterId.Value)?.Number;
         if (!currentChapterNumber.HasValue) return activeFacts;
 
-        var chapterNumberById = chapters.ToDictionary(c => c.Id, c => c.Number);
+        var sources = chapters.ToDictionary(c => c.Id);
         return activeFacts
             .Where(f => f.SourceChapterId is null
-                || (chapterNumberById.TryGetValue(f.SourceChapterId.Value, out var sourceNumber)
-                    && sourceNumber < currentChapterNumber.Value))
+                || (sources.TryGetValue(f.SourceChapterId.Value, out var source)
+                    && source.Number < currentChapterNumber.Value
+                    && (f.IsLocked || ChapterStoryText.Matches(source, f.SourceTextHash))))
             .ToList();
     }
 

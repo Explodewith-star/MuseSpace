@@ -98,7 +98,7 @@ public sealed class FactContextStep : IDraftPipelineStep
         var immutableFromEvents = allEvents
             .Where(e => chapterById.TryGetValue(e.ChapterId, out var source)
                 && source.Number < contract.ChapterNumber
-                && ChapterStoryText.Matches(source, e.SourceTextHash))
+                && (e.AuthorManaged == true || ChapterStoryText.Matches(source, e.SourceTextHash)))
             .OrderByDescending(e => chapterById.TryGetValue(e.ChapterId, out var ch) ? ch.Number : 0)
             .Take(10)
             .Select(e =>

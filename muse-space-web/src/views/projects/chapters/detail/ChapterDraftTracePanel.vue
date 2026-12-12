@@ -104,7 +104,7 @@ async function loadRuns(offset = pageOffset.value, preferred = selected.value) {
     newerOffset.value = result.newerOffset
     olderOffset.value = result.olderOffset
     runs.value = result.runs
-    if (!preferred) selected.value = result.runs[0]?.id ?? ''
+    if (!preferred && !selected.value) selected.value = result.runs[0]?.id ?? ''
   } catch (error) {
     if (requestId === runsRequest) runsError.value = failure(error)
   } finally {
@@ -249,7 +249,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
           <p v-if="trace.contract?.conflict">冲突 · {{ trace.contract.conflict }}</p>
           <p v-if="trace.contract?.emotionCurve">情绪曲线 · {{ trace.contract.emotionCurve }}</p>
           <p v-if="trace.contract?.boundaryInstruction" class="trace-lines">{{ trace.contract.boundaryInstruction }}</p>
-          <ol v-if="trace.contract?.mustIncludePoints.length">
+          <ol v-if="trace.contract?.mustIncludePoints?.length">
             <li v-for="(point, index) in trace.contract.mustIncludePoints" :key="index">{{ point }}</li>
           </ol>
           <template v-if="trace.contract?.continuationSource">
@@ -356,7 +356,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
             </ul>
             <ol v-if="review.mustInclude.length">
               <li v-for="point in review.mustInclude" :key="point.index">
-                {{ trace.contract?.mustIncludePoints[point.index - 1] ?? `要点 ${point.index}` }}
+                {{ trace.contract?.mustIncludePoints?.[point.index - 1] ?? `要点 ${point.index}` }}
                 · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '记录显示核验通过' : '评审判定已落实，原文证据无法定位' }}
                 <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
                 <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">

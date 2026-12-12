@@ -27,6 +27,7 @@ async function verify() {
       assert(!(await panel.innerText()).includes('未采用的丙稿'))
     }
     await page.goto(app)
+    await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click()
     await open()
     await select.selectOption(a)
     await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
@@ -64,6 +65,7 @@ async function verify() {
     await panel.getByRole('button', { name: '重试' }).click()
     await panel.getByText('未采用的丙稿', { exact: true }).waitFor()
     await panel.getByLabel('按任务状态筛选').selectOption('Failed')
+    await panel.getByText('历史任务 · ' + rejected, { exact: true }).waitFor()
     await panel.getByRole('button', { name: '更早记录' }).click()
     await panel.getByText('历史任务 · ' + runs[17], { exact: true }).waitFor()
     assert.equal(await select.locator('option').count(), 1)

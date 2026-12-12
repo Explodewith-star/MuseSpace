@@ -299,12 +299,10 @@ public sealed partial class SemanticJudge
                     pointChecks[number - 1] = new(number, null, false, null);
                     continue;
                 }
-                {
-                    check.TryGetProperty("evidence", out var evidence);
-                    var (excerpts, found) = ReadEvidence(evidence, draftText);
-                    pointChecks[number - 1] = new(number, met.GetBoolean(), found,
-                        excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts);
-                }
+                check.TryGetProperty("evidence", out var evidence);
+                var (excerpts, found) = ReadEvidence(evidence, draftText);
+                pointChecks[number - 1] = new(number, met.GetBoolean(), found,
+                    excerpts.Count == 0 ? null : string.Join("\n", excerpts), excerpts);
             }
         }
 
@@ -364,10 +362,9 @@ public sealed partial class SemanticJudge
         var offset = 0;
         foreach (var excerpt in excerpts)
         {
-            var normalized = excerpt;
-            var position = text.IndexOf(normalized, offset, StringComparison.Ordinal);
+            var position = text.IndexOf(excerpt, offset, StringComparison.Ordinal);
             if (position < 0) return false;
-            offset = position + normalized.Length;
+            offset = position + excerpt.Length;
         }
         return true;
     }
@@ -390,6 +387,4 @@ public sealed partial class SemanticJudge
 
     [GeneratedRegex(@"…+|\.{3,}")]
     private static partial Regex EllipsisRegex();
-
-
 }

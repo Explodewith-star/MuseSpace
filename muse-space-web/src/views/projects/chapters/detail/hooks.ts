@@ -195,6 +195,7 @@ export function initChapterDetailState() {
       planForm.mustIncludePoints = [...(chapter.value.mustIncludePoints ?? [])]
       planForm.allowedRevealLevel = chapter.value.allowedRevealLevel
       planForm.pointInput = ''
+      planForm.pointPrefix = ''
     } else if (section === 'draft') {
       draftForm.draftText = chapter.value.draftText ?? ''
     } else if (section === 'final') {

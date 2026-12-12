@@ -44,7 +44,7 @@ public sealed class TimelineContextStep : IDraftPipelineStep
         {
             var events = await _eventRepo.GetByChapterAsync(contract.ProjectId, chapter.Id, ct);
             eventLines.AddRange(events
-                .Where(e => !e.IsIrreversible && ChapterStoryText.Matches(chapter, e.SourceTextHash))
+                .Where(e => !e.IsIrreversible && (e.AuthorManaged == true || ChapterStoryText.Matches(chapter, e.SourceTextHash)))
                 .Select(e => $"第 {chapter.Number} 章 · [{e.EventType}] {e.EventText}"));
         }
 
