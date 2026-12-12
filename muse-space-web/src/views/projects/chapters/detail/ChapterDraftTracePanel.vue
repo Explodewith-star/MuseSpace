@@ -1,24 +1,29 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import {
   getChapterDraftRuns, getChapterDraftTrace,
   type ChapterDraftRun, type ChapterDraftTask, type ChapterDraftTraceDetails,
 } from '@/api/chapters'
 import AppButton from '@/components/base/AppButton.vue'
 
-const props = defineProps<{ projectId: string; chapterId: string; latestTask: ChapterDraftTask | null }>()
+const props = defineProps<{ projectId: string; chapterId: string; latestTask: ChapterDraftTask | null
+  currentId?: string; currentHash?: string; requestedId?: string
+}>()
 const expanded = ref(false)
 const runs = ref<ChapterDraftRun[]>([])
 const pageOffset = ref(0)
 const newerOffset = ref<number | null>(null)
 const olderOffset = ref<number | null>(null)
 const selected = ref('')
-const followLatest = ref(true)
+const filter = ref('')
+const panel = ref<HTMLDetailsElement>()
+const targetOffset = ref(0)
+const hashes = ref<Record<number, string>>({})
 const details = ref<ChapterDraftTraceDetails | null>(null)
 const loadingRuns = ref(false)
 const loadingDetails = ref(false)
-const runsError = ref(false)
-const detailsError = ref(false)
+const runsError = ref('')
+const detailsError = ref('')
 let runsRequest = 0
 let detailsRequest = 0
 
@@ -66,91 +71,154 @@ const diagnosis = computed(() => {
   return '候选稿未通过语义评审。请查看评审分数与拦截项。'
 })
 
-async function loadRuns(offset = pageOffset.value) {
+const stepNames: Record<string, string> = {
+  events: '章节事件', characters: '角色一致性', style: '文风一致性', facts: '剧情事实', threads: '伏笔追踪',
+}
+const textFor = (round: number) => round === 0 ? trace.value?.originalDraft
+  : trace.value?.repairs.find(item => item.round === round)?.output
+const selectedText = computed(() => details.value?.candidateText ||
+  trace.value?.repairs.filter(item => item.output).at(-1)?.output || trace.value?.originalDraft)
+const selectedHash = computed(() => hashes.value[trace.value?.repairs.filter(item => item.output).at(-1)?.round ?? 0])
+const foreignWords = computed(() => {
+  const find = (text: string | undefined, source: string) =>
+    Array.from((text ?? '').matchAll(/[A-Za-z]{3,}/g), match => source + ' 第 ' + ((match.index ?? 0) + 1) + ' 字符 · ' + match[0])
+  return [...find(selectedText.value, '正文'), ...find(trace.value?.savedSummary, '摘要')]
+})
+const failure = (e: unknown) => {
+  const error = e as { message?: string; response?: { status?: number; data?: { errorMessage?: string } } }
+  return [error.response?.status, error.response?.data?.errorMessage || error.message || '请求失败'].filter(Boolean).join(' · ')
+}
+
+async function loadRuns(offset = pageOffset.value, preferred = selected.value) {
   const requestId = ++runsRequest
+  targetOffset.value = offset
   loadingRuns.value = true
-  runsError.value = false
+  runsError.value = ''
   try {
-    const result = await getChapterDraftRuns(props.projectId, props.chapterId, offset)
+    const result = await getChapterDraftRuns(props.projectId, props.chapterId, offset, filter.value)
     if (requestId !== runsRequest) return
     pageOffset.value = offset
     newerOffset.value = result.newerOffset
     olderOffset.value = result.olderOffset
     runs.value = result.runs
-    if ((followLatest.value && offset === 0) || !result.runs.some(run => run.id === selected.value)) {
-      selected.value = result.runs[0]?.id ?? ''
-    }
-  } catch {
-    if (requestId === runsRequest) runsError.value = true
+    if (!preferred) selected.value = result.runs[0]?.id ?? ''
+  } catch (error) {
+    if (requestId === runsRequest) runsError.value = failure(error)
   } finally {
     if (requestId === runsRequest) loadingRuns.value = false
   }
 }
 
 async function loadDetails() {
-  if (!selected.value) return
+  const id = selected.value
   const requestId = ++detailsRequest
-  loadingDetails.value = true
-  detailsError.value = false
+  details.value = null
+  hashes.value = {}
+  detailsError.value = ''
+  loadingDetails.value = !!id
+  if (!id) return
   try {
-    const result = await getChapterDraftTrace(props.projectId, props.chapterId, selected.value)
-    if (requestId === detailsRequest) details.value = result
-  } catch {
-    if (requestId === detailsRequest) detailsError.value = true
+    const result = await getChapterDraftTrace(props.projectId, props.chapterId, id)
+    if (requestId !== detailsRequest || id !== selected.value) return
+    if (result.task.id !== id) throw new Error('任务编号不匹配，请刷新重试')
+    details.value = result
+    loadingDetails.value = false
+    if (result.trace && globalThis.crypto?.subtle) {
+      const texts = [{ round: 0, output: result.trace.originalDraft }, ...result.trace.repairs]
+      const values: Record<number, string> = {}
+      for (const { round, output } of texts) {
+        if (!output) continue
+        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(output))
+        values[round] = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+      }
+      if (requestId === detailsRequest) hashes.value = values
+    }
+  } catch (error) {
+    if (requestId === detailsRequest) detailsError.value = failure(error)
   } finally {
     if (requestId === detailsRequest) loadingDetails.value = false
   }
 }
 
+function choose(id: string) {
+  if (selected.value === id) void loadDetails()
+  else selected.value = id
+}
+function changePage(offset: number) {
+  selected.value = ''
+  runs.value = []
+  void loadRuns(offset, '')
+}
+function focusTask(id?: string) {
+  filter.value = ''
+  const target = id || props.currentId || props.latestTask?.id || ''
+  choose(target)
+  void loadRuns(0, target)
+}
 function toggle(event: Event) {
   expanded.value = (event.currentTarget as HTMLDetailsElement).open
   if (expanded.value) {
-    void loadRuns()
-    void loadDetails()
+    if (!selected.value) focusTask(props.requestedId)
+    else { void loadRuns(); void loadDetails() }
   }
 }
-
-watch(selected, () => {
-  detailsRequest++
-  details.value = null
-  detailsError.value = false
-  loadingDetails.value = false
-  if (expanded.value) void loadDetails()
-})
-
-watch([
-  () => props.latestTask?.id,
-  () => props.latestTask?.status,
-  () => props.latestTask?.postProcessingPending,
-], () => {
-  if (!expanded.value || pageOffset.value > 0) return
-  void loadRuns()
+watch(selected, () => { void loadDetails() }, { flush: 'sync' })
+watch(() => props.requestedId, async id => {
+  if (!id) return
+  await nextTick()
+  if (panel.value?.open) focusTask(id)
+  else if (panel.value) { selected.value = ''; panel.value.open = true }
+  panel.value?.scrollIntoView({ block: 'nearest' })
+}, { immediate: true })
+watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.latestTask?.postProcessingPending,
+  () => props.currentId], (values, old) => {
+  if (!expanded.value) return
+  if (values[3] !== old[3] && selected.value === old[3] && !filter.value) return focusTask()
+  if (!pageOffset.value) void loadRuns()
   if (selected.value === props.latestTask?.id) void loadDetails()
 })
 </script>
 
 <template>
-  <details class="draft-trace" @toggle="toggle">
-    <summary>本次依据</summary>
+  <details ref="panel" class="draft-trace" @toggle="toggle">
+    <summary>本次依据与生成历史 · {{ currentId ? '当前草稿 ' + currentId.slice(0, 8) : '当前草稿无生成来源' }}</summary>
     <div class="trace-content">
-      <div v-if="runs.length || newerOffset != null" class="trace-toolbar">
-        <label v-if="runs.length" for="draft-trace-run">生成记录</label>
-        <select v-if="runs.length" id="draft-trace-run" v-model="selected" @change="followLatest = false">
+      <div class="trace-toolbar">
+        <AppButton v-if="currentId" size="sm" variant="secondary" @click="focusTask(currentId)">当前稿</AppButton>
+        <AppButton v-if="latestTask && latestTask.id !== currentId" size="sm" variant="ghost" @click="focusTask(latestTask.id)">最近任务 {{ latestTask.id.slice(0, 8) }}</AppButton>
+        <select v-model="filter" aria-label="按任务状态筛选" @change="changePage(0)">
+          <option value="">所有状态</option>
+          <option v-for="state in ['Completed', 'Failed', 'Running', 'Pending']" :key="state" :value="state">{{ statusLabels[state] }}</option>
+        </select>
+        <label for="draft-trace-run">生成记录</label>
+        <select id="draft-trace-run" v-model="selected" :disabled="loadingRuns">
+          <option v-if="selected && !runs.some(r => r.id === selected)" :value="selected">{{ selected.slice(0, 8) }} · 直接定位</option>
           <option v-for="run in runs" :key="run.id" :value="run.id">
-            {{ new Date(run.createdAt).toLocaleString() }} · {{ statusLabels[run.status] ?? run.status }}
+            {{ run.id.slice(0, 8) }} · {{ new Date(run.createdAt).toLocaleString() }} · {{ statusLabels[run.status] ?? run.status }}
           </option>
         </select>
-        <AppButton v-if="newerOffset != null" variant="ghost" size="sm" @click="loadRuns(newerOffset)">较新记录</AppButton>
-        <AppButton v-if="olderOffset != null" variant="ghost" size="sm" @click="loadRuns(olderOffset)">更早记录</AppButton>
+        <AppButton v-if="newerOffset != null" :disabled="loadingRuns" variant="ghost" size="sm" @click="changePage(newerOffset)">较新记录</AppButton>
+        <AppButton v-if="olderOffset != null" :disabled="loadingRuns" variant="ghost" size="sm" @click="changePage(olderOffset)">更早记录</AppButton>
         <AppButton variant="ghost" size="sm" @click="loadRuns(); loadDetails()">刷新</AppButton>
       </div>
-      <p v-if="runsError" role="alert">读取生成记录失败。<button type="button" @click="loadRuns()">重试</button></p>
-      <p v-else-if="loadingRuns && !runs.length" role="status">正在读取生成记录…</p>
-      <p v-else-if="!runs.length">{{ pageOffset ? '这一页没有记录。' : '本章还没有生成记录。' }}</p>
-      <p v-if="detailsError" role="alert">读取本次依据失败。<button type="button" @click="loadDetails">重试</button></p>
-      <p v-else-if="loadingDetails && !details" role="status">正在读取本次依据…</p>
-
+      <p v-if="runsError" role="alert">读取生成记录失败 · {{ runsError }} <button type="button" @click="loadRuns(targetOffset)">重试</button></p>
+      <p v-else-if="loadingRuns" role="status">正在读取生成记录…</p>
+      <p v-else-if="!runs.length">没有符合条件的记录。</p>
+      <p v-if="detailsError" role="alert">读取 {{ selected.slice(0, 8) }} 失败 · {{ detailsError }} <button type="button" @click="loadDetails">重试</button></p>
+      <p v-else-if="loadingDetails" role="status">正在读取任务 {{ selected.slice(0, 8) }}…</p>
       <template v-if="task">
+        <p><strong>{{ task.id === currentId ? '当前草稿来源' : '历史任务' }} · {{ task.id }}</strong>
+          · {{ new Date(task.createdAt).toLocaleString() }}</p>
+        <p v-if="task.id === currentId && currentHash && selectedHash && currentHash !== selectedHash" role="alert">
+          当前正文和该任务的候选稿不同，以下仅展示该任务的记录。
+        </p>
+        <p v-if="lastReview">末次模型均分 {{ lastReview.overallScore?.toFixed(2) ?? '未记录' }} · 程序结论 {{ statusLabels[lastReview.status] ?? lastReview.status }}</p>
+        <p v-if="!selectedText">此任务未留存正文。</p>
+        <p v-if="!trace?.reviews.length">未记录逐轮评分、评审输入和引文。</p>
+        <p v-if="selectedText" class="trace-lines">实际结尾 · {{ selectedText.trimEnd().slice(-90) }}</p>
+        <details v-if="foreignWords.length"><summary>英文片段提示（{{ foreignWords.length }}）</summary>
+          <p v-for="word in foreignWords" :key="word">{{ word }}</p>
+        </details>
         <p><strong>{{ statusLabels[task.status] ?? task.status }}</strong>
           <span v-if="lastStep"> · {{ stepLabels[lastStep.step] ?? lastStep.step }}</span>
           <span v-else-if="task.stage"> · {{ task.stage }}</span>
@@ -226,17 +294,32 @@ watch([
         </details>
 
         <details v-if="trace.originalDraft || trace.repairs.length">
-          <summary>正文候选</summary>
+          <summary>本任务正文与修复</summary>
+          <p v-if="trace.savedTextHash">保存版本 SHA-256 · <code>{{ trace.savedTextHash }}</code></p>
+          <p v-if="trace.savedSummary">摘要 · {{ trace.savedSummary }}</p>
           <p v-if="trace.originalDraft">初稿</p>
           <pre v-if="trace.originalDraft">{{ trace.originalDraft }}</pre>
           <template v-for="repair in trace.repairs" :key="repair.round">
             <p>第 {{ repair.round }} 轮修复</p>
             <p v-if="repair.instruction" class="trace-lines">{{ repair.instruction }}</p>
+            <details v-if="repair.userPrompt"><summary>修复提示词</summary><pre>{{ repair.systemPrompt }}</pre><pre>{{ repair.userPrompt }}</pre></details>
+            <p v-else>修复提示词未记录。</p>
             <pre v-if="repair.output">{{ repair.output }}</pre>
             <p v-else>未取得修复后的正文。</p>
           </template>
         </details>
 
+        <details v-if="trace.postProcessing?.length">
+          <summary>本稿后处理 · 事件与一致性建议</summary>
+          <section v-for="row in trace.postProcessing" :key="row.step">
+            <strong>{{ stepNames[row.step] }} · {{ row.archived ? '迟到结果，仅归档' : '已处理' }}</strong>
+            <p>任务 {{ row.taskId.slice(0, 8) }} · 正文 {{ row.textHash.slice(0, 12) }}</p>
+            <p v-for="(item, n) in row.items" :key="n">{{ item.title }} · {{ item.detail }}
+              <span v-if="item.excerpt">{{ selectedText?.includes(item.excerpt) ? '原文可定位' : '模型摘录未核实' }} · {{ item.excerpt }}</span>
+            </p>
+          </section>
+        </details>
+        <p v-else-if="!task?.postProcessingPending">未记录可归属到本任务的后处理明细。</p>
         <details v-if="trace.reviews.length || trace.structuralIssues.length" open>
           <summary>评审证据</summary>
           <ul v-if="trace.structuralIssues.length">
@@ -248,7 +331,16 @@ watch([
               <span v-if="(review.attempt ?? 1) > 1"> · 同稿重审</span>
               <span v-if="review.overallScore != null"> · 综合分 {{ review.overallScore.toFixed(2) }}</span>
             </p>
-            <p v-if="review.evidence" class="trace-lines">{{ review.evidence }}</p>
+            <p>第 {{ review.attempt ?? 1 }} 次评审 · {{ review.reviewModel || '评审模型未记录' }} · {{ review.ruleVersion || '规则版本未记录' }}</p>
+            <p>正文 SHA-256 · <code>{{ review.textHash || hashes[review.round] || '未记录' }}</code>
+              <span v-if="!review.textHash && hashes[review.round]">（由本轮历史正文重算）</span>
+            </p>
+            <strong v-if="review.textHash && hashes[review.round] && review.textHash !== hashes[review.round]" role="alert">正文指纹不匹配，请勿采信本轮引文。</strong>
+            <details v-if="textFor(review.round)"><summary>本轮实际评审正文</summary><pre>{{ textFor(review.round) }}</pre></details>
+            <p v-else>本轮正文缺失，无法复核引文。</p>
+            <p v-if="review.modelEvidence" class="trace-lines">模型自述 · {{ review.modelEvidence }}</p>
+            <p v-if="!review.programChecks && review.evidence" class="trace-lines">历史记录（未拆分模型与程序判断） · {{ review.evidence }}</p>
+            <p v-for="reason in review.programChecks" :key="reason">程序核验 · {{ reason }}</p>
             <ul v-if="review.scores.length">
               <li v-for="score in review.scores" :key="score.dimension">
                 {{ dimensions[score.dimension] ?? score.dimension }} {{ score.score.toFixed(2) }}
@@ -259,8 +351,14 @@ watch([
             <ol v-if="review.mustInclude.length">
               <li v-for="point in review.mustInclude" :key="point.index">
                 {{ trace.contract?.mustIncludePoints[point.index - 1] ?? `要点 ${point.index}` }}
-                · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '评审通过，原文可定位' : '评审判定已落实，原文证据无法定位' }}
-                <blockquote v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">{{ excerpt }}</blockquote>
+                · {{ point.met == null ? '评审未返回结论' : !point.met ? '评审判定未落实' : point.evidenceFound ? '记录显示核验通过' : '评审判定已落实，原文证据无法定位' }}
+                <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
+                <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">
+                  <blockquote v-if="textFor(review.round)?.includes(excerpt) && (!review.textHash || review.textHash === hashes[review.round])">
+                    第 {{ (textFor(review.round)?.indexOf(excerpt) ?? -1) + 1 }} 字符 · {{ excerpt }}
+                  </blockquote>
+                  <p v-else>模型摘录未核实 · {{ excerpt }}</p>
+                </template>
               </li>
             </ol>
             <p v-if="review.repairInstruction" class="trace-lines">{{ review.repairInstruction }}</p>
@@ -297,7 +395,10 @@ summary { cursor: pointer; font-weight: 600; }
 .trace-content { margin-top: 12px; }
 .trace-content > details { margin-top: 12px; }
 .trace-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.trace-toolbar select { max-width: 100%; }
+.trace-toolbar select { max-width: 100%; padding: 6px; color: inherit; background: var(--color-bg, Canvas); border: 1px solid var(--color-border, #aaa); border-radius: 6px; }
+.draft-trace { margin-bottom: 14px; }
+.trace-content section { margin-block: 12px; border-top: 1px solid var(--color-border, #ddd); }
+.trace-content p { margin: 8px 0; line-height: 1.6; }
 pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

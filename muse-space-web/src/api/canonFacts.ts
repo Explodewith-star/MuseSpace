@@ -3,6 +3,9 @@ import request from './http'
 // ── Chapter Events ──────────────────────────────────────────────
 
 export interface ChapterEventResponse {
+  authorManaged?: boolean
+  sourceDraftTaskId?: string
+  sourceTextHash?: string
   id: string
   storyProjectId: string
   chapterId: string
@@ -35,8 +38,9 @@ export interface UpsertChapterEventRequest {
 export function getChapterEvents(
   projectId: string,
   chapterId: string,
+  includeUnattributed = false,
 ): Promise<ChapterEventResponse[]> {
-  return request.get(`/projects/${projectId}/chapters/${chapterId}/events`)
+  return request.get(`/projects/${projectId}/chapters/${chapterId}/events`, { params: { includeUnattributed } })
 }
 
 export function createChapterEvent(

@@ -152,6 +152,12 @@ export interface ChapterDraftTrace {
   writerInputTokens: number
   writerOutputTokens: number
   originalDraft?: string
+  savedTextHash?: string
+  savedSummary?: string
+  postProcessing?: {
+    step: string; chapterId: string; taskId: string; textHash: string; archived: boolean
+    items: { title: string; detail?: string; targetId?: string; excerpt?: string }[]
+  }[]
   steps: { step: string; status: string; durationMs?: number }[]
   materials: { id: string; kind: string; label: string; reason: string; promptField?: string }[]
   materialNotes: string[]
@@ -159,16 +165,21 @@ export interface ChapterDraftTrace {
   reviews: {
     round: number
     attempt?: number
+    textHash?: string
+    ruleVersion?: string
+    reviewModel?: string
+    modelEvidence?: string
+    programChecks?: string[]
     status: string
     overallScore?: number
     scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
-    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[] }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean }[]
     evidence?: string
     repairInstruction?: string
     systemPrompt: string
     userPrompt: string
   }[]
-  repairs: { round: number; instruction?: string; output?: string }[]
+  repairs: { round: number; instruction?: string; output?: string; userPrompt?: string; systemPrompt?: string }[]
 }
 
 export interface ChapterDraftTraceDetails {
@@ -177,10 +188,10 @@ export interface ChapterDraftTraceDetails {
   candidateText?: string
 }
 
-export function getChapterDraftRuns(projectId: string, chapterId: string, offset: number) {
+export function getChapterDraftRuns(projectId: string, chapterId: string, offset: number, status = '') {
   return request.get<{ runs: ChapterDraftRun[]; newerOffset: number | null; olderOffset: number | null }>(
     `/projects/${projectId}/chapters/${chapterId}/generate-draft/runs`, {
-    params: { offset },
+    params: { offset, status: status || undefined },
     silent: true,
   })
 }

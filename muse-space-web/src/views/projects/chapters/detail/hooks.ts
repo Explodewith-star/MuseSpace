@@ -15,7 +15,7 @@ import {
 } from '@/api/chapters'
 import { getCharacters } from '@/api/characters'
 import { getStoryOutline } from '@/api/outlines'
-import { getSuggestions } from '@/api/suggestions'
+import { getChapterChecks } from '@/api/suggestions'
 import { useToast } from '@/composables/useToast'
 import { useAgentProgress } from '@/composables/useAgentProgress'
 import type {
@@ -77,7 +77,12 @@ export function initChapterDetailState() {
   const charactersLoaded = ref(false)
   const outline = ref<StoryOutlineResponse | null>(null)
   const outlineLoading = ref(true)
-  const consistencySuggestions = ref<AgentSuggestionResponse[]>([])
+  const checks = ref<AgentSuggestionResponse[]>([])
+  const checksFailed = ref(false)
+  const consistencySuggestions = computed(() => checks.value.filter(s =>
+    !!s.sourceDraftTaskId && s.sourceDraftTaskId === chapter.value?.lastDraftTaskId
+    && s.sourceChapterId === chapter.value?.id && s.sourceTextHash === chapter.value?.draftTextHash))
+  const unattributed = computed(() => checks.value.filter(s => !s.sourceDraftTaskId))
   let loadVersion = 0
 
   // 自动规划/草稿生成 loading
@@ -85,8 +90,6 @@ export function initChapterDetailState() {
   const draftSubmitting = ref(false)
   const draftTask = ref<ChapterDraftTask | null>(null)
   const draftStatusError = ref(false)
-  const reviewTask = ref<ChapterDraftTask | null>(null)
-  const reviewLoading = ref(false)
   const draftActive = computed(() => draftTask.value?.status === 'Pending' || draftTask.value?.status === 'Running')
   const generateDraftLoading = computed(() => draftSubmitting.value || draftActive.value)
   const goalMissing = computed(() => !chapter.value?.goal?.trim())
@@ -114,6 +117,7 @@ export function initChapterDetailState() {
     mustIncludePoints: [] as string[],
     allowedRevealLevel: undefined as number | undefined,
     pointInput: '',
+    pointPrefix: '',
   })
   const draftForm = reactive({ draftText: '' })
   const finalForm = reactive({ finalText: '' })
@@ -168,11 +172,13 @@ export function initChapterDetailState() {
         .finally(() => { if (version === loadVersion) outlineLoading.value = false })
     }
 
-    void getSuggestions(pid, { targetEntityId: cid })
+    checks.value = []
+    checksFailed.value = false
+    void getChapterChecks(pid, cid)
       .then((result) => {
-        if (version === loadVersion) consistencySuggestions.value = result.filter(s => s.category.endsWith('Consistency'))
+        if (version === loadVersion) checks.value = result
       })
-      .catch(() => {})
+      .catch(() => { if (version === loadVersion) checksFailed.value = true })
   }
 
   function startEdit(section: EditableSection) {
@@ -210,7 +216,12 @@ export function initChapterDetailState() {
   function addPlanPoint() {
     const v = planForm.pointInput.trim()
     if (!v) return
-    planForm.mustIncludePoints.push(v)
+    if (planForm.pointPrefix === '【章末逐字】' && planForm.mustIncludePoints.some(p => p.startsWith('【章末逐字】'))) {
+      toast.error('请先移除已有的章末逐字要求。')
+      return
+    }
+    planForm.mustIncludePoints.push(planForm.pointPrefix + v)
+    planForm.pointPrefix = ''
     planForm.pointInput = ''
   }
   function removePlanPoint(idx: number) {
@@ -270,9 +281,8 @@ export function initChapterDetailState() {
       const previous = draftTask.value
       draftTask.value = task
       draftStatusError.value = false
-      if (task?.candidateText) reviewTask.value = task
-      else if (reviewTask.value?.id !== task?.reviewTaskId) reviewTask.value = null
-      if (task?.status === 'Completed' && previous && (previous.id !== task.id || previous.status !== 'Completed'))
+      if (task?.status === 'Completed' && previous && (previous.id !== task.id || previous.status !== 'Completed'
+          || (previous.postProcessingPending && !task.postProcessingPending)))
         void load()
     } catch {
       if (version !== draftStatusVersion) return
@@ -289,22 +299,6 @@ export function initChapterDetailState() {
     if (document.visibilityState === 'visible'
       && (draftActive.value || draftTask.value?.postProcessingPending || draftStatusError.value)) {
       void refreshDraftTask(draftTask.value?.id)
-    }
-  }
-
-  async function showRejectedDraft() {
-    const taskId = draftTask.value?.reviewTaskId
-    if (!taskId || reviewTask.value?.id === taskId || reviewLoading.value) return
-    const pid = projectId.value
-    const cid = chapterId.value
-    reviewLoading.value = true
-    try {
-      const candidate = await getChapterDraftTask(pid, cid, taskId)
-      if (pid === projectId.value && cid === chapterId.value) reviewTask.value = candidate
-    } catch {
-      toast.error('未能读取候选草稿，请重试。')
-    } finally {
-      reviewLoading.value = false
     }
   }
 
@@ -459,18 +453,14 @@ export function initChapterDetailState() {
     generationRequestId = undefined
     draftTask.value = null
     draftSubmitting.value = false
-    reviewTask.value = null
+    checks.value = []
     chapter.value = null
     editingSection.value = null
     loading.value = true
     void load()
-    void refreshDraftTask(typeof route.query.draftTask === 'string' ? route.query.draftTask : undefined)
+    void refreshDraftTask()
     void agentProgress.joinProject(pid)
   }, { immediate: true })
-
-  watch(() => route.query.draftTask, (id) => {
-    if (typeof id === 'string') void refreshDraftTask(id)
-  })
 
   watch(loading, (pending, _, onCleanup) => {
     slowLoading.value = false
@@ -494,7 +484,7 @@ export function initChapterDetailState() {
     outline,
     outlineLoading,
     characterMap,
-    consistencySuggestions,
+    consistencySuggestions, unattributed, checksFailed, retryChecks: load,
     loading,
     slowLoading,
     chapterLoadError,
@@ -521,10 +511,7 @@ export function initChapterDetailState() {
     goalMissing,
     draftTask,
     draftStatusError,
-    reviewTask,
-    reviewLoading,
     refreshDraftTask,
-    showRejectedDraft,
     revisionLoading,
     showRevisionModal,
     revisionForm,

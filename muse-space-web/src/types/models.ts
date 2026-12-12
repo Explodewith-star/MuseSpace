@@ -23,6 +23,8 @@ export interface CreateStoryProjectRequest {
 
 // ---------- Chapter ----------
 export interface ChapterResponse {
+  lastDraftTaskId?: string
+  draftTextHash?: string
   id: string
   storyProjectId: string
   storyOutlineId: string
@@ -259,6 +261,9 @@ export interface NovelResponse {
 export type SuggestionStatus = 'Pending' | 'Accepted' | 'Applied' | 'Ignored'
 
 export interface AgentSuggestionResponse {
+  sourceChapterId?: string
+  sourceDraftTaskId?: string
+  sourceTextHash?: string
   id: string
   agentRunId: string
   storyProjectId: string

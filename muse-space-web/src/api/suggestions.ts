@@ -114,3 +114,7 @@ export function updateSuggestionContent(
 ): Promise<import('@/types/models').AgentSuggestionResponse> {
   return request.patch(`/projects/${projectId}/suggestions/${id}/content`, { contentJson })
 }
+
+export function getChapterChecks(projectId: string, chapterId: string) {
+  return request.get<AgentSuggestionResponse[]>('/projects/' + projectId + '/chapters/' + chapterId + '/generate-draft/checks')
+}

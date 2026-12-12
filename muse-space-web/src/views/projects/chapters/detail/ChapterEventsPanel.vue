@@ -24,24 +24,37 @@ import { useToast } from '@/composables/useToast'
 const props = defineProps<{
   projectId: string
   chapterId: string
+  currentId?: string
+  currentHash?: string
+  finalText?: string
+  draftText?: string
+  pending?: boolean
 }>()
 
 const toast = useToast()
 const events = ref<ChapterEventResponse[]>([])
 const loading = ref(false)
 
+let version = 0
+const failed = ref(false)
 async function refresh() {
+  const request = ++version
+  events.value = []
+  failed.value = false
   if (!props.projectId || !props.chapterId) return
   loading.value = true
   try {
-    events.value = await getChapterEvents(props.projectId, props.chapterId)
+    const result = await getChapterEvents(props.projectId, props.chapterId, true)
+    if (request === version) events.value = result
+  } catch {
+    if (request === version) failed.value = true
   } finally {
-    loading.value = false
+    if (request === version) loading.value = false
   }
 }
 
 onMounted(refresh)
-watch(() => props.chapterId, refresh)
+watch(() => [props.chapterId, props.currentId, props.currentHash, props.finalText, props.pending], refresh)
 
 // ── 编辑模态 ─────────────────────────────────────────────────────────
 const modalOpen = ref(false)
@@ -100,7 +113,12 @@ async function removeOne(e: ChapterEventResponse) {
 }
 
 const sortedEvents = computed(() =>
-  [...events.value].sort((a, b) => a.order - b.order),
+  events.value.filter(e => e.authorManaged || (e.sourceDraftTaskId && e.sourceDraftTaskId === props.currentId
+    && e.sourceTextHash === props.currentHash && (!props.finalText?.trim() || props.finalText === props.draftText)))
+    .sort((a, b) => a.order - b.order),
+)
+const unassigned = computed(() =>
+  events.value.filter(e => !e.authorManaged && !e.sourceDraftTaskId),
 )
 </script>
 
@@ -118,7 +136,17 @@ const sortedEvents = computed(() =>
       </AppButton>
     </div>
 
-    <div v-if="loading" class="panel-loading">加载中...</div>
+    <details v-if="unassigned.length">
+      <summary>历史事件 · 来源任务未记录（{{ unassigned.length }}）</summary>
+      <p v-for="event in unassigned" :key="event.id">
+        {{ event.eventText }} · {{ event.sourceTextHash ? '正文指纹 ' + event.sourceTextHash.slice(0, 12) : '无正文指纹' }}
+        <AppButton size="sm" variant="ghost" @click="openEdit(event)">核对并编辑</AppButton>
+        <AppButton size="sm" variant="ghost" @click="removeOne(event)">删除</AppButton>
+      </p>
+    </details>
+    <p v-if="pending">正在处理新稿事件。</p>
+    <div v-if="failed" role="alert">事件读取失败。<button type="button" @click="refresh">重试</button></div>
+    <div v-else-if="loading" class="panel-loading">加载中...</div>
     <div v-else-if="sortedEvents.length === 0" class="panel-empty">
       暂无事件。生成草稿后 AI 会自动抽取，也可点击右上角手动录入。
     </div>
@@ -131,6 +159,7 @@ const sortedEvents = computed(() =>
       >
         <div class="event-head">
           <span class="event-order">#{{ e.order }}</span>
+          <span>{{ e.authorManaged ? '作者维护' : '自动提取 · ' + e.sourceDraftTaskId?.slice(0, 8) }}</span>
           <AppBadge variant="primary">{{ e.eventType }}</AppBadge>
           <AppBadge v-if="e.isIrreversible" variant="danger" title="不可重复事件">
             <i class="i-lucide-lock" /> 不可逆

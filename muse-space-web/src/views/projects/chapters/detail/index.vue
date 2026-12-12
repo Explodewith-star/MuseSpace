@@ -29,7 +29,7 @@ const {
   outline,
   outlineLoading,
   characterMap,
-  consistencySuggestions,
+  consistencySuggestions, unattributed, checksFailed, retryChecks,
   loading,
   saving,
   editingSection,
@@ -50,10 +50,7 @@ const {
   goalMissing,
   draftTask,
   draftStatusError,
-  reviewTask,
-  reviewLoading,
   refreshDraftTask,
-  showRejectedDraft,
   slowLoading,
   chapterLoadError,
   retryChapterLoad,
@@ -345,6 +342,7 @@ const validationLabels: Record<string, string> = {
           </div>
           <div class="field-block">
             <span class="field-label">必中要点</span>
+            <p class="empty-hint">逐字项请只填正文原句，保留标点。章末逐字要求末句完全相同。未标记的要点按语义核对。</p>
             <ul class="point-edit-list">
               <li v-for="(p, i) in planForm.mustIncludePoints" :key="i">
                 <span class="point-text">{{ p }}</span>
@@ -354,6 +352,11 @@ const validationLabels: Record<string, string> = {
               </li>
             </ul>
             <div class="point-add">
+              <select v-model="planForm.pointPrefix" aria-label="要点核验方式">
+                <option value="">语义核对</option>
+                <option value="【逐字】">逐字出现</option>
+                <option value="【章末逐字】">章末逐字</option>
+              </select>
               <AppInput
                 v-model="planForm.pointInput"
                 placeholder="输入一条要点后回车添加"
@@ -424,13 +427,23 @@ const validationLabels: Record<string, string> = {
           </div>
         </div>
 
+        <ChapterDraftTracePanel
+          v-if="chapter"
+          :key="chapter.id"
+          :project-id="String(route.params.id)"
+          :chapter-id="chapter.id"
+          :current-id="chapter.lastDraftTaskId"
+          :current-hash="chapter.draftTextHash"
+          :requested-id="typeof route.query.draftTask === 'string' ? route.query.draftTask : undefined"
+          :latest-task="draftTask"
+        />
         <p v-if="goalMissing" class="empty-hint">
           生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。
         </p>
         <div v-if="draftTask || draftStatusError" class="draft-result" aria-live="polite">
           <template v-if="draftTask">
-            <strong>{{ draftTask.status === 'Failed' ? '草稿生成失败'
-              : draftTask.status === 'Completed' ? '草稿已保存' : draftTask.stage }}</strong>
+            最近任务 <code>{{ draftTask.id.slice(0, 8) }}</code> · <strong>{{ draftTask.status === 'Failed' ? '草稿生成失败'
+              : draftTask.status === 'Completed' ? (chapter?.lastDraftTaskId === draftTask.id ? '当前草稿已保存' : '曾保存，非当前稿') : draftTask.stage }}</strong>
             <span v-if="draftTask.durationMs != null"> · {{ Math.round(draftTask.durationMs / 1000) }} 秒</span>
             <p v-if="draftTask.errorMessage" class="draft-error">{{ draftTask.errorMessage }}</p>
             <ul v-if="draftTask.validation.length">
@@ -446,26 +459,9 @@ const validationLabels: Record<string, string> = {
               <p>{{ draftTask.id }} · {{ draftTask.provider }} {{ draftTask.model }}</p>
               <p v-if="draftTask.failureCode">{{ draftTask.stage }} · {{ draftTask.failureCode }}</p>
             </details>
-            <AppButton v-if="draftTask.reviewTaskId && !reviewTask?.candidateText"
-              variant="ghost" size="sm" :loading="reviewLoading" @click="showRejectedDraft">
-              查看最近未采用的候选稿
-            </AppButton>
           </template>
           <p v-if="draftStatusError">暂时无法确认任务状态。<button type="button" @click="refreshDraftTask()">重查</button></p>
         </div>
-        <details v-if="reviewTask?.candidateText" class="draft-result">
-          <summary>未采用的候选稿 · {{ reviewTask.candidateLength }} 字</summary>
-          <p v-if="reviewTask.errorMessage">{{ reviewTask.errorMessage }}</p>
-          <pre class="draft-candidate">{{ reviewTask.candidateText }}</pre>
-        </details>
-        <ChapterDraftTracePanel
-          v-if="chapter"
-          :key="chapter.id"
-          :project-id="String(route.params.id)"
-          :chapter-id="chapter.id"
-          :latest-task="draftTask"
-        />
-
         <div v-if="editingSection !== 'draft'" class="mode-panel">
           <div class="mode-panel__head">
             <span class="field-label">所属大纲</span>
@@ -550,11 +546,19 @@ const validationLabels: Record<string, string> = {
         </div>
       </AppCard>
 
+      <p v-if="checksFailed" role="alert">一致性建议加载失败。<button type="button" @click="retryChecks">重试</button></p>
+      <details v-if="unattributed.length" class="section-card">
+        <summary>历史建议 · 来源任务未记录（{{ unattributed.length }}）</summary>
+        <p>无法确认属于当前正文，以下摘录仅供历史核对。</p>
+        <p v-for="s in unattributed" :key="s.id">{{ s.title }} · {{ parseConsistency(s.contentJson).issue ?? parseConsistency(s.contentJson).explanation }}
+          <span v-if="parseConsistency(s.contentJson).excerpt"> · 模型摘录 {{ parseConsistency(s.contentJson).excerpt }}</span>
+        </p>
+      </details>
       <!-- 一致性审查结果卡片 -->
       <AppCard v-if="consistencySuggestions.length" class="section-card">
         <div class="section-header">
           <h2 class="section-title">
-            <i class="i-lucide-shield-alert" /> 一致性审查结果
+            <i class="i-lucide-shield-alert" /> 当前草稿一致性建议 · {{ chapter?.lastDraftTaskId?.slice(0, 8) }}
             <span class="count-badge">{{ consistencySuggestions.length }}</span>
           </h2>
         </div>
@@ -579,7 +583,8 @@ const validationLabels: Record<string, string> = {
               v-if="parseConsistency(s.contentJson).excerpt || parseConsistency(s.contentJson).conflictSnippet"
               class="consistency-excerpt"
             >
-              "{{ parseConsistency(s.contentJson).excerpt ?? parseConsistency(s.contentJson).conflictSnippet }}"
+              {{ chapter?.draftText?.includes(parseConsistency(s.contentJson).excerpt || parseConsistency(s.contentJson).conflictSnippet || '') ? '原文可定位' : '模型摘录未定位' }}
+              · {{ parseConsistency(s.contentJson).excerpt ?? parseConsistency(s.contentJson).conflictSnippet }}
             </div>
             <div
               v-if="parseConsistency(s.contentJson).issue || parseConsistency(s.contentJson).explanation"
@@ -642,7 +647,13 @@ const validationLabels: Record<string, string> = {
     <ChapterEventsPanel
       v-if="chapter"
       :project-id="(route.params.id as string)"
+      :key="chapter.id"
       :chapter-id="chapter.id"
+      :current-id="chapter.lastDraftTaskId"
+      :current-hash="chapter.draftTextHash"
+      :final-text="chapter.finalText"
+      :draft-text="chapter.draftText"
+      :pending="draftTask?.postProcessingPending"
     />
 
     <!-- 采用草稿为定稿：覆盖二次确认 -->
