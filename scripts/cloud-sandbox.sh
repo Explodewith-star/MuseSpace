@@ -76,6 +76,7 @@ DOTNET_ROLL_FORWARD=Major "$temp/ef/dotnet-ef" database update --configuration R
   exec dotnet MuseSpace.Api.dll
 ) >"$temp/api.log" 2>&1 &
 api=$!
+test_connection="$MUSESPACE_CONN"
 unset ConnectionStrings__DefaultConnection MUSESPACE_CONN Auth__JwtSecret
 (
   cd muse-space-web
@@ -133,7 +134,7 @@ assert request(detail)["draftText"] == draft
 print("Sandbox passed: Vite page, API proxy, create project and chapter, save and reload draft.")
 PY
   if [[ "${MUSESPACE_TEST_DRAFT_OUTPUTS:-0}" == 1 ]]; then
-    export MUSESPACE_TEST_DB="$MUSESPACE_CONN"
+    export MUSESPACE_TEST_DB="$test_connection"
     dotnet test muse-space/tests/MuseSpace.UnitTests/MuseSpace.UnitTests.csproj --configuration Release \
       --no-restore --filter FullyQualifiedName~DraftOutputPostgresTests
     unset MUSESPACE_TEST_DB
