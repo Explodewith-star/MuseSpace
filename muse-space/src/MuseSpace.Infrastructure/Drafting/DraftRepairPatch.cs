@@ -1,11 +1,28 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using MuseSpace.Infrastructure.Jobs.Internal;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
 /// <summary>Resolve all literal anchors against one immutable source before changing any text.</summary>
-public static class DraftRepairPatch
+public static partial class DraftRepairPatch
 {
+    [GeneratedRegex(@"[。！？；，、：][，、；：]|[。！？][。]")]
+    private static partial Regex BrokenJoin();
+
+    private static bool HasNewArtifact(string source, string result)
+    {
+        if (BrokenJoin().Count(result) > BrokenJoin().Count(source)) return true;
+        // Identical dialogue can be deliberate. Check adjacent long narration only.
+        static int RepeatedLines(string text)
+        {
+            var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return lines.Zip(lines.Skip(1)).Count(p => p.First.Length >= 18 && p.First == p.Second
+                && p.First.IndexOfAny(['“', '「', '"']) < 0);
+        }
+        return RepeatedLines(result) > RepeatedLines(source);
+    }
+
     private sealed record Edit(string? Before, string? After);
     private sealed record Patch(List<Edit?>? Edits);
 
@@ -38,6 +55,9 @@ public static class DraftRepairPatch
             offset = end;
         }
         text.Append(source, offset, source.Length - offset);
-        return text.ToString() == source ? (null, "修复未改变原稿。") : (text.ToString(), null);
+        var updated = text.ToString();
+        if (updated == source) return (null, "修复未改变原稿。");
+        if (HasNewArtifact(source, updated)) return (null, "修复引入了异常标点或重复段落。");
+        return (updated, null);
     }
 }

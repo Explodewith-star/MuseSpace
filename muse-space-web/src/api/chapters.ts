@@ -173,7 +173,7 @@ export interface ChapterDraftTrace {
     status: string
     overallScore?: number
     scores: { dimension: string; score: number; blocking: boolean; evidence?: string }[]
-    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean; finding?: string; reason?: string }[]
+    mustInclude: { index: number; met: boolean | null; evidenceFound: boolean; evidence?: string; evidenceExcerpts?: string[]; requirement?: string; literalMatched?: boolean; finding?: string; reason?: string; quotesRestored?: boolean }[]
     evidence?: string
     repairInstruction?: string
     systemPrompt: string

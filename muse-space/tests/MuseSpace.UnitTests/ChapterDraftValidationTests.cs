@@ -733,6 +733,36 @@ public sealed class ChapterDraftValidationTests
         Assert.Empty(context.Trace.Reviews);
     }
 
+    [Fact]
+    public async Task RestoreOnlyUnambiguousQuotationMarksWithoutRelaxingAuthorLiterals()
+    {
+        const string draft = "她说：“再见。”";
+        var reply = ReviewForFirstPoint("""["\"再见。\""]""");
+        var judge = new SemanticJudge(new ScriptedClient(reply, reply, reply), NullLogger<SemanticJudge>.Instance);
+        var exact = new ChapterContract { MustIncludePoints = ["【逐字】\"再见。\""] };
+        var verdict = await judge.JudgeAsync(exact, draft, default);
+        var point = Assert.Single(verdict.MustIncludeChecks);
+        Assert.True(point.EvidenceFound);
+        Assert.True(point.QuotesRestored);
+        Assert.Equal("“再见。”", point.Evidence);
+        Assert.False(point.LiteralMatched);
+        Assert.False(verdict.Passed);
+        var ambiguous = await judge.JudgeAsync(exact, draft + draft, default);
+        Assert.True(ambiguous.ReviewUnavailable);
+        Assert.False(Assert.Single(ambiguous.MustIncludeChecks).QuotesRestored);
+    }
+
+    [Fact]
+    public void RepairRejectsMalformedJoinsAndDuplicatedNarration()
+    {
+        const string original = "他回过头，雨停了。";
+        var bad = DraftRepairPatch.Apply(original, """{"edits":[{"before":"他回过头","after":"他看见窗外。"}]}""");
+        Assert.Null(bad.Text);
+        const string sentence = "老旧的渡船沉入了河心，暮色顺着两岸的石阶爬了上来。";
+        var patch = System.Text.Json.JsonSerializer.Serialize(new { edits = new[] { new { before = "雨停。", after = sentence } } });
+        Assert.Null(DraftRepairPatch.Apply("雨停。\n\n" + sentence, patch).Text);
+    }
+
     private sealed class ScriptedClient(params string[] responses) : ILlmClient
     {
         private readonly Queue<string> _responses = new(responses);

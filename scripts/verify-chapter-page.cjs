@@ -88,6 +88,8 @@ async function verify() {
     await mode.selectOption({ label: '章末逐字' })
     await point.fill('最后一盏灯熄灭了。')
     await save.click()
+    // The unsent point enters the edit list synchronously. Wait for the PUT to finish.
+    await edit.waitFor()
     await plan.getByText('【章末逐字】最后一盏灯熄灭了。', { exact: true }).waitFor()
     await page.reload()
     await plan.getByText('【章末逐字】最后一盏灯熄灭了。', { exact: true }).waitFor()

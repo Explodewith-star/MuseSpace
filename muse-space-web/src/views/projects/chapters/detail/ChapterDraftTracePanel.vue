@@ -390,6 +390,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
                 {{ trace.contract?.mustIncludePoints?.[point.index - 1] ?? `要点 ${point.index}` }}
                 · {{ point.met == null ? (point.finding === 'uncertain' ? '证据有歧义' : '缺少可核验结论') : !point.met ? (point.finding === 'contradicted' ? '评审判定原文矛盾' : '评审判定未落实') : point.evidenceFound ? '模型判定已落实，记录显示引文通过' : '评审判定已落实，原文证据无法定位' }}
                 <p v-if="point.reason">评审依据 · {{ point.reason }}</p>
+                <p v-if="point.quotesRestored">评审摘录使用了直引号，下方按唯一匹配位置显示正文原句。</p>
                 <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
                 <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">
                   <blockquote v-if="textFor(review.round)?.includes(excerpt) && (!review.textHash || review.textHash === hashes[review.round])">
