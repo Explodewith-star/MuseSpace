@@ -35,6 +35,52 @@ public sealed partial class ChapterDraftValidationTests
         if (expected is null) Assert.Equal("MODEL_FORMAT", ctx.FailureCode);
     }
 
+    [Fact]
+    public async Task ProductRepairTargetsOnlyFailedPlanIndexesWithoutPrivateEvidence()
+    {
+        var raw = ReviewForFirstPoint("""["她点灯"]""").Replace("}]}",
+            """},{"index":2,"basis":"direct","finding":"missing","reason":"评审私有线索","evidence":[]}]}""");
+        var client = new ScriptedClient(raw, """{"edits":[]}""");
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        var ctx = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+                MustIncludePoints = ["她点灯", "她走到窗边"] },
+            DraftText = "她点灯。"
+        };
+        Assert.True(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx, default));
+        await new TargetedRepairStep(client, judge, NullLogger<TargetedRepairStep>.Instance).ExecuteAsync(ctx, default);
+        Assert.Equal(2, client.Prompts.Count);
+        var prompt = client.Prompts.Last();
+        Assert.DoesNotContain("评审私有线索", prompt);
+        Assert.Contains("待修复要点编号：2。", prompt);
+        Assert.Contains("2. 她走到窗边", prompt);
+    }
+
+    [Fact]
+    public async Task ProductNextRepairReplacesPreviousIndexes()
+    {
+        var missingSecond = ReviewForFirstPoint("""["她点灯"]""").Replace("}]}",
+            """},{"index":2,"basis":"direct","finding":"missing","reason":"未写","evidence":[]}]}""");
+        var missingFirst = ReviewForFirstPoint("[]").Replace("supported", "missing").Replace("}]}",
+            """},{"index":2,"basis":"direct","finding":"supported","reason":"符合","evidence":["她走到窗边"]}]}""");
+        var client = new ScriptedClient(missingSecond,
+            """{"edits":[{"before":"她点灯。","after":"她走到窗边。"}]}""", missingFirst, """{"edits":[]}""");
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        var ctx = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+                MustIncludePoints = ["她点灯", "她走到窗边"] },
+            DraftText = "她点灯。" + new string('风', 1700), MaxRepairRounds = 2
+        };
+        Assert.True(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx, default));
+        await new TargetedRepairStep(client, judge, NullLogger<TargetedRepairStep>.Instance).ExecuteAsync(ctx, default);
+        Assert.Equal(4, client.Prompts.Count);
+        Assert.Contains("待修复要点编号：2。", client.Prompts[1]);
+        Assert.Contains("待修复要点编号：1。", client.Prompts[3]);
+        Assert.DoesNotContain("待修复要点编号：2。", client.Prompts[3]);
+    }
+
     [Theory]
     [InlineData("杜青坐下了。", false)]
     [InlineData("杜青的小名叫云松。", true)]
@@ -98,6 +144,7 @@ public sealed partial class ChapterDraftValidationTests
                 string.Join("。", quotes), default);
         Assert.Equal(pass, verdict.Passed);
         Assert.All(client.Prompts, p => Assert.Contains("第 1 项必须使用 basis=balance", p));
+        if (!pass) Assert.Contains("四段独立引文", client.Prompts.Last());
     }
 
     [Theory]

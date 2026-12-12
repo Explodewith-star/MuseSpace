@@ -46,6 +46,7 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
         {
             // 可修复范围 → 交给 TargetedRepairStep 处理
             context.RepairDimensions = verdict.BlockingDimensions;
+            context.RepairPointIndexes = verdict.RepairIndexes();
             context.ValidationIssues.Add($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim());
             context.State = DraftState.Repairing;
             context.RequiresReview = true;

@@ -55,7 +55,13 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             }).OfType<string>();
             return "对照作者允许的言行，限于原稿中的局部偏差。" + string.Join("。", issues);
         }
-        var instruction = Instruction(context.ValidationIssues.LastOrDefault(), context.RepairDimensions);
+        string Focus(string? raw)
+        {
+            var indexes = context.RepairPointIndexes.Where(i => i >= 1 && i <= contract.MustIncludePoints.Count).Distinct().ToArray();
+            return indexes.Length == 0 ? raw ?? "" :
+                $"{raw}\n待修复要点编号：{string.Join("、", indexes)}。请逐一补足这些编号的缺项，保留已成立的其他动作和结果。";
+        }
+        var instruction = Focus(Instruction(context.ValidationIssues.LastOrDefault(), context.RepairDimensions));
         var failureReason = "草稿修复后仍未通过章节计划校验";
         var reviewUnavailable = false;
 
@@ -72,7 +78,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 {contract.PlanSummary}
                 {contract.Conflict}
                 {contract.EmotionCurve}
-                {string.Join("\n", contract.MustIncludePoints.Select(AuthorRequirement.ForWriter))}
+                {string.Join("\n", contract.MustIncludePoints.Select((point, i) => $"{i + 1}. {AuthorRequirement.ForWriter(point)}"))}
 
                 ## 本章边界
                 {context.PromptVariables.GetValueOrDefault("chapter_boundary", contract.BoundaryInstruction)}
@@ -119,7 +125,8 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             failureReason = verdict.ViolationEvidence ?? failureReason;
             reviewUnavailable = verdict.ReviewUnavailable;
             if (reviewUnavailable) break;
-            instruction = Instruction($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim(), verdict.BlockingDimensions);
+            context.RepairPointIndexes = verdict.RepairIndexes();
+            instruction = Focus(Instruction($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim(), verdict.BlockingDimensions));
         }
 
         context.RequiresReview = true;

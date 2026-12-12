@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "P0-2 第三轮实测未通过，v14 待复验",
+  "stage": "P0-2 第四轮实测未通过，v15 待复验",
   "goal": "核实真实评审、生成及作者通过界面处理证据的体验",
   "branch": "codex/chapter-generation-phase2",
   "base": "39dbf8d0eb563ec56525ed5e0c27d1a06b9248c3",
   "updated": "2026-12-12",
   "record": "AI协作/05-任务记录/进行中/GEN-P2-P0-2.md",
-  "verification": "64abf7a CI 48982332192 已核对。历史修复通过，真实续写可存稿但质量未过。",
-  "next": "核对 v14 CI，隔离复测原计划，核账并更新验收报告。",
+  "verification": "ced27c5 CI 48983069692 已通过。复验三次仍无可自动采纳的第一章。",
+  "next": "查 v15 CI 后隔离复验同一章三次和第二章，对照修复、续写、日志及数据库。",
   "exceptions": {}
 }

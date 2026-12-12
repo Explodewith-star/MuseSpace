@@ -56,6 +56,7 @@ public sealed class DraftPipelineContext
     public Dictionary<string, string> OriginalEvidence { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<Guid> OriginalFactIds { get; } = [];
     public List<string> ReviewOnlyConstraints { get; } = [];
+    public IReadOnlyList<int> RepairPointIndexes { get; set; } = [];
     public IReadOnlyList<string> RepairDimensions { get; set; } = [];
     public string? RepairContext { get; set; }
 

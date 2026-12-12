@@ -65,6 +65,8 @@ public sealed partial class SemanticJudge
         var guidance = string.Join("\n", EvidenceInstructions(contract.MustIncludePoints, unresolved));
         foreach (var point in first.MustIncludeChecks.Where(p => unresolved.Contains(p.Index)))
         {
+            if (DraftQuantityCheck.ExpectedAfterReturn(contract.MustIncludePoints[point.Index - 1]) is not null)
+                guidance += $"\n第 {point.Index} 项若只有一次离场、一次返回，必须有四段独立引文：①离场之前的总人数 ②离开的动作 ③重新进入的动作 ④回到场内后的总人数。第③段不能省略，不能用人数变少替代动作。若还有其他出入或死亡，逐次增加相应事件和引文。";
             // Retry with a program diagnosis only. Do not reissue arbitrary model rationale as instructions.
             if (point.Finding == "uncertain" && point.Reason != point.ModelReason
                 && point.Reason is { Length: > 0 and <= 100 } reason && !reason.Contains('「'))
@@ -87,8 +89,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v14+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v14+disclosure-v2" : "evidence-v14"));
+                    ? "evidence-v15+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v15+disclosure-v2" : "evidence-v15"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
