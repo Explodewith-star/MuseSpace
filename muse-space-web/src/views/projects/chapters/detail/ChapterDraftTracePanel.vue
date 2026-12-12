@@ -205,8 +205,15 @@ watch(() => props.requestedId, async id => {
 }, { immediate: true })
 watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.latestTask?.postProcessingPending,
   () => props.currentId], (values, old) => {
+  // Follow the default task across retries, including while the panel is closed.
+  const wasDefault = selected.value === (old[3] || old[0])
+  if (wasDefault && !props.requestedId && !filter.value && !pageOffset.value &&
+    (values[3] || values[0]) !== (old[3] || old[0])) {
+    if (expanded.value) return focusTask()
+    selected.value = ''
+    return
+  }
   if (!expanded.value) return
-  if (values[3] !== old[3] && selected.value === old[3] && !filter.value) return focusTask()
   if (!pageOffset.value) void loadRuns()
   if (selected.value === props.latestTask?.id) void loadDetails()
 })

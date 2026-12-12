@@ -58,6 +58,16 @@ internal static partial class DraftActionCheck
             return null;
         }
 
+        if (AuthorRequirement.RetryVerb(point) is { } verb)
+        {
+            if (quotes.Count != 2 || !SemanticJudge.LocateExcerpts(draft, quotes))
+                return "请按先后分别引用第一次未遂与第二次成功的动作。";
+            var last = WithLead(draft, quotes[^1]);
+            var action = last.LastIndexOf(verb, StringComparison.Ordinal);
+            if (action >= 0 && NotCompleted().IsMatch(last[..action]))
+                return "末段引文仍是未遂动作，请核对第二次是否成功。";
+        }
+
         var group = WholeGroup().Match(point);
         if (group.Success && !PartialGroup().IsMatch(point) && quotes.SelectMany(q => WithLead(draft, q).Split('，', '。', '；', '！', '\n')).Any(q =>
             q.Contains(group.Groups["move"].Value, StringComparison.Ordinal) && PartialGroup().IsMatch(q)))

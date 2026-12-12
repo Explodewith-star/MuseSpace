@@ -38,10 +38,27 @@ internal static partial class DraftQuantityCheck
     [GeneratedRegex(@"(?:里|内|场上|在场|现场|此处)[，, ]{0,2}(?:还剩|只剩|剩下|余下|仅余|仅剩)")]
     private static partial Regex LocalScope();
 
-    public static bool RequiresBalance(IReadOnlyList<string> points, int index) =>
-        RemainingAlive().IsMatch(points[index]) && points.Take(index).Any(p => InitialCount().IsMatch(p));
+    // Only bind a requested total when the same point specifies movement and a final local count.
+    [GeneratedRegex(@"(?:走出|离开|出门|离场|出去)[^。！？]{0,24}(?:回到|回来|回屋|返回|折返|重返)[^。！？]{0,12}(?:最后|最终|章末|结尾)[^。！？]{0,12}(?:里|内|在场|现场|场上)[^。！？\d零一二两三四五六七八九十百]{0,32}(?<n>[零一二两三四五六七八九十百\d]+)(?:个|名|位)?人[。！]?$")]
+    private static partial Regex RoundTrip();
 
-    public static bool RequiresLocalScope(string point) => LocalScope().IsMatch(point);
+    public static int? ExpectedAfterReturn(string point) =>
+        AuthorRequirement.Parse(point) is null && RoundTrip().Match(point.Trim()) is { Success: true } match
+            ? Value(match.Groups["n"].Value) : null;
+
+    [GeneratedRegex(@"(?:里|内|在场|现场|场上)(?:还|仍|还是|仍然)?(?:只有|只剩|仅有|仅剩)(?:了)?(?:他|她|我)?(?<n>[零一二两三四五六七八九十百\d]+)(?:个|名|位)?人[。！]?$")]
+    private static partial Regex ExclusiveCount();
+
+    public static bool HasCounterexample(string text, IReadOnlyList<string> quotes, int expected) =>
+        quotes.Count > 0 && quotes[^1].Length <= 200 && ExclusiveCount().Match(quotes[^1]) is { Success: true } count
+        && Value(count.Groups["n"].Value) is int n && n != expected
+        && text.IndexOf(quotes[^1], StringComparison.Ordinal) == text.LastIndexOf(quotes[^1], StringComparison.Ordinal)
+        && text.TrimEnd().TrimEnd('。', '！').EndsWith(quotes[^1].TrimEnd('。', '！'), StringComparison.Ordinal);
+
+    public static bool RequiresBalance(IReadOnlyList<string> points, int index) =>
+        ExpectedAfterReturn(points[index]) is not null || RemainingAlive().IsMatch(points[index]) && points.Take(index).Any(p => InitialCount().IsMatch(p));
+
+    public static bool RequiresLocalScope(string point) => ExpectedAfterReturn(point) is not null || LocalScope().IsMatch(point);
 
     // Track only explicit, short participant events. Never resolve pronouns by guessing.
     [GeneratedRegex(@"^(?<who>[\p{IsCJKUnifiedIdeographs}]{1,4}?)(?:又|再次|已经|已)?(?:(?<death>死亡|死去|死了|身亡|丧生)|(?<exit>离开|离场|出门|走出|出屋|退场)|(?<enter>进门|进屋|回屋|返回|回来|折返|入场))(?:了)?[。！]?$")]
@@ -70,7 +87,7 @@ internal static partial class DraftQuantityCheck
 
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
-    public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired,
+    public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired, int? expectedAfterReturn,
         IReadOnlyList<string> evidence, out string? calculation)
     {
         calculation = null;
@@ -110,6 +127,7 @@ internal static partial class DraftQuantityCheck
         int deaths = 0, exits = 0, entries = 0;
         var states = new Dictionary<string, string>(StringComparer.Ordinal);
         var eventIndex = 0;
+        var returnedAfterExit = false;
         foreach (var change in events.EnumerateArray())
         {
             var type = change.ValueKind == JsonValueKind.String ? change.GetString() : null;
@@ -120,7 +138,7 @@ internal static partial class DraftQuantityCheck
             {
                 case "death": deaths++; remaining--; break;
                 case "exit": exits++; if (local) remaining--; break;
-                case "enter": entries++; if (local) remaining++; break;
+                case "enter": returnedAfterExit |= exits > 0; entries++; if (local) remaining++; break;
                 default: return $"第 {deaths + exits + entries + 1} 个人数变化未标明死亡、离场或进入。";
             }
             if (remaining < 0) return "按所引事件计算人数已小于零，请检查人员是否重复统计。";
@@ -140,6 +158,11 @@ internal static partial class DraftQuantityCheck
                 if (states.ContainsKey(person))
                     return $"人数引文 {i} 与 {i + 1} 之间另有「{clause.Groups["clause"].Value}」，请复核有无遗漏事件。";
             }
+        }
+        if (expectedAfterReturn is int expected)
+        {
+            if (!returnedAfterExit) return "未按计划顺序列出离开和返回，请核对出入事件。";
+            if (end != expected) return $"计划要求返回后场内 {expected} 人，末尾引文为 {end} 人，请核对最后时点。";
         }
         var group = local ? "场内存活" : "全组存活";
         calculation = $"起始 {start} 人，死亡 {deaths}，离场 {exits}，进入 {entries}，{group}应为 {remaining} 人。";

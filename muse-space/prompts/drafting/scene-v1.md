@@ -113,6 +113,7 @@ Reference strength: {{reference_strength}}
 {{plan_summary}}
 
 **Must-Hit Points:**
+逐项落实为场景里的事实。姓名与别名的关系要让读者自然辨认，明确动作主体和物件的指定特征。写完默查出入、物件位置和动作先后，保留必要的因果，不为解释要点另编身世。不要输出检查过程。
 {{must_include_points}}
 
 **Chapter Boundary:**

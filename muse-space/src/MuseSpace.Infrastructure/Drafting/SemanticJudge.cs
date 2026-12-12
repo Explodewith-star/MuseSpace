@@ -62,8 +62,9 @@ public sealed partial class SemanticJudge
         if (first.Scores.Count == 0 || original is null)
             return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
 
-        var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。请保留原文中的执行者、动作方向、否定或数量限定和中间返场。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。";
-        var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n" + scope,
+        var guidance = string.Join("\n", EvidenceInstructions(contract.MustIncludePoints, unresolved));
+        var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。请保留原文中的执行者、动作方向、否定或数量限定和中间返场。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。\n{guidance}";
+        var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n仅复核证据。不要重评其他要点。",
             userPrompt + "\n" + scope, draftContext, 2, ct, original, unresolved);
         // An unusable retry is recorded separately. It cannot erase an earlier finding or authorize a rewrite.
         return retry.Scores.Count == 0 ? first : retry;
@@ -79,8 +80,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v11+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v11+disclosure-v2" : "evidence-v11"));
+                    ? "evidence-v12+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v12+disclosure-v2" : "evidence-v12"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -231,15 +232,18 @@ public sealed partial class SemanticJudge
         return string.Join("\n", parts);
     }
 
-    private static IEnumerable<string> EvidenceInstructions(IReadOnlyList<string> points)
+    private static IEnumerable<string> EvidenceInstructions(IReadOnlyList<string> points, int[]? indexes = null)
     {
         for (var i = 0; i < points.Count; i++)
         {
+            if (indexes is not null && !indexes.Contains(i + 1)) continue;
             if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
                 yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。尽量引出首个动作的实际执行者，要求返场时须引用返回动作。不能从结果或身份倒推手段。";
+            if (AuthorRequirement.RetryVerb(points[i]) is { } verb)
+                yield return $"第 {i + 1} 项使用 basis=direct，不用 sequence。按序仅摘录先失手、后真正「{verb}」两段原文，保留执行者。核实物体运动状态，落定后捡回不能证明在掉落时接住。缺第二次动作判 missing。";
             if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
             var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
-            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。未能对账时给 uncertain。";
+            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。必须从首次出入之前开始，不能把离场后余数当起点。结局明确冲突时判 contradicted 并引含地点和人数的末句。无确证又无法对账才给 uncertain。";
         }
     }
 
@@ -457,12 +461,18 @@ public sealed partial class SemanticJudge
                     uncertainty = CheckSequence(check, prefix, draftText, excerpts, out var proof);
                     if (proof is not null) reason = $"{reason} {proof}";
                 }
-                else if (basis == "balance"
-                    || DraftQuantityCheck.RequiresBalance(points, number - 1))
+                else if (basis == "balance" || DraftQuantityCheck.RequiresBalance(points, number - 1))
                 {
-                    uncertainty = DraftQuantityCheck.CheckBalance(check, draftText, names,
-                        DraftQuantityCheck.RequiresLocalScope(points[number - 1]), excerpts, out var calculation);
-                    if (calculation is not null && uncertainty is null) reason = $"{reason} {calculation}";
+                    var point = points[number - 1];
+                    var expected = DraftQuantityCheck.ExpectedAfterReturn(point);
+                    // A located, explicit contrary count can refute the requested ending independently.
+                    if (!(met == false && finding == "contradicted" && expected is int target
+                        && DraftQuantityCheck.HasCounterexample(draftText, excerpts, target)))
+                    {
+                        uncertainty = DraftQuantityCheck.CheckBalance(check, draftText, names,
+                            DraftQuantityCheck.RequiresLocalScope(point), expected, excerpts, out var calculation);
+                        if (calculation is not null && uncertainty is null) reason = $"{reason} {calculation}";
+                    }
                 }
                 else if (met == true && basis == "method")
                 {
@@ -565,7 +575,7 @@ public sealed partial class SemanticJudge
         return fragments.Select(fragment => fragment.Trim()).ToArray();
     }
 
-    private static bool LocateExcerpts(string text, IReadOnlyList<string> excerpts)
+    internal static bool LocateExcerpts(string text, IReadOnlyList<string> excerpts)
     {
         if (excerpts.Count == 0) return false;
         var offset = 0;
