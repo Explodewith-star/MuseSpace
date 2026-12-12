@@ -392,6 +392,40 @@ public sealed class ChapterDraftValidationTests
         Assert.Equal(!pass, verdict.ReviewUnavailable);
     }
 
+    [Theory]
+    [InlineData("direct", "推车", "离开", false)]
+    [InlineData("sequence", "推车", "离开", true)]
+    [InlineData("sequence", "停车", "离开", false)]
+    [InlineData("sequence", "离开", "推车", false)]
+    [InlineData("sequence", "推车", "", false)]
+    public async Task ConsecutiveActionsNeedTwoOrderedQuotes(string basis, string action, string then, bool pass)
+    {
+        var reply = ReviewForFirstPoint("""["他推车上了坡","他转身离开"]""")
+            .Replace("\"basis\":\"direct\"", $"\"basis\":\"{basis}\",\"action\":\"{action}\",\"then\":\"{then}\"");
+        var llm = new ScriptedClient(reply, reply);
+        var verdict = await new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["推车上坡后离开"] },
+                "他推车上了坡，停车锁好。他转身离开。", default);
+        Assert.Equal(pass, verdict.Passed);
+        Assert.Equal(!pass, verdict.ReviewUnavailable);
+        Assert.Contains("第 1 项要核对连续动作", llm.Prompts.First());
+        if (!pass) Assert.Contains("无法核验的要点编号为 1", llm.Prompts.Last());
+    }
+
+    [Theory]
+    [InlineData("【逐字】推车上坡后离开")]
+    [InlineData("他在午后离开")]
+    [InlineData("之后离开")]
+    public async Task LiteralAndTimeReferencesDoNotDemandSeparateActions(string point)
+    {
+        var prose = point.Replace("【逐字】", "");
+        var client = new ScriptedClient(ReviewForFirstPoint($"[\"{prose}\"]"));
+        var result = await new SemanticJudge(client, NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = [point] }, prose, default);
+        Assert.True(result.Passed);
+        Assert.DoesNotContain("要核对连续动作", Assert.Single(client.Prompts));
+    }
+
     private static string ReviewForFirstPoint(string evidence) => $$"""
         {"scores":{"goal_adherence":0.9,"character_fidelity":0.9,"temporal_boundary":0.9,"continuity":0.9,"reveal_compliance":0.9},
          "must_include_checks":[{"index":1,"basis":"direct","finding":"supported","reason":"与原文一致","evidence":{{evidence}}}]}

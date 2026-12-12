@@ -45,8 +45,10 @@ internal static partial class DraftQuantityCheck
 
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
-    public static string? CheckBalance(JsonElement point, string text, bool localRequired, out List<string> anchors)
+    public static string? CheckBalance(JsonElement point, string text, bool localRequired,
+        out List<string> anchors, out string? calculation)
     {
+        calculation = null;
         const string invalid = "人数变化缺少唯一、按序的计数或事件原文，请核对统计对象。";
         anchors = [];
         if (!point.TryGetProperty("balance", out var balance) || balance.ValueKind != JsonValueKind.Object
@@ -83,22 +85,24 @@ internal static partial class DraftQuantityCheck
 
         if (Count("start") is not int start) return invalid;
         long remaining = start;
+        int deaths = 0, exits = 0, entries = 0;
         foreach (var change in events.EnumerateArray())
         {
             if (!Locate(Field(change, "quote"))) return invalid;
             switch (Field(change, "kind"))
             {
-                case "death": remaining--; break;
-                case "exit": if (local) remaining--; break;
-                case "enter": if (local) remaining++; break;
+                case "death": deaths++; remaining--; break;
+                case "exit": exits++; if (local) remaining--; break;
+                case "enter": entries++; if (local) remaining++; break;
                 default: return invalid;
             }
             if (remaining < 0) return invalid;
         }
         if (Count("end") is not int end) return invalid;
-        if (remaining == end) return null;
         var group = local ? "场内存活" : "全组存活";
-        return $"按所引事件从 {start} 人推算，{group}应为 {remaining} 人，结尾写为 {end} 人。请核对成员、出入和统计时点。";
+        calculation = $"起始 {start} 人，死亡 {deaths}，离场 {exits}，进入 {entries}，{group} {remaining} 人。";
+        if (remaining == end) return null;
+        return $"{calculation}按所引事件推算，{group}应为 {remaining} 人，结尾写为 {end} 人。请核对成员、出入和统计时点。";
     }
 
     public static IEnumerable<string> Conflicts(JsonElement review, string text)
