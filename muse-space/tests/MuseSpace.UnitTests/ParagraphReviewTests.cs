@@ -16,7 +16,20 @@ public sealed partial class ChapterDraftValidationTests
     private const string WrongActor = "阿远推开木门。";
     private const string UnrelatedEdit = """{"edits":[{"before":"船靠岸了。","after":"渡船靠岸了。"}]}""";
 
+    [Fact]
+    public void RejectMixedDuplicateNumeralsInRepair()
+    {
+        var patch = JsonSerializer.Serialize(new { edits = new[] { new { before = "剩两人", after = "剩两2人" } } });
+        Assert.Null(DraftRepairPatch.Apply("店里只剩两人。",patch).Text);
+    }
+
     [Theory]
+    [InlineData("小姚打开木门", "小唐出去了。他推开木门。", "他推开木门", null, false)]
+    [InlineData("小姚打开木门", "小唐走到门口，拉开门闩，木门朝外推开，人跨出去。", "拉开门闩，木门朝外推开，人跨出去", null, false)]
+    [InlineData("小姚打开木门", "木门上了锁。小姚打开了门。", "小姚打开了门", null, false)]
+    [InlineData("小姚打开木门", "小姚把木门朝外推开。", "小姚把木门朝外推开", null, true)]
+    [InlineData("小姚打开木门", "小唐把木门朝外推开。", "小唐把木门朝外推开", null, false)]
+    [InlineData("小姚打开木门", "木门被小姚推开。", "木门被小姚推开", null, true)]
     [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏停在桌上。小姚拾起来又抛出，第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", false)]
     [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏沿着桌边滚动，她第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", true)]
     [InlineData("小姚打开木门", "小姚打开了门。", "小姚打开了门", null, false)]
@@ -164,14 +177,18 @@ public sealed partial class ChapterDraftValidationTests
     public async Task ScenePlanningUsesOnlyWriterInputAndCoversOnce(string indexes,bool valid)
     {
         var ctx = Sample();
-        ctx.RenderedUserPrompt = "写手材料";
+        ctx.RenderedUserPrompt = "写手模板要求输出 scene_text";
         ctx.RenderedSystemPrompt = "写作";
         var client = new ScriptedClient("""{"motive":"迟疑","beats":[{"turn":"抉择","points":POINTS},{"turn":"代价","points":[]}],"consequence":"决定"}""".Replace("POINTS",indexes));
         Assert.False(new ScenePlanStep(new ConfigurationBuilder().Build(),client,new TestTokenCount()).ShouldExecute(ctx));
         var step = new ScenePlanStep(Flags(),client,new TestTokenCount());
         Assert.True(step.ShouldExecute(ctx));
         Assert.Equal(valid, await step.ExecuteAsync(ctx,default));
-        Assert.Equal("写手材料",Assert.Single(client.Prompts));
+        var input = Assert.Single(client.Prompts);
+        Assert.Contains("可公开背景",input);
+        Assert.Contains("1. 阿青打开木门",input);
+        Assert.DoesNotContain("scene_text",input);
+        Assert.DoesNotContain("绝密线索",input);
         Assert.Equal(valid,ctx.RenderedUserPrompt.Contains("阿青打开木门"));
     }
 }

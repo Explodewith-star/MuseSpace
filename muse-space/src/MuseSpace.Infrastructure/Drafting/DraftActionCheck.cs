@@ -137,8 +137,8 @@ internal static partial class DraftActionCheck
         var target = plan.Groups["target"].Value;
         if (target.Length > 1 && target[0] == '了') target = target[1..];
         if (NotCompleted().IsMatch(who)) return null;
-        if (requiredVerb == "打开" && target.Length > 1 && !draft.Contains(target, StringComparison.Ordinal))
-            return "未找到指定物件的完整特征，请复核材质和动作对象。";
+        var opening = requiredVerb == "打开" && target[^1] is '门' or '窗' or '盖' or '箱' or '盒';
+        var bound = false;
         var opposite = requiredVerb[1] switch
         {
             '进' or '入' => "出", '出' => "进入", '上' => "下", '下' => "上", _ => ""
@@ -149,7 +149,7 @@ internal static partial class DraftActionCheck
             var unique = start >= 0 && start == draft.LastIndexOf(quote, StringComparison.Ordinal);
             var verb = requiredVerb;
             var span = WithLead(draft, quote);
-            if (requiredVerb == "打开" && target[^1] is '门' or '窗' or '盖' or '箱' or '盒')
+            if (opening)
             {
                 // Bind the equivalent verb to the same object before checking actor and polarity.
                 var action = OpeningOrClosing().Matches(span).LastOrDefault(m =>
@@ -185,6 +185,29 @@ internal static partial class DraftActionCheck
                 var index = c.IndexOf(verb, StringComparison.Ordinal);
                 return index >= 0 && c[(index + verb.Length)..].Contains(target, StringComparison.Ordinal);
             });
+            if (opening && clause is null)
+            {
+                // For object-first phrases, require an explicit 把/将/被 subject in the same clause.
+                // An inanimate subject and another person's latch action don't prove who moved the door.
+                foreach (var part in clauses.Where(c => c.Contains(target, StringComparison.Ordinal)))
+                {
+                    var index = part.IndexOf(target, StringComparison.Ordinal);
+                    var rest = part[(index + target.Length)..];
+                    var move = OpeningOrClosing().Match(rest);
+                    if (!move.Success) continue;
+                    var leadIn = part[..index];
+                    var middle = rest[..move.Index];
+                    var performer = leadIn.EndsWith('把') || leadIn.EndsWith('将') ? leadIn[..^1]
+                        : middle.StartsWith('被') ? middle[1..] : "";
+                    var offset = spanStart + span.LastIndexOf(part, StringComparison.Ordinal);
+                    if (move.Value is not ("打开" or "推开" or "拉开" or "拽开" or "掀开" or "开启")
+                        || NotCompleted().IsMatch(middle) || names.Resolve(Adverb().Replace(performer, ""), offset) != names.Resolve(who, offset))
+                        return "物件在动作之前，未确认指定执行者实际打开，请补充主体和动作依据。";
+                    if (CheckCorrection(draft, offset + part.Length, who, performer, move.Value, target) is { } correction)
+                        return correction;
+                    bound = true;
+                }
+            }
             if (clause is null)
             {
                 if (opposite.Length > 0 && span.Contains(who, StringComparison.Ordinal)
@@ -194,6 +217,7 @@ internal static partial class DraftActionCheck
                 continue;
             }
 
+            bound = true;
             var at = spanStart + span.LastIndexOf(clause, StringComparison.Ordinal);
             var lead = clause[..clause.IndexOf(verb, StringComparison.Ordinal)];
             var subject = Adverb().Replace(lead, "");
@@ -214,6 +238,8 @@ internal static partial class DraftActionCheck
             if (OnBehalfOf().Match(subject) is { Success: true } delegation)
                 subject = delegation.Groups["actor"].Value;
             var same = names.Resolve(who, at) == names.Resolve(subject, at);
+            if (opening && !same && !subject.Contains(who, StringComparison.Ordinal))
+                return "开启动作缺少指定主体的明确依据，请补引姓名或已确认的别名。";
             if (!same && (subject.StartsWith(who + "的", StringComparison.Ordinal)
                 || (subject.Length is >= 2 and <= 6 && who.Length >= 2 && !subject.Contains(who, StringComparison.Ordinal)
                     && !who.Contains(subject, StringComparison.Ordinal) && SimpleAction().IsMatch(subject + verb + target))))
@@ -221,6 +247,6 @@ internal static partial class DraftActionCheck
             if (unique && CheckCorrection(draft, at + clause.Length, who, subject, verb, target) is { } reason)
                 return reason;
         }
-        return null;
+        return opening && !bound ? "未在同一动作找到指定物件的完整特征，请复核材质和动作对象。" : null;
     }
 }

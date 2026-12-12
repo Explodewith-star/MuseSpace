@@ -36,7 +36,10 @@ public sealed class ParagraphReviewStep(IConfiguration configuration, ILlmClient
         checked 逐一列出所有目标段号，含无问题的段。不得省略或用范围缩写。无问题用空 issues。
         conflict 仅限本段确实与编号必写项相反，必须带正确要点编号，quote 包括应修正的主体、动作和对象。
         不得因为一个段落未写全章要点就报错。跨段核对前因后果和时序，拾回再抛与同一运动中的补接不同。
-        确实存在关键事实冲突但涉及跨段或边界不明用 uncertain。一般审美问题用 style，二者 point 填 0。
+        先逐项在全篇找指定人物真正执行动作的原句。仅他人代做且全文无该人物执行时，定位代做的原句为 conflict。
+        全文缺项却无可改原句，交给整章审核，不猜测修改位置。不能根据局部摘录断定全章缺项。
+        仅有明确证据的重大跨段矛盾且无法定位单段时用 uncertain。文风问题用 style，二者 point 填 0。
+        合理省略和未说明的背景不是矛盾。不要把假想的后续设定或读者偏好当作硬约束。
         对重复前文、对白同质、解释代替行动、无依据推理、悬念与结尾给出最多两条具体文学建议，不强改风格。
         每条 quote 须为指定段中连续、逐字、唯一的原文（2至160字，不含段号），不得代写修改稿。
         """;
@@ -72,7 +75,7 @@ public sealed class ParagraphReviewStep(IConfiguration configuration, ILlmClient
                 必读要点：
                 {rules}
                 {context.RepairContext}
-                仅审核 P{cursor + 1} 至 P{end}，其余段只作衔接参考。
+                当前为{(cursor == 0 && end == lines.Length ? "完整正文" : "局部摘录")}，仅审核 P{cursor + 1} 至 P{end}，其余段只作衔接参考。
                 {excerpt}
                 """;
             if (calls >= 6 || prompt.Length > 32000) return Finish(false);

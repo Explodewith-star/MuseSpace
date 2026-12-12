@@ -9,7 +9,7 @@ namespace MuseSpace.Infrastructure.Drafting;
 /// <summary>Resolve all literal anchors against one immutable source before changing any text.</summary>
 public static partial class DraftRepairPatch
 {
-    [GeneratedRegex(@"[。！？；，、：][，、；：]|[。！？][。]")]
+    [GeneratedRegex(@"[。！？；，、：][，、；：]|[。！？][。]|[一二两三四五六七八九十][0-9](?=[人位名个])")]
     private static partial Regex BrokenJoin();
 
     private static bool HasNewArtifact(string source, string result)
