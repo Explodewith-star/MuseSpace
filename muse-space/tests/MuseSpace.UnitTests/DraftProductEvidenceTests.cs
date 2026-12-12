@@ -8,6 +8,18 @@ namespace MuseSpace.UnitTests;
 public sealed partial class ChapterDraftValidationTests
 {
     [Theory]
+    [InlineData("杜青推上木门，扣好门闩。", "杜青推上木门", false)]
+    [InlineData("杜青关上了木门。", "杜青关上了木门", false)]
+    [InlineData("沈云推开木门。", "沈云推开木门", false)]
+    [InlineData("沈云把手压上木门，用力一推。", "把手压上木门，用力一推", false)]
+    [InlineData("杜青没有推开木门。", "推开木门", false)]
+    [InlineData("杜青推开了走廊尽头的木门。", "杜青推开了走廊尽头的木门", true)]
+    [InlineData("杜青又名云松。云松拉开木门。", "云松拉开木门", true)]
+    [InlineData("杜青关上木门。杜青重新打开木门。", "杜青重新打开木门", true)]
+    public Task ProductOpeningNeedsDirectionAndActor(string text, string evidence, bool pass) =>
+        CheckActionProof("杜青打开木门", text, [evidence], pass);
+
+    [Theory]
     [InlineData("最后屋里只有她一个人", "contradicted", false)]
     [InlineData("最后屋里只有她一个人", "supported", null)]
     [InlineData("最后屋里只有她一个人", "uncertain", null)]

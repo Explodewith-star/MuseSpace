@@ -115,14 +115,17 @@ internal static partial class DraftActionCheck
     [GeneratedRegex(@"^(?<actor>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:替|帮|代替)[\p{IsCJKUnifiedIdeographs}]{2,4}$")]
     private static partial Regex OnBehalfOf();
 
+    [GeneratedRegex(@"(?:打开|推开|拉开|拽开|掀开|开启|关上|合上|推上|拉上|闭上|关好|关闭)")]
+    private static partial Regex OpeningOrClosing();
+
     private static string? CheckSimple(Match plan, string draft, IReadOnlyList<string> quotes, DraftNames names)
     {
         var who = plan.Groups["who"].Value;
-        var verb = plan.Groups["verb"].Value;
+        var requiredVerb = plan.Groups["verb"].Value;
         var target = plan.Groups["target"].Value;
         if (target.Length > 1 && target[0] == '了') target = target[1..];
         if (NotCompleted().IsMatch(who)) return null;
-        var opposite = verb[1] switch
+        var opposite = requiredVerb[1] switch
         {
             '进' or '入' => "出", '出' => "进入", '上' => "下", '下' => "上", _ => ""
         };
@@ -130,10 +133,26 @@ internal static partial class DraftActionCheck
         {
             var start = draft.IndexOf(quote, StringComparison.Ordinal);
             var unique = start >= 0 && start == draft.LastIndexOf(quote, StringComparison.Ordinal);
+            var verb = requiredVerb;
+            var span = WithLead(draft, quote);
+            if (requiredVerb == "打开" && target[^1] is '门' or '窗' or '盖' or '箱' or '盒')
+            {
+                // Bind the equivalent verb to the same object before checking actor and polarity.
+                var action = OpeningOrClosing().Matches(span).LastOrDefault(m =>
+                {
+                    var tail = span.AsSpan(m.Index + m.Length);
+                    var end = tail.IndexOfAny("，,。！；\n");
+                    return (end < 0 ? tail : tail[..end]).Contains(target, StringComparison.Ordinal);
+                });
+                if (action?.Value is "关上" or "合上" or "推上" or "拉上" or "闭上" or "关好" or "关闭")
+                    return "引文是关闭动作，请引用实际打开目标的原文。";
+                if (action is null && span.Contains(target, StringComparison.Ordinal)
+                    && (span.Contains('推') || span.Contains('拉')) && !span.Contains('开'))
+                    return "只有施力方向，未确认实际打开及执行者，请补充引文。";
+                if (action is not null) verb = action.Value;
+            }
             if (!unique && quote.Contains(verb, StringComparison.Ordinal) && !quote.Contains(who, StringComparison.Ordinal))
                 return "动作引文重复且未指明执行者，请补充可唯一定位的原文。";
-
-            var span = WithLead(draft, quote);
             var spanStart = start + quote.Length - span.Length;
             // A verb alone can hide a negation just before it. Restore nearby
             // context for conflict detection only, never as a model quotation.

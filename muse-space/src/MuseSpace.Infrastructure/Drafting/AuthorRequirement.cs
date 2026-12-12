@@ -37,16 +37,23 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
     internal static string? RetryVerb(string point) =>
         Parse(point) is null && RetryAction().Match(point) is { Success: true } match ? match.Groups["verb"].Value : null;
 
+    [GeneratedRegex(@"^[\p{IsCJKUnifiedIdeographs}]{1,6}打开了?[\p{IsCJKUnifiedIdeographs}]{0,9}[门窗盖箱盒][。！]?$")]
+    private static partial Regex Opening();
+
+    internal static bool IsOpening(string point) => Opening().IsMatch(point.Trim());
+
     public static string ForWriter(string point) => Parse(point) switch
     {
         { AtEnd: true } rule => $"正文必须以以下原文结束，保留标点，之后不再续写：{rule.Phrase}",
         { } rule => $"正文必须连续逐字包含以下原文，保留标点：{rule.Phrase}",
         _ when SequencePrefix(point) is { } prefix =>
             $"{point}（写清「{prefix}」的实际动作及结果，再写后续动作。人物惯常行为、身份称谓和使用后的工具不能代替指定动作。）",
+        _ when IsOpening(point) =>
+            $"{point}（让指定人物亲手完成开启。在同一句中写出人名、开启动作与物件。不要换人或写反方向。）",
         _ when RetryVerb(point) is { } verb =>
             $"{point}（分清第一次失手与第二次真正「{verb}」的时机和结果，写明同一执行者，勿以事后补救替代当时成功。）",
         _ when DraftQuantityCheck.ExpectedAfterReturn(point) is { } count =>
-            $"{point}（用自然叙述分别写明出入前场内总人数、谁离开、谁回来和结尾场内共{count}人。避免无关出入，前后人数和位置须相符。）",
+            $"{point}（安排四个可见的节拍。离开前先用一句环境描写明确场内共有几个人，接着写出谁走出去、谁走回来，最后用画面写清仍有{count}人在场。首尾都用中文数词加“人”，别用对话报数或仅用代词。）",
         _ => point
     };
 }

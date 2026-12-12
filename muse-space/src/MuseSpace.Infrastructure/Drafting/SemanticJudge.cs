@@ -63,6 +63,13 @@ public sealed partial class SemanticJudge
             return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
 
         var guidance = string.Join("\n", EvidenceInstructions(contract.MustIncludePoints, unresolved));
+        foreach (var point in first.MustIncludeChecks.Where(p => unresolved.Contains(p.Index)))
+        {
+            // Retry with a program diagnosis only. Do not reissue arbitrary model rationale as instructions.
+            if (point.Finding == "uncertain" && point.Reason != point.ModelReason
+                && point.Reason is { Length: > 0 and <= 100 } reason && !reason.Contains('「'))
+                guidance += $"\n第 {point.Index} 项上次校验提示：{reason}";
+        }
         var scope = $"仅复核证据。上次无法核验的要点编号为 {string.Join("、", unresolved)}。请保留原文中的执行者、动作方向、否定或数量限定和中间返场。只返回这些编号的 must_include_checks 数组（放在 JSON 对象中）。不要重评维度或其他要点。\n{guidance}";
         var retry = await JudgeAttemptAsync(contract, draftText, systemPrompt + "\n仅复核证据。不要重评其他要点。",
             userPrompt + "\n" + scope, draftContext, 2, ct, original, unresolved);
@@ -80,8 +87,8 @@ public sealed partial class SemanticJudge
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
                 ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
-                    ? "evidence-v12+disclosure-v1"
-                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v12+disclosure-v2" : "evidence-v12"));
+                    ? "evidence-v13+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v13+disclosure-v2" : "evidence-v13"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -239,11 +246,13 @@ public sealed partial class SemanticJudge
             if (indexes is not null && !indexes.Contains(i + 1)) continue;
             if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
                 yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。尽量引出首个动作的实际执行者，要求返场时须引用返回动作。不能从结果或身份倒推手段。";
+            if (AuthorRequirement.IsOpening(points[i]))
+                yield return $"第 {i + 1} 项核对谁打开了什么。引文带上真实执行者和开启动作。关闭、上闩、只解除门闩或他人推开均不能替代。缺证据时回查全文，确实未写则 missing。";
             if (AuthorRequirement.RetryVerb(points[i]) is { } verb)
                 yield return $"第 {i + 1} 项使用 basis=direct，不用 sequence。按序仅摘录先失手、后真正「{verb}」两段原文，保留执行者。核实物体运动状态，落定后捡回不能证明在掉落时接住。缺第二次动作判 missing。";
             if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
             var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
-            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。必须从首次出入之前开始，不能把离场后余数当起点。结局明确冲突时判 contradicted 并引含地点和人数的末句。无确证又无法对账才给 uncertain。";
+            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。必须从首次出入之前开始。首尾引文各含一个明确人数，截短到不含其他数字且全文唯一。找不到时请判 uncertain，不能把景物、声音、离场后余数当起点。不要把代词换成人名。结局明确冲突时判 contradicted 并引含地点和人数的末句。无确证又无法对账才给 uncertain。";
         }
     }
 
