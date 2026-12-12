@@ -46,63 +46,55 @@ internal static partial class DraftQuantityCheck
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
     public static string? CheckBalance(JsonElement point, string text, bool localRequired,
-        out List<string> anchors, out string? calculation)
+        IReadOnlyList<string> evidence, out string? calculation)
     {
         calculation = null;
-        const string invalid = "人数变化缺少唯一、按序的计数或事件原文，请核对统计对象。";
-        anchors = [];
-        if (!point.TryGetProperty("balance", out var balance) || balance.ValueKind != JsonValueKind.Object
-            || Field(balance, "scope") is not ("alive" or "alive_here")
-            || !balance.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array
-            || events.GetArrayLength() is < 1 or > 64)
-            return invalid;
-
-        var local = Field(balance, "scope") == "alive_here";
+        if (!point.TryGetProperty("scope", out var scope) || scope.ValueKind != JsonValueKind.String
+            || scope.GetString() is not ("alive" or "alive_here"))
+            return "人数核对缺少明确范围，请区分全组存活与场内存活。";
+        var local = scope.GetString() == "alive_here";
         if (localRequired && !local) return "要求核对场内活人，不能用全组幸存人数替代。";
-        var offset = 0;
-        var quotes = anchors;
-        static string? Field(JsonElement item, string key) =>
-            item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var field)
-            && field.ValueKind == JsonValueKind.String ? field.GetString()?.Trim() : null;
+        if (!point.TryGetProperty("changes", out var events) || events.ValueKind != JsonValueKind.Array
+            || events.GetArrayLength() is < 1 or > 64 || evidence.Count != events.GetArrayLength() + 2)
+            return "人数核对需要起始、每次变化和最后人数各一段原文，事件数与引文数量不符。";
 
-        bool Locate(string? quote)
+        // One ordered set of quotes is shared by the trace and the calculation.
+        var offset = 0;
+        for (var i = 0; i < evidence.Count; i++)
         {
-            if (quote is not { Length: >= 2 and <= 200 }) return false;
+            var quote = evidence[i];
+            if (quote.Length is < 2 or > 200) return $"人数引文 {i + 1} 长度不在 2 至 200 字符之间。";
             var pos = text.IndexOf(quote, StringComparison.Ordinal);
-            if (pos < offset || pos != text.LastIndexOf(quote, StringComparison.Ordinal)) return false;
+            if (pos < 0) return $"人数引文 {i + 1} 无法在原文定位。";
+            if (pos != text.LastIndexOf(quote, StringComparison.Ordinal)) return $"人数引文 {i + 1} 重复，请补充相邻文字。";
+            if (pos < offset) return $"人数引文 {i + 1} 与前一段重叠或顺序颠倒。";
             offset = pos + quote.Length;
-            quotes.Add(quote);
-            return true;
         }
 
-        int? Count(string key)
+        static int? Count(string quote)
         {
-            var quote = Field(balance, key);
-            if (!Locate(quote)) return null;
-            var numbers = Numbers().Matches(quote!.Replace("一共", "共", StringComparison.Ordinal));
+            var numbers = Numbers().Matches(quote.Replace("一共", "共", StringComparison.Ordinal));
             return numbers.Count == 1 ? Value(numbers[0].Value) : null;
         }
 
-        if (Count("start") is not int start) return invalid;
+        if (Count(evidence[0]) is not int start) return "起始人数引文应只包含一个明确的总数。";
+        if (Count(evidence[^1]) is not int end) return "末尾人数引文应只包含一个明确的总数。";
         long remaining = start;
         int deaths = 0, exits = 0, entries = 0;
         foreach (var change in events.EnumerateArray())
         {
-            if (!Locate(Field(change, "quote"))) return invalid;
-            switch (Field(change, "kind"))
+            switch (change.ValueKind == JsonValueKind.String ? change.GetString() : null)
             {
                 case "death": deaths++; remaining--; break;
                 case "exit": exits++; if (local) remaining--; break;
                 case "enter": entries++; if (local) remaining++; break;
-                default: return invalid;
+                default: return $"第 {deaths + exits + entries + 1} 个人数变化未标明死亡、离场或进入。";
             }
-            if (remaining < 0) return invalid;
+            if (remaining < 0) return "按所引事件计算人数已小于零，请检查人员是否重复统计。";
         }
-        if (Count("end") is not int end) return invalid;
         var group = local ? "场内存活" : "全组存活";
-        calculation = $"起始 {start} 人，死亡 {deaths}，离场 {exits}，进入 {entries}，{group} {remaining} 人。";
-        if (remaining == end) return null;
-        return $"{calculation}按所引事件推算，{group}应为 {remaining} 人，结尾写为 {end} 人。请核对成员、出入和统计时点。";
+        calculation = $"起始 {start} 人，死亡 {deaths}，离场 {exits}，进入 {entries}，{group}应为 {remaining} 人。";
+        return remaining == end ? null : $"{calculation}结尾写为 {end} 人。请核对成员、出入和统计时点。";
     }
 
     public static IEnumerable<string> Conflicts(JsonElement review, string text)

@@ -321,12 +321,11 @@ public sealed class ChapterDraftValidationTests
     public async Task CountSeparatesSurvivalFromPresence(string scope, bool returns, bool passed)
     {
         var draft = "教室一共五人。甲死了。乙出门。" + (returns ? "乙回屋。" : "") + "还有四人。";
-        var entry = returns ? """,{"kind":"enter","quote":"乙回屋"}""" : "";
-        var balance = $$$"""
-            "basis":"balance","balance":{"scope":"{{{scope}}}","start":"教室一共五人",
-            "events":[{"kind":"death","quote":"甲死了"},{"kind":"exit","quote":"乙出门"}{{{entry}}}],"end":"还有四人"}
-            """;
-        var reply = ReviewForFirstPoint("""["还有四人"]""").Replace("\"basis\":\"direct\"", balance);
+        var changes = returns ? """["death","exit","enter"]""" : """["death","exit"]""";
+        var quotes = returns ? """["教室一共五人","甲死了","乙出门","乙回屋","还有四人"]"""
+            : """["教室一共五人","甲死了","乙出门","还有四人"]""";
+        var balance = $$""" "basis":"balance","scope":"{{scope}}","changes":{{changes}} """;
+        var reply = ReviewForFirstPoint(quotes).Replace("\"basis\":\"direct\"", balance);
         var judge = new SemanticJudge(new ScriptedClient(reply, reply), NullLogger<SemanticJudge>.Instance);
         var plan = new ChapterContract { MustIncludePoints = [scope == "alive" ? "还剩四个活人" : "屋里还剩四个活人"] };
         var verdict = await judge.JudgeAsync(plan, draft, default);
@@ -343,12 +342,10 @@ public sealed class ChapterDraftValidationTests
     [InlineData("alive_here", "甲死了")]
     public async Task LocalBalanceCannotBeBypassedByAScoreOrBrokenEvidence(string scope, string exit)
     {
-        var last = scope == "direct" ? """ "basis":"direct" """ : $$$"""
-            "basis":"balance","balance":{"scope":"{{{scope}}}","start":"一共五人",
-            "events":[{"kind":"death","quote":"甲死了"},{"kind":"exit","quote":"{{{exit}}}"}],"end":"屋内四人"}
-            """;
+        var last = scope == "direct" ? """ "basis":"direct" """
+            : $$""" "basis":"balance","scope":"{{scope}}","changes":["death","exit"] """;
         var raw = ReviewForFirstPoint("""["一共五人"]""").Replace("}]}",
-            $$$"""},{"index":2,{{{last}}},"finding":"supported","reason":"吻合","evidence":["屋内四人"]}]}""");
+            $$$"""},{"index":2,{{{last}}},"finding":"supported","reason":"吻合","evidence":["一共五人","甲死了","{{{exit}}}","屋内四人"]}]}""");
         var llm = new ScriptedClient(raw, raw);
         var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
         var ctx = new DraftPipelineContext
@@ -426,6 +423,37 @@ public sealed class ChapterDraftValidationTests
             .JudgeAsync(new ChapterContract { MustIncludePoints = [point] }, prose, default);
         Assert.True(result.Passed);
         Assert.DoesNotContain("要核对连续动作", Assert.Single(client.Prompts));
+    }
+
+    [Theory]
+    [InlineData("""["五人出发","甲离队","只剩四人"]""", "重复")]
+    [InlineData("""["五人出发","乙离队","只剩四人"]""", "无法在原文定位")]
+    [InlineData("""["五人出发","只剩四人"]""", "事件数与引文数量不符")]
+    [InlineData("""["五人出发","甲离队。甲离队。","只剩四人，屋外两人"]""", "只包含一个明确的总数")]
+    public async Task BalanceFailureIdentifiesTheInvalidEvidence(string evidence, string reason)
+    {
+        var raw = ReviewForFirstPoint(evidence).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit"] """);
+        var judge = new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance);
+        var verdict = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = ["屋内只剩四个活人"] },
+            "五人出发。甲离队。甲离队。只剩四人，屋外两人。", default);
+        Assert.True(verdict.ReviewUnavailable);
+        Assert.Contains(reason, Assert.Single(verdict.MustIncludeChecks).Reason);
+    }
+
+    [Fact]
+    public async Task ActionEvidenceMustCoverTheOriginalPlanEvenWhenTheResultMatches()
+    {
+        var raw = ReviewForFirstPoint("""["车到站了","他转身走了"]""").Replace("\"basis\":\"direct\"",
+            """ "basis":"sequence","actor":"司机","steps":[{"need":"到站","quote":"车到站了"}],"then":"他转身走了" """);
+        const string point = "司机推车到站后离开";
+        var judge = new SemanticJudge(new ScriptedClient(raw, raw), NullLogger<SemanticJudge>.Instance);
+        var verdict = await judge.JudgeAsync(new ChapterContract { MustIncludePoints = [point] },
+            "车到站了。他转身走了。", default);
+        Assert.True(verdict.ReviewUnavailable);
+        Assert.Contains("动作拆分与计划前半句不符", Assert.Single(verdict.MustIncludeChecks).Reason);
+        Assert.Contains("「司机推车到站」", AuthorRequirement.ForWriter(point));
+        Assert.DoesNotContain("实际动作", AuthorRequirement.ForWriter(AuthorRequirement.Exact + point));
     }
 
     private static string ReviewForFirstPoint(string evidence) => $$"""

@@ -53,7 +53,7 @@ public sealed partial class SemanticJudge
 
             ## 评审复核
             只重新评审上面的原稿。核实动作发生的时点和方向，省略不适用的 cause 和 effect，分项加总以原句为准。返回完整且可解析的 JSON，包含五项评分以及每条必写要点的结论。
-            对结局人数重新逐人核对死亡、离场、重返，给出 balance。指定手段必须摘录实际执行该动作的短语，不能由工具或结果倒推。
+            涉及结局人数时按 basis=balance 的格式给出 scope 和 changes，不得遗漏离场和重返。指定手段必须摘录实际执行该动作的短语，不能由工具或结果倒推。
             逐字摘录确凿原文，每段在数组中单独列出。省略号、概述、合并不相邻的内容均无法作为逐字引文。
             """;
         return await JudgeAttemptAsync(contract, draftText, systemPrompt, retryPrompt, draftContext, 2, ct);
@@ -67,7 +67,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v6"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v7"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -132,8 +132,8 @@ public sealed partial class SemanticJudge
         遍读完整场景再判遗漏，手段可出现在结果前几个段落。不得要求手段和结果同句。死亡、离场、重返是不同的事件，依发生顺序分别计算当时在场者和存活者。
         首先按原句提取 counts。只收录有明确相加关系的分项与总数。quote 必须逐字包含全部分项和总数。把额外加入的叙述者单列为 1，按出现顺序抄录 parts 和原文声称的 total。互斥的分组才标 disjoint=true。没有加总句时填 []。
         每项先给 basis，再给结论。按以下优先顺序选一种：
-        1. 人员发生变化后的人数要求用 balance。先从正文摘录起始计数 start、所有改变成员状态的 events、最后计数 end，按发生顺序给出，各段必须能唯一定位。起始和最后各只摘一个数字及附近文字。例：
-        "basis":"balance","balance":{"scope":"alive_here","start":"屋里原有五人","events":[{"kind":"exit","quote":"他走出屋去"},{"kind":"enter","quote":"他又回到屋里"}],"end":"屋里仍有五人"}
+        1. 人员发生变化后的人数要求用 balance。scope 与 changes 直接放在该要点对象内。evidence 数组依次放起始人数、每次变化各一条引文、最后人数，必须按序且各自唯一。只摘含一个总数的短句。例：
+        "basis":"balance","scope":"alive_here","changes":["exit","enter"],"evidence":["屋里原有五人","他走出屋去","他又回到屋里","屋里仍有五人"]
         scope 用 alive_here 表示此地活人，alive 表示整组存活者。逐个列出当场死亡 death、活人离开 exit、活人进入或重返 enter。务必包括视角人物！离场后在别处回望仍在场外。不得假设有人重返或用旁观者凑数。组别、时点不清或要求相互冲突则 uncertain，不擅改作者意图。
         2. 对连续动词表达的要求，逐个核对谓语。例如“蹬车到校后离开”，锁车、车到校、人离开不能证明曾经蹬车，缺少动作判 missing；“踩着踏板一路到校”可支持。指定实现手段用 method，另填 action，逐字摘录实际执行手段的动词短语，放在 evidence 的一段中。先检查动词实际指向。出现工具、收起工具、完成后善后都不能证明此前使用工具完成了指定动作，只有结果则 missing。顺叙中手段与结果明确分段时另填 cause 和 effect，分别逐字引用前因与后果。
         3. 其余有明确证据或同义表达用 direct。只靠推断用 inferred，不能 supported。
@@ -213,23 +213,12 @@ public sealed partial class SemanticJudge
     {
         for (var i = 0; i < points.Count; i++)
         {
-            if (SequencePrefix(points[i]) is { } prefix)
+            if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
                 yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。不能从结果或身份倒推手段。";
             if (!DraftQuantityCheck.RequiresBalance(points, i)) continue;
             var scope = DraftQuantityCheck.RequiresLocalScope(points[i]) ? "，scope 必须为 alive_here" : "";
-            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。先列起始人数、逐人死亡及所有进出事件（包括观察者离场）、最后人数，均引用原文。balance 之外也须填写 evidence 数组。未能对账时给 uncertain。";
+            yield return $"第 {i + 1} 项必须使用 basis=balance{scope}。changes 数组只列事件类型 death、exit、enter，重返用 enter。evidence 按序摘录起始总数、各事件（含观察者出入）、末尾总数，引文条数须比 changes 多两条。未能对账时给 uncertain。";
         }
-    }
-
-    // Only select compact, explicit action sequences. A temporal noun such as
-    // "午后" or an author literal is not a request for two separate proofs.
-    [GeneratedRegex(@"^(?<prefix>[\p{IsCJKUnifiedIdeographs}]{3,36}?)(?<![午年日月天夜时身背雨雪饭餐酒战病灾])(?:之后|后)(?:又|再|便|才|随即)?(?:离开|离去|走开|离场|出发|返回|回到|退回|离席|转身|撤离|折返|离队|进门|出门|回家|离家)[\p{IsCJKUnifiedIdeographs}]{0,16}[。！]?$")]
-    private static partial Regex ActionSequence();
-
-    private static string? SequencePrefix(string point)
-    {
-        var match = ActionSequence().Match(point.Trim());
-        return match.Success ? match.Groups["prefix"].Value : null;
     }
 
     private static string? CheckSequence(JsonElement check, string prefix, string draft,
@@ -401,18 +390,17 @@ public sealed partial class SemanticJudge
                 };
                 var basis = ReadOptionalString(check, "basis");
                 string? uncertainty = null;
-                if (met == true && SequencePrefix(points[number - 1]) is { } prefix)
+                if (met == true && AuthorRequirement.SequencePrefix(points[number - 1]) is { } prefix)
                 {
                     uncertainty = CheckSequence(check, prefix, draftText, excerpts, out var proof);
                     if (proof is not null) reason = $"{reason} {proof}";
                 }
-                else if (basis == "balance" || check.TryGetProperty("balance", out _)
+                else if (basis == "balance"
                     || DraftQuantityCheck.RequiresBalance(points, number - 1))
                 {
                     uncertainty = DraftQuantityCheck.CheckBalance(check, draftText,
-                        DraftQuantityCheck.RequiresLocalScope(points[number - 1]), out var anchors, out var calculation);
+                        DraftQuantityCheck.RequiresLocalScope(points[number - 1]), excerpts, out var calculation);
                     if (calculation is not null && uncertainty is null) reason = $"{reason} {calculation}";
-                    excerpts = excerpts.Concat(anchors).Distinct().ToList();
                 }
                 else if (met == true && basis == "method")
                 {
