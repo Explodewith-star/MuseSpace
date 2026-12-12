@@ -67,7 +67,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
 
         // ── 确保所有变量键都有默认值（防止模板中 {{var}} 未替换） ──
         EnsureDefaults(vars);
-        context.ReviewContext = BuildReviewContext(vars);
+        BuildViews(context, vars);
 
         // ── 加载模板 + 渲染 ──
         var template = await _templateProvider.GetTemplateAsync("drafting", "scene-v1", ct);
@@ -119,6 +119,56 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         ];
         foreach (var key in allKeys)
             vars.TryAdd(key, string.Empty);
+    }
+
+    private static void BuildViews(DraftPipelineContext context, Dictionary<string, string> variables)
+    {
+        var contract = context.Contract!;
+        var background = BuildReviewContext(variables);
+        var constraints = string.Join("\n", context.ReviewOnlyConstraints);
+        if (contract.Disclosures is not { } limits)
+        {
+            context.RepairContext = background;
+            context.ReviewContext = string.IsNullOrEmpty(constraints) ? background
+                : $"{background}\n\n### 角色行为限制（仅评审核对）\n{constraints}";
+            return;
+        }
+
+        // Start with a closed set. New prompt variables must be reviewed before entering either writing path.
+        string[] permitted = ["previous_chapter_tail", "narrative_perspective", "style_requirement",
+            "scene_goal", "plan_summary", "must_include_points", "conflict", "emotion_curve",
+            "chapter_boundary", "generation_mode_header"];
+        foreach (var key in variables.Keys.ToArray())
+            if (!permitted.Contains(key, StringComparer.OrdinalIgnoreCase))
+                variables[key] = string.Empty;
+
+        var expressions = string.Join("\n", limits.Select((r, index) =>
+            $"{index + 1}. 【{r.Actor}】允许的言行及限制：{r.Expression}；读者最多可知：{r.ReaderLimit}"));
+        variables["character_cards"] = $"第 {contract.ChapterNumber} 章作者确认的边界，未授权的因果和身份不得补全。\n{expressions}";
+        var knowledge = string.Join("\n", limits.Select((r, index) =>
+            $"{index + 1}. 【{r.Actor}】知情情况：{r.Knowledge}"));
+        context.RepairContext = BuildReviewContext(variables);
+        context.ReviewContext = $"""
+            ## 仅供比对的资料（disclosure-v1）
+            下列背景可能包含未来答案、混合设定和未确认推测。不得据此认定角色已经知情、可以说出或本章必须揭示。
+            {background}
+            {constraints}
+
+            ## 作者本章明确边界
+            {expressions}
+            {knowledge}
+            知道不等于能说。逐项核对说话人、行为、发生时点和读者能得出的结论，以作者本章明确例外为准。
+            """;
+        if (context.Trace is not { } trace) return;
+        trace.MaterialNotes.Add("本章信息边界 v1 已启用。写手和局部修复只接收本章计划、作者允许的表现与读者上限、前章正文证据、视角和文风。");
+        trace.MaterialNotes.Add("角色旧卡、强制规则、简介、大纲、摘要和伏笔仅供评审核对。请核对必要行为限制是否已写入本章允许的表现。");
+        for (var i = 0; i < trace.Materials.Count; i++)
+        {
+            var material = trace.Materials[i];
+            if (material.PromptField is not { } field) continue;
+            trace.Materials[i] = material with { PromptField = null, Reason = field == "recent_soft_states"
+                ? "待确认状态未采用" : "仅供评审核对，未发给写手或局部修复" };
+        }
     }
 
     private static string BuildReviewContext(Dictionary<string, string> variables)

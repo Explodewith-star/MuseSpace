@@ -39,7 +39,23 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             """;
 
         var contract = context.Contract!;
-        var instruction = context.ValidationIssues.LastOrDefault();
+        string? Instruction(string? raw, IReadOnlyList<string> blockers)
+        {
+            if (contract.Disclosures is null) return raw;
+            // Reviewer prose can reproduce hidden answers. Only pass known dimension names, never raw evidence.
+            var issues = blockers.Select(dimension => dimension switch
+            {
+                "goal_adherence" => "核对场景目标和动作结果",
+                "character_fidelity" => "核对行为主体与角色限制",
+                "temporal_boundary" => "核对事件发生顺序",
+                "continuity" => "核对前章衔接",
+                "reveal_compliance" => "删除超出读者上限的解释",
+                "must_include_points" => "核对必写要点",
+                _ => null
+            }).OfType<string>();
+            return "对照作者允许的言行，限于原稿中的局部偏差。" + string.Join("。", issues);
+        }
+        var instruction = Instruction(context.ValidationIssues.LastOrDefault(), context.RepairDimensions);
         var failureReason = "草稿修复后仍未通过章节计划校验";
         var reviewUnavailable = false;
 
@@ -60,7 +76,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 {contract.BoundaryInstruction}
 
                 ## 同一版本的约束与证据
-                {context.ReviewContext}
+                {context.RepairContext}
 
                 ## 当前草稿
                 {context.DraftText}
@@ -101,7 +117,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             failureReason = verdict.ViolationEvidence ?? failureReason;
             reviewUnavailable = verdict.ReviewUnavailable;
             if (reviewUnavailable) break;
-            instruction = $"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim();
+            instruction = Instruction($"{verdict.ViolationEvidence}\n{verdict.RepairInstruction}".Trim(), verdict.BlockingDimensions);
         }
 
         context.RequiresReview = true;

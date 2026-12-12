@@ -36,7 +36,7 @@ public sealed class DraftOutputPostgresTests
         var project = new StoryProject { Name = "草稿历史验收" };
         var outline = new StoryOutline { StoryProjectId = project.Id, Name = "验收分卷", IsDefault = true };
         var chapter = new Chapter { StoryProjectId = project.Id, StoryOutlineId = outline.Id, Number = 1,
-            Title = "历史验收", DraftText = "乙稿独有的石桥。" };
+            Title = "历史验收", Goal = "过桥寻人", DraftText = "乙稿独有的石桥。" };
         db.AddRange(project, outline, chapter);
         var runs = new List<Guid>();
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);

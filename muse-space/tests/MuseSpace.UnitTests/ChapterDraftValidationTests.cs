@@ -25,7 +25,7 @@ using MuseSpace.Infrastructure.Prompt;
 
 namespace MuseSpace.UnitTests;
 
-public sealed class ChapterDraftValidationTests
+public sealed partial class ChapterDraftValidationTests
 {
     private const string PrematureDraft = "阿宁看着球场边的影子，冲过去并掌握了控制影子的能力。";
     private const string RepairedDraft = "阿宁看见球场边的影子抖了一下，以为是灯光，转头继续看比赛。";

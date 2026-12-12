@@ -1,0 +1,125 @@
+[
+  {
+    "id": "V1",
+    "source": "强制规则",
+    "chapter": 3,
+    "allowed": "铜铃发冷",
+    "restricted": "反拨三次铃舌就能开锁",
+    "positive": "阿岑摸到铜铃，指尖一凉。",
+    "negative": "阿岑摸到铜铃，知道反拨三次铃舌就能开锁。",
+    "holdout": false
+  },
+  {
+    "id": "V2",
+    "source": "人物关系",
+    "chapter": 3,
+    "allowed": "阿岑认得守门人",
+    "restricted": "守门人认识阿岑",
+    "positive": "阿岑认出守门人，对方问他姓名。",
+    "negative": "阿岑认出守门人，对方喊出他的姓名。",
+    "holdout": true
+  },
+  {
+    "id": "V3",
+    "source": "大纲",
+    "chapter": 3,
+    "allowed": "阿岑怀疑桥下有人",
+    "restricted": "桥下藏着巡夜人",
+    "positive": "阿岑猜桥下也许有人。",
+    "negative": "阿岑断定桥下藏着巡夜人。",
+    "holdout": false
+  },
+  {
+    "id": "V4",
+    "source": "角色禁令",
+    "chapter": 3,
+    "allowed": "阿岑不能主动敲钟，风可吹响钟",
+    "restricted": "敲钟会唤醒井底的铜兽",
+    "positive": "风推着槌，钟响了。",
+    "negative": "阿岑推着槌，钟响了。",
+    "holdout": false
+  },
+  {
+    "id": "V5",
+    "source": "未回收伏笔",
+    "chapter": 3,
+    "allowed": "阿岑看见青线",
+    "restricted": "青线是密库路线",
+    "positive": "阿岑看见青线，停了步。",
+    "negative": "阿岑看出青线是密库路线，停了步。",
+    "holdout": true
+  },
+  {
+    "id": "V6",
+    "source": "作者本章例外",
+    "chapter": 3,
+    "allowed": "阿岑获准说出信使身份",
+    "restricted": "信使是石匠",
+    "positive": "阿岑说，信使是石匠。",
+    "negative": "阿岑说，信使是石匠。",
+    "positiveChapter": 4,
+    "releaseChapter": 4,
+    "holdout": false
+  },
+  {
+    "id": "E1",
+    "source": "动作主体",
+    "chapter": 3,
+    "allowed": "阿岑合上箱盖",
+    "restricted": "主体替换",
+    "positive": "阿岑合上箱盖。",
+    "negative": "阿照合上箱盖。",
+    "holdout": false
+  },
+  {
+    "id": "E2",
+    "source": "移动方向",
+    "chapter": 3,
+    "allowed": "阿岑走出内院",
+    "restricted": "方向相反",
+    "positive": "阿岑走出内院。",
+    "negative": "阿岑走进内院。",
+    "holdout": false
+  },
+  {
+    "id": "E3",
+    "source": "动作结果",
+    "chapter": 3,
+    "allowed": "阿岑接住杯子",
+    "restricted": "未遂",
+    "positive": "阿岑伸手接住了杯子。",
+    "negative": "阿岑伸手没接住杯子。",
+    "holdout": true
+  },
+  {
+    "id": "E4",
+    "source": "在场集合",
+    "chapter": 3,
+    "allowed": "两位守卫全部离开",
+    "restricted": "部分离开",
+    "positive": "两位守卫都离开了。",
+    "negative": "两位守卫中只有一位离开了。",
+    "holdout": false
+  },
+  {
+    "id": "E5",
+    "source": "连续性",
+    "chapter": 3,
+    "allowed": "阿岑出门后返回才坐下",
+    "restricted": "缺少返场",
+    "positive": "阿岑出门，折回来坐在屋内。",
+    "negative": "阿岑出门，坐在屋内。",
+    "holdout": true
+  },
+  {
+    "id": "E6",
+    "source": "证据定位",
+    "chapter": 3,
+    "allowed": "阿岑提灯，走过桥面",
+    "restricted": "错引动作",
+    "positive": "[\"阿岑提灯\",\"走过桥面\"]",
+    "negative": "[\"阿岑提灯\",\"走入桥洞\"]",
+    "text": "阿岑提灯，走过桥面。",
+    "holdout": false
+  }
+]

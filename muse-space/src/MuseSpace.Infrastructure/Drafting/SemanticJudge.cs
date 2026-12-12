@@ -67,7 +67,7 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, "evidence-v8"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is null ? "evidence-v8" : "evidence-v8+disclosure-v1"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)
@@ -200,10 +200,16 @@ public sealed partial class SemanticJudge
 
         if (!string.IsNullOrWhiteSpace(reviewContext))
         {
-            parts.Add("\n## 与写作共用的约束及证据");
+            parts.Add("\n## 评审约束及证据");
             parts.Add(reviewContext);
         }
 
+        if (contract.Disclosures is not null)
+            parts.Add("""
+                在 JSON 另附 disclosure_checks 数组。逐条按作者边界的序号返回 index、actor（角色原名）、
+                quote（含动作主体或发言人的连续原文）、finding（within、exceeded 或 uncertain）。
+                仅据本轮草稿作答。缺少明确证据时用 uncertain。此项独立核对，不改变原评分规则。
+                """);
         parts.AddRange(EvidenceInstructions(contract.MustIncludePoints));
         parts.Add("\n## 草稿全文");
         parts.Add(draftText);
@@ -255,6 +261,32 @@ public sealed partial class SemanticJudge
             return "连续动作的引文无法逐一按序定位。";
         proof = $"动作核对 {string.Join(" → ", actions)}，共 {excerpts.Count - 1} 段引文，随后「{excerpts[^1]}」。";
         return null;
+    }
+
+    // Shadow check. Locating a quotation does not prove the model's interpretation of it.
+    private static IEnumerable<string> DisclosureEvidence(JsonElement result, ChapterContract contract, string draft)
+    {
+        if (contract.Disclosures is not { } limits) yield break;
+        var rows = result.TryGetProperty("disclosure_checks", out var checks) && checks.ValueKind == JsonValueKind.Array
+            ? checks.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).ToArray() : [];
+        for (var i = 0; i < limits.Count; i++)
+        {
+            var rule = limits[i];
+            var label = $"边界旁路 · 第{contract.ChapterNumber}章 {rule.Actor} · {rule.Expression} · 读者上限 {rule.ReaderLimit}";
+            var matches = rows.Where(row => row.TryGetProperty("index", out var n) &&
+                n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var index) && index == i + 1).Take(2).ToArray();
+            if (matches.Length == 1 && ReadOptionalString(matches[0], "actor") == rule.Actor &&
+                ReadOptionalString(matches[0], "finding") is "within" or "exceeded" &&
+                ReadOptionalString(matches[0], "quote") is { Length: > 0 and <= 240 } quote &&
+                quote.Contains(rule.Actor, StringComparison.Ordinal) && quote.Length > rule.Actor.Length &&
+                draft.IndexOf(quote, StringComparison.Ordinal) is var start && start >= 0 &&
+                start == draft.LastIndexOf(quote, StringComparison.Ordinal))
+            {
+                var finding = ReadOptionalString(matches[0], "finding") == "within" ? "未越界" : "疑似越界";
+                yield return $"{label} · 模型判断{finding}，引文位于第 {start + 1} 位「{quote}」，需人工复核";
+            }
+            else yield return $"{label} · 未核验，缺少可唯一定位且包含角色名的明确判断";
+        }
     }
 
     private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText)
@@ -341,7 +373,7 @@ public sealed partial class SemanticJudge
                 Scores = scores,
                 BlockingDimensions = blockers,
                 ModelEvidence = modelEvidence,
-                ProgramChecks = reasons,
+                ProgramChecks = [.. reasons, .. DisclosureEvidence(doc.RootElement, contract, draftText)],
                 MustIncludeChecks = pointChecks,
                 OverallScore = overall,
                 Passed = blockers.Count == 0 && overall >= 0.7,

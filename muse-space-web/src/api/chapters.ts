@@ -67,6 +67,7 @@ export function enrichChapterPlan(projectId: string, chapterId: string): Promise
 
 /** 触发章节草稿生成 */
 export interface GenerateChapterDraftRequest {
+  disclosures?: { actor: string; knowledge: string; expression: string; readerLimit: string }[]
   requestId?: string
   referenceText?: string
   referenceFocus?: string

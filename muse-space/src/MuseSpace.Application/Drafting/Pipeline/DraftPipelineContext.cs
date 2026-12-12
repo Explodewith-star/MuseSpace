@@ -52,7 +52,11 @@ public sealed class DraftPipelineContext
     /// <summary>渲染后的 User Prompt（由 PromptCompileStep 设置）</summary>
     public string? RenderedUserPrompt { get; set; }
 
-    /// <summary>Evidence selected for both drafting and every review or repair of this candidate.</summary>
+    public List<string> ReviewOnlyConstraints { get; } = [];
+    public IReadOnlyList<string> RepairDimensions { get; set; } = [];
+    public string? RepairContext { get; set; }
+
+    /// <summary>Never forward this material or model-generated explanations to a scoped repair.</summary>
     public string? ReviewContext { get; set; }
 
     public int WriterInputTokens { get; set; }

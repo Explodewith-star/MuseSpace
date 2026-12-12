@@ -44,6 +44,7 @@ const {
   addPlanPoint,
   removePlanPoint,
   triggerAutoPlan,
+  disclosures,
   triggerGenerateDraft,
   autoPlanLoading,
   generateDraftLoading,
@@ -488,6 +489,33 @@ const validationLabels: Record<string, string> = {
             <span v-else-if="outline?.branchTopic">{{ outline.branchTopic }}</span>
           </div>
         </div>
+
+        <section v-if="outline?.mode === 'Original' || disclosures.length" class="reference-panel" aria-label="本章信息边界">
+          <div class="reference-panel__head">
+            <span class="field-label">本章信息边界 · {{ disclosures.length ? '已启用' : '可选' }}</span>
+            <AppButton
+              size="sm" variant="secondary" :disabled="generateDraftLoading || disclosures.length >= 12"
+              @click="disclosures.push({ actor: '', knowledge: '', expression: '', readerLimit: '' })"
+            >添加角色边界</AppButton>
+          </div>
+          <span v-if="!disclosures.length" class="reference-panel__hint">
+            当角色知道秘密却不能说，或本章只能埋线索时，添加边界可限制写手和局部修复看到的资料。
+          </span>
+          <template v-else>
+            <p class="reference-panel__hint">
+              仅本次生成使用，刷新或切章后清空。旧角色卡、世界规则、简介、大纲、摘要和伏笔只供评审。
+              请补全必要的行为限制。写手仍会看到本章计划、前章正文片段、视角和文风，请先核对其中没有后文答案。
+            </p>
+            <fieldset v-for="(row, i) in disclosures" :key="i" class="reference-panel" :disabled="generateDraftLoading">
+              <legend>角色边界 {{ i + 1 }}</legend>
+              <AppInput v-model="row.actor" label="角色" placeholder="角色名" />
+              <AppTextarea v-model="row.knowledge" :rows="2" label="角色知道什么（仅评审可见）" placeholder="写清事实与猜测，可填尚不知情" />
+              <AppTextarea v-model="row.expression" :rows="2" label="允许的言行与禁令" placeholder="只描述可以写出的动作和限制" />
+              <AppTextarea v-model="row.readerLimit" :rows="2" label="读者最多能知道什么" placeholder="例如，只能察觉声音异常" />
+              <AppButton size="sm" variant="ghost" @click="disclosures.splice(i, 1)">移除边界</AppButton>
+            </fieldset>
+          </template>
+        </section>
 
         <!-- 当前章节参考片段：临时关闭排查问题
         <div v-if="editingSection !== 'draft'" class="reference-panel">

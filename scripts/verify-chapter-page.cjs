@@ -101,6 +101,24 @@ async function verify() {
     assert.equal(await point.inputValue(), '另一句。')
     await plan.getByRole('button', { name: '取消' }).click()
     await edit.waitFor()
+    const scope = page.getByRole('region', { name: '本章信息边界' })
+    await scope.getByRole('button', { name: '添加角色边界' }).click()
+    await scope.getByPlaceholder('角色名').fill('阿岑')
+    const fields = scope.locator('textarea')
+    for (const [i, value] of ['只认得来人', '不可叫出姓名', '仅看见迟疑'].entries()) {
+      await fields.nth(i).fill(value)
+    }
+    const endpoint = base + '/api' + path + '/generate-draft'
+    await page.route(endpoint, route => route.request().method() === 'POST'
+      ? route.fulfill({ status: 503, json: { success: false } }) : route.continue())
+    const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url() === endpoint)
+    await page.getByRole('button', { name: '生成本章草稿' }).click()
+    assert.deepEqual((await submitted).postDataJSON().disclosures, [
+      { actor: '阿岑', knowledge: '只认得来人', expression: '不可叫出姓名', readerLimit: '仅看见迟疑' },
+    ])
+    await page.reload()
+    await scope.getByRole('button', { name: '添加角色边界' }).waitFor()
+    assert.equal(await scope.locator('textarea').count(), 0)
     assert.deepEqual(errors, [])
     console.log('Chapter UI passed: 18 runs, late A-B-A, refresh, 503 retry, status pages, legacy and deep link.')
   } finally {

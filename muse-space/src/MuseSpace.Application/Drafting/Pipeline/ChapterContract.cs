@@ -1,4 +1,5 @@
 using MuseSpace.Domain.Enums;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.Application.Drafting.Pipeline;
 
@@ -27,6 +28,7 @@ public sealed record ChapterContract
     public IReadOnlyList<Guid> RequiredCharacterIds { get; init; } = [];
 
     // ── 边界约束 ──
+    public IReadOnlyList<ChapterDisclosure>? Disclosures { get; init; }
     public ChapterRevealLevel? AllowedRevealLevel { get; init; }
     public IReadOnlyList<string> AllowedLocations { get; init; } = [];
     public IReadOnlyList<string> ForbiddenLocations { get; init; } = [];

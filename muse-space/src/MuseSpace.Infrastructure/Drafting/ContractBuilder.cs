@@ -56,6 +56,7 @@ public static class ContractBuilder
 
             RequiredCharacterIds = chapter.KeyCharacterIds ?? [],
 
+            Disclosures = options?.Disclosures?.ToArray(),
             AllowedRevealLevel = revealLevel,
             AllowedLocations = allowedLocations,
             ForbiddenLocations = forbiddenLocations,
@@ -98,6 +99,16 @@ public static class ContractBuilder
         if (contract.OutlineId == Guid.Empty) issues.Add("OutlineId");
         if (contract.ChapterNumber <= 0) issues.Add("ChapterNumber");
         if (string.IsNullOrWhiteSpace(contract.SceneGoal)) issues.Add("SceneGoal");
+
+        if (contract.Disclosures is { } ruleset)
+        {
+            if (contract.GenerationMode != GenerationMode.Original)
+                issues.Add("本章信息边界目前仅支持原创大纲");
+            if (ruleset.Count is < 1 or > 12 || ruleset.Any(r => r is null ||
+                string.IsNullOrWhiteSpace(r.Actor) || r.Actor.Length > 80 ||
+                new[] { r.Knowledge, r.Expression, r.ReaderLimit }.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 600)))
+                issues.Add("请核对本章信息边界，填写 1 至 12 条完整的角色、知情情况、允许表现和读者上限");
+        }
 
         var rules = contract.MustIncludePoints.Select(AuthorRequirement.Parse).OfType<AuthorRequirement>().ToList();
         if (rules.Any(rule => rule.Phrase.Length == 0)) issues.Add("逐字要求不能为空");

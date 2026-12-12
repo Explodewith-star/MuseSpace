@@ -53,6 +53,9 @@ public sealed class CharacterContextStep : IDraftPipelineStep
         // 低揭示章节使用最小化格式
         if (revealLevel.HasValue && revealLevel.Value <= ChapterRevealLevel.ForeshadowOnly)
         {
+            foreach (var person in keyCharacters.Concat(briefCharacters))
+                if (!string.IsNullOrWhiteSpace(person.ForbiddenBehaviors))
+                    context.ReviewOnlyConstraints.Add($"【{person.Name}】行为限制：{person.ForbiddenBehaviors}");
             cards.AddRange(keyCharacters.Select(FormatMinimal));
             cards.AddRange(briefCharacters.Select(FormatMinimal));
         }

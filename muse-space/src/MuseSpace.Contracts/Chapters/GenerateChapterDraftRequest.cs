@@ -2,6 +2,9 @@ namespace MuseSpace.Contracts.Chapters;
 
 public sealed class GenerateChapterDraftRequest
 {
+    /// <summary>Optional author-approved boundaries for this chapter request only.</summary>
+    public List<ChapterDisclosure>? Disclosures { get; init; }
+
     public Guid? RequestId { get; init; }
     // ── 局部参考（Module B）──────────────────────────────────────────
     public string? ReferenceText { get; init; }
@@ -46,3 +49,5 @@ public sealed class GenerateChapterDraftRequest
     /// </summary>
     public string? DivergencePolicy { get; init; }
 }
+
+public sealed record ChapterDisclosure(string Actor, string Knowledge, string Expression, string ReaderLimit);

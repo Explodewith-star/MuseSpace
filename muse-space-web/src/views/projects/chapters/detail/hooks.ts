@@ -121,6 +121,7 @@ export function initChapterDetailState() {
   })
   const draftForm = reactive({ draftText: '' })
   const finalForm = reactive({ finalText: '' })
+  const disclosures = ref<NonNullable<GenerateChapterDraftRequest['disclosures']>>([])
   const referenceForm = reactive({
     text: '',
     focus: 'Emotion',
@@ -327,10 +328,19 @@ export function initChapterDetailState() {
     }
     const pid = projectId.value
     const cid = chapterId.value
+    const bounds = disclosures.value.map(({ actor, knowledge, expression, readerLimit }) => ({
+      actor: actor.trim(), knowledge: knowledge.trim(), expression: expression.trim(), readerLimit: readerLimit.trim(),
+    }))
+    if (bounds.some(row => !row.actor || row.actor.length > 80 ||
+      [row.knowledge, row.expression, row.readerLimit].some(x => !x || x.length > 600))) {
+      toast.error('请补全本章信息边界或移除空行。角色名限 80 字，其他每项限 600 字。')
+      return
+    }
     draftSubmitting.value = true
     generationRequestId ??= crypto.randomUUID()
     try {
       const payload: GenerateChapterDraftRequest = { requestId: generationRequestId }
+      if (bounds.length) payload.disclosures = bounds
       const referenceText = referenceForm.text.trim()
       if (referenceText) {
         payload.referenceText = referenceText
@@ -467,6 +477,7 @@ export function initChapterDetailState() {
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
     ++draftStatusVersion
     generationRequestId = undefined
+    disclosures.value = []
     draftTask.value = null
     draftSubmitting.value = false
     checks.value = []
@@ -511,6 +522,7 @@ export function initChapterDetailState() {
     planForm,
     draftForm,
     finalForm,
+    disclosures,
     referenceForm,
     REFERENCE_FOCUS_OPTIONS,
     REFERENCE_STRENGTH_OPTIONS,

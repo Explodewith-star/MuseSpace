@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Update="Fixtures/DisclosurePairs.v1.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../prompts/drafting/scene-v1.md" Link="prompts/drafting/scene-v1.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
