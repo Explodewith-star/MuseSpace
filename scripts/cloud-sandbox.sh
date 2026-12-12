@@ -15,8 +15,13 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 python3 -I -B - <<'PY'
 import socket
 for port in (5142, 5173):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", port))
+    # Match Linux server socket semantics. TIME_WAIT connections from an earlier
+    # run are harmless, but a live listener must still block startup.
+    try:
+        with socket.create_server(("127.0.0.1", port), backlog=1):
+            pass
+    except OSError as error:
+        raise SystemExit(f"Cannot listen on sandbox port {port}: {error}") from None
 PY
 temp=$(mktemp -d)
 db=

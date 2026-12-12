@@ -54,11 +54,13 @@ bash scripts/verify.sh
 
 ## 交互测试
 
-在可用本机 Docker 的独立 Linux 开发环境，完成构建后运行以下命令。需要 OpenSSL、curl、Python 3、两个空闲的回环端口（5142 和 5173）及下载 pgvector 镜像和 EF 工具的网络权限。脚本只使用当前环境的 `/var/run/docker.sock`。确认该套接字没有转发到其他主机。
+在可用本机 Docker 的独立 Linux 开发环境，完成构建后运行以下命令。需要 OpenSSL、curl、Python 3.8 或更新版本、两个空闲的回环端口（5142 和 5173）及下载 pgvector 镜像和 EF 工具的网络权限。脚本只使用当前环境的 `/var/run/docker.sock`。确认该套接字没有转发到其他主机。
 
 ```bash
 bash scripts/cloud-sandbox.sh --smoke
 ```
+
+CI 连续运行两次上述检查，以覆盖短时间内重启的情况。仓库脚本使用 Linux 监听套接字检测端口，允许复用上次测试留下的 `TIME_WAIT` 连接，遇到仍在监听的服务会直接退出。如果私有环境自带的旧启动器在重跑时报告端口冲突，先检查是否有活跃服务。若仅有 `TIME_WAIT`，可等连接超时再试，或使用已构建分支中的上述脚本。
 
 脚本将 API 构建产物和提示词复制到临时目录，使文件存储与仓库内的 `muse-space/data` 隔离。随后创建只在回环地址发布端口的临时 PostgreSQL 17 + pgvector 容器，随机生成数据库密码和 JWT 密钥，应用迁移并启动 API 与 Vite。它通过 Vite 读取项目页和空列表，创建中文测试项目、章节，写入并读回草稿。测试结束后停止进程并丢弃临时库和临时文件。该检查不使用模型，也不验证浏览器渲染。
 
