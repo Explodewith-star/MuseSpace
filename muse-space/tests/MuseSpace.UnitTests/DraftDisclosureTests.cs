@@ -73,7 +73,35 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Contains(expected, Assert.Single(verdict.ProgramChecks));
     }
 
-    private static async Task<(string Writer, string Review, string Repair)> RunBoundary(Pair pair, bool release)
+    [Theory]
+    [InlineData("V1", ChapterRevealLevel.ForeshadowOnly)]
+    [InlineData("V2", ChapterRevealLevel.DirectAnomaly)]
+    [InlineData("V3", ChapterRevealLevel.Confrontation)]
+    [InlineData("V4", ChapterRevealLevel.DailyOnly)]
+    [InlineData("V5", ChapterRevealLevel.ResolutionOrReveal)]
+    [InlineData("V6", ChapterRevealLevel.ForeshadowOnly)]
+    public async Task OrdinaryOriginalDoesNotTreatBackgroundAsPermission(string id, ChapterRevealLevel level)
+    {
+        var pair = Pairs.Single(x => x.Id == id);
+        var result = await RunBoundary(pair, false, level);
+        Assert.Contains(pair.Restricted, result.Review);
+        Assert.Contains("不能自行拆信", result.Review);
+        Assert.Contains("阿岑", result.Review);
+        Assert.Contains("小乔并非铁匠", result.Review);
+        Assert.DoesNotContain("评审暗号", result.Repair);
+        foreach (var request in new[] { result.Writer, result.Repair })
+        {
+            Assert.DoesNotContain(pair.Restricted, request);
+            Assert.Contains("旧钟楼外的雨还没停", request);
+            Assert.Contains("阿岑不能自行拆信", request);
+            Assert.Contains("门房里只剩一把椅子", request);
+            Assert.Contains("小乔并非铁匠", request);
+            Assert.DoesNotContain("巡夜人", request);
+            Assert.DoesNotContain("小乔 = 铁匠", request);
+        }
+    }
+
+    private static async Task<(string Writer, string Review, string Repair)> RunBoundary(Pair pair, bool release, ChapterRevealLevel? ordinary = null)
     {
         await using var db = NewDb();
         var project = new StoryProject { Name = "旧城", Description = pair.Restricted };
@@ -93,9 +121,18 @@ public sealed partial class ChapterDraftValidationTests
             StoryProjectId = project.Id, StoryOutlineId = outline.Id,
             Number = release ? pair.PositiveChapter!.Value : pair.Chapter,
             Goal = "阿岑到钟楼门前避雨", KeyCharacterIds = [actor.Id],
-            AllowedRevealLevel = ChapterRevealLevel.ForeshadowOnly
+            Conflict = ordinary.HasValue ? "阿岑不能自行拆信" : null,
+            AllowedRevealLevel = ordinary ?? ChapterRevealLevel.ForeshadowOnly
         };
-        db.AddRange(project, outline, actor, previous, chapter,
+        var first = new Chapter { StoryProjectId = project.Id, StoryOutlineId = outline.Id, Number = 1,
+            DraftText = "门房里只剩一把椅子。小乔并非铁匠。巡夜人早已离开。裁缝留在铺子里。", DraftSummary = "门房里只剩一把椅子。" };
+        db.AddRange(project, outline, actor, previous, chapter, first,
+            new CanonFact { StoryProjectId = project.Id, StoryOutlineId = outline.Id, IsLocked = true,
+                SourceChapterId = first.Id, FactType = "Identity", FactKey = "小乔", FactValue = "铁匠" },
+            new CanonFact { StoryProjectId = project.Id, StoryOutlineId = outline.Id, IsLocked = true,
+                SourceChapterId = first.Id, FactType = "Identity", FactKey = "巡夜人", FactValue = "裁缝" },
+            new CanonFact { StoryProjectId = project.Id, StoryOutlineId = outline.Id, IsLocked = true,
+                FactType = "Identity", FactKey = "未公开身份", FactValue = pair.Restricted },
             new WorldRule { StoryProjectId = project.Id, Title = "钟楼", Description = pair.Restricted, IsHardConstraint = true },
             new PlotThread { StoryProjectId = project.Id, Title = pair.Restricted, Visibility = PlotThreadVisibility.Project });
         await db.SaveChangesAsync();
@@ -106,7 +143,7 @@ public sealed partial class ChapterDraftValidationTests
         }), JsonSerializerOptions.Web);
         var context = new DraftPipelineContext
         {
-            Contract = ContractBuilder.Build(project.Id, chapter, outline, [previous, chapter], options),
+            Contract = ContractBuilder.Build(project.Id, chapter, outline, [previous, chapter], ordinary.HasValue ? null : options),
             Trace = new ChapterDraftTraceResponse { BuildVersion = "test" },
             Budget = TokenBudget.CreateDefault()
         };

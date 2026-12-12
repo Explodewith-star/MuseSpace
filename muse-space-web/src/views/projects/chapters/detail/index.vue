@@ -68,6 +68,10 @@ const {
   statusLabel,
 } = initChapterDetailState()
 
+const restrictions = computed(() => characters.value.filter(c =>
+  chapter.value?.keyCharacterIds?.includes(c.id) && c.forbiddenBehaviors?.trim(),
+))
+
 const legacyPlanCharacterIds = computed(() =>
   charactersLoaded.value ? planForm.keyCharacterIds.filter((id) => !characterMap.value[id]) : [],
 )
@@ -492,14 +496,14 @@ const validationLabels: Record<string, string> = {
 
         <section v-if="outline?.mode === 'Original' || disclosures.length" class="reference-panel" aria-label="本章信息边界">
           <div class="reference-panel__head">
-            <span class="field-label">本章信息边界 · {{ disclosures.length ? '已启用' : '可选' }}</span>
+            <span class="field-label">本章信息边界 · {{ disclosures.length ? '按角色限定' : '自动隔离' }}</span>
             <AppButton
               size="sm" variant="secondary" :disabled="generateDraftLoading || disclosures.length >= 12"
               @click="disclosures.push({ actor: '', knowledge: '', expression: '', readerLimit: '' })"
             >添加角色边界</AppButton>
           </div>
           <span v-if="!disclosures.length" class="reference-panel__hint">
-            当角色知道秘密却不能说，或本章只能埋线索时，添加边界可限制写手和局部修复看到的资料。
+            全书简介、大纲、角色旧卡、世界规则和伏笔只供评审。请把必须遵守的限制写进章计划，或添加角色边界。
           </span>
           <template v-else>
             <p class="reference-panel__hint">
@@ -515,6 +519,11 @@ const validationLabels: Record<string, string> = {
               <AppButton size="sm" variant="ghost" @click="disclosures.splice(i, 1)">移除边界</AppButton>
             </fieldset>
           </template>
+          <details v-if="restrictions.length">
+            <summary>核对关键角色的旧卡禁令（{{ restrictions.length }}）</summary>
+            <p v-for="c in restrictions" :key="c.id" class="trace-lines">{{ c.name }} · {{ c.forbiddenBehaviors }}</p>
+          </details>
+          <span v-else-if="!charactersLoaded" class="reference-panel__hint">尚未取得角色资料，请核对角色禁令。</span>
         </section>
 
         <!-- 当前章节参考片段：临时关闭排查问题

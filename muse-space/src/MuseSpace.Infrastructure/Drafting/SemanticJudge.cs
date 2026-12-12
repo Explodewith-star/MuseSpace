@@ -67,7 +67,9 @@ public sealed partial class SemanticJudge
         if (reviews is not null)
         {
             reviews.Add(new(draftContext!.RepairRounds, "Running", null, [], [], null, null, systemPrompt, userPrompt, attempt,
-                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is null ? "evidence-v8" : "evidence-v8+disclosure-v1"));
+                ChapterStoryText.Fingerprint(draftText), (_llmClient as RoutingLlmClient)?.RequestModel, contract.Disclosures is not null
+                    ? "evidence-v8+disclosure-v1"
+                    : contract.GenerationMode == Domain.Enums.GenerationMode.Original ? "evidence-v8+disclosure-v2" : "evidence-v8"));
             try
             {
                 if (draftContext.SaveTraceAsync is not null)

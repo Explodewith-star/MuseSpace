@@ -6,6 +6,7 @@ using MuseSpace.Application.Abstractions.Prompt;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
+using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -126,7 +127,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         var contract = context.Contract!;
         var background = BuildReviewContext(variables);
         var constraints = string.Join("\n", context.ReviewOnlyConstraints);
-        if (contract.Disclosures is not { } limits)
+        if (contract.GenerationMode != GenerationMode.Original && contract.Disclosures is null)
         {
             context.RepairContext = background;
             context.ReviewContext = string.IsNullOrEmpty(constraints) ? background
@@ -134,6 +135,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             return;
         }
 
+        var timeline = variables["timeline_events"];
         // Start with a closed set. New prompt variables must be reviewed before entering either writing path.
         string[] permitted = ["previous_chapter_tail", "narrative_perspective", "style_requirement",
             "scene_goal", "plan_summary", "must_include_points", "conflict", "emotion_curve",
@@ -141,6 +143,33 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         foreach (var key in variables.Keys.ToArray())
             if (!permitted.Contains(key, StringComparer.OrdinalIgnoreCase))
                 variables[key] = string.Empty;
+
+        if (contract.Disclosures is not { } limits)
+        {
+            foreach (var (field, value) in context.OriginalEvidence)
+                variables[field] = value;
+            variables["timeline_events"] = timeline;
+            variables["reference_text"] = contract.ReferenceText ?? string.Empty;
+            variables["reference_focus"] = BuildReferenceFocusText(contract.ReferenceFocus);
+            variables["reference_strength"] = BuildReferenceStrengthText(contract.ReferenceStrength);
+            variables["chapter_boundary"] += "\n服从本章明确要求与例外。不得由在场推断相识、由现象断定原因，或自行补全规则解法。";
+            context.RepairContext = BuildReviewContext(variables);
+            context.ReviewContext = $"""
+                ## 原创章节核对资料（disclosure-v2）
+                以本章明确计划和已发生的正文为准。背景设定、旧卡、强制规则和待回收伏笔用于检查矛盾，
+                不表示角色知情、允许说出、读者已知或必须在本章解释。未验证摘要不可推翻正文。
+                {background}
+                {constraints}
+
+                ## 写作侧采用的前文引文
+                正文中的否定、推测和说话人必须保留。若原文与设定冲突，指出冲突，不得要求写手按未揭示设定补写答案。
+                {variables["recent_summaries"]}
+                {variables["character_states"]}
+                {variables["immutable_facts"]}
+                """;
+            RecordVisibility(context, "原创章节自动隔离已启用。全书简介、大纲、旧卡、世界规则和伏笔仅供评审。请核对章计划中的必要限制。");
+            return;
+        }
 
         var expressions = string.Join("\n", limits.Select((r, index) =>
             $"{index + 1}. 【{r.Actor}】允许的言行及限制：{r.Expression}；读者最多可知：{r.ReaderLimit}"));
@@ -159,13 +188,17 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             {knowledge}
             知道不等于能说。逐项核对说话人、行为、发生时点和读者能得出的结论，以作者本章明确例外为准。
             """;
+        RecordVisibility(context, "本章信息边界 v1 已启用。角色旧卡、强制规则、简介、大纲、摘要和伏笔仅供评审。请核对本章允许的表现。");
+    }
+
+    private static void RecordVisibility(DraftPipelineContext context, string note)
+    {
         if (context.Trace is not { } trace) return;
-        trace.MaterialNotes.Add("本章信息边界 v1 已启用。写手和局部修复只接收本章计划、作者允许的表现与读者上限、前章正文证据、视角和文风。");
-        trace.MaterialNotes.Add("角色旧卡、强制规则、简介、大纲、摘要和伏笔仅供评审核对。请核对必要行为限制是否已写入本章允许的表现。");
+        trace.MaterialNotes.Add(note);
         for (var i = 0; i < trace.Materials.Count; i++)
         {
             var material = trace.Materials[i];
-            if (material.PromptField is not { } field) continue;
+            if (material.PromptField is not { } field || context.OriginalFactIds.Contains(material.Id)) continue;
             trace.Materials[i] = material with { PromptField = null, Reason = field == "recent_soft_states"
                 ? "待确认状态未采用" : "仅供评审核对，未发给写手或局部修复" };
         }

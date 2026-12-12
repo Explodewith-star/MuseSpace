@@ -41,7 +41,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
         var contract = context.Contract!;
         string? Instruction(string? raw, IReadOnlyList<string> blockers)
         {
-            if (contract.Disclosures is null) return raw;
+            if (contract.GenerationMode != Domain.Enums.GenerationMode.Original && contract.Disclosures is null) return raw;
             // Reviewer prose can reproduce hidden answers. Only pass known dimension names, never raw evidence.
             var issues = blockers.Select(dimension => dimension switch
             {
@@ -70,10 +70,12 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 ## 章节目标和章纲概要
                 {contract.SceneGoal}
                 {contract.PlanSummary}
+                {contract.Conflict}
+                {contract.EmotionCurve}
                 {string.Join("\n", contract.MustIncludePoints.Select(AuthorRequirement.ForWriter))}
 
                 ## 本章边界
-                {contract.BoundaryInstruction}
+                {context.PromptVariables.GetValueOrDefault("chapter_boundary", contract.BoundaryInstruction)}
 
                 ## 同一版本的约束与证据
                 {context.RepairContext}

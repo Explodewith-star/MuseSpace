@@ -111,6 +111,30 @@ public sealed class FactContextStep : IDraftPipelineStep
             immutableFromFacts.Select(f => $"★ {f.FactKey} 已发生（{f.FactValue}）")
                 .Concat(immutableFromEvents).Distinct().Take(15));
 
+        if (contract.GenerationMode == GenerationMode.Original && contract.Disclosures is null)
+        {
+            // Preserve the original wording (including negation) rather than inventing an equation.
+            string? Excerpt(CanonFact fact)
+            {
+                if (fact.SourceChapterId is not Guid id || !chapterById.TryGetValue(id, out var source) ||
+                    !ChapterStoryText.Matches(source, fact.SourceTextHash) ||
+                    ChapterStoryText.GetCurrent(source) is not { } text ||
+                    string.IsNullOrWhiteSpace(fact.FactKey) || string.IsNullOrWhiteSpace(fact.FactValue))
+                    return null;
+                var line = text.Split(['。', '！', '？', '!', '?', '.', '\n', '\r'], StringSplitOptions.TrimEntries)
+                    .FirstOrDefault(s => s.Length <= 240 && s.Contains(fact.FactKey, StringComparison.Ordinal)
+                        && s.Contains(fact.FactValue, StringComparison.Ordinal));
+                if (line is null) return null;
+                context.OriginalFactIds.Add(fact.Id);
+                return $"第 {source.Number} 章原文片段（按原语气理解）「{line}」";
+            }
+
+            context.OriginalEvidence["character_states"] = string.Join("\n",
+                stateTypeFacts.Select(Excerpt).OfType<string>().Distinct());
+            context.OriginalEvidence["immutable_facts"] = string.Join("\n",
+                immutableFromFacts.Select(Excerpt).OfType<string>().Concat(immutableFromEvents).Distinct().Take(15));
+        }
+
         // ── 活跃伏笔 ──
         var outline = await _outlineRepo.GetByIdAsync(contract.ProjectId, contract.OutlineId, ct);
         var threads = await _plotThreadRepo.GetVisibleToOutlineAsync(

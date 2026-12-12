@@ -102,7 +102,9 @@ async function verify() {
     await plan.getByRole('button', { name: '取消' }).click()
     await edit.waitFor()
     const scope = page.getByRole('region', { name: '本章信息边界' })
+    await scope.getByText('本章信息边界 · 自动隔离', { exact: true }).waitFor()
     await scope.getByRole('button', { name: '添加角色边界' }).click()
+    await scope.getByText('本章信息边界 · 按角色限定', { exact: true }).waitFor()
     await scope.getByPlaceholder('角色名').fill('阿岑')
     const fields = scope.locator('textarea')
     for (const [i, value] of ['只认得来人', '不可叫出姓名', '仅看见迟疑'].entries()) {
@@ -119,6 +121,7 @@ async function verify() {
     await page.reload()
     await scope.getByRole('button', { name: '添加角色边界' }).waitFor()
     assert.equal(await scope.locator('textarea').count(), 0)
+    await scope.getByText('本章信息边界 · 自动隔离', { exact: true }).waitFor()
     assert.deepEqual(errors, [])
     console.log('Chapter UI passed: 18 runs, late A-B-A, refresh, 503 retry, status pages, legacy and deep link.')
   } finally {

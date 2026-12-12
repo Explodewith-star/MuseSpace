@@ -47,6 +47,25 @@ public sealed class CharacterContextStep : IDraftPipelineStep
         var briefCharacters = remaining.Take(8).ToList();
         var mentionCharacters = remaining.Skip(8).Take(10).ToList();
 
+        if (contract.GenerationMode == GenerationMode.Original && contract.Disclosures is null)
+        {
+            var plan = new[] { contract.SceneGoal, contract.PlanSummary, contract.Conflict, contract.EmotionCurve }
+                .Concat(contract.MustIncludePoints).OfType<string>().ToArray();
+            var participants = characters.Where(c => !string.IsNullOrWhiteSpace(c.Name) &&
+                (keyCharIds.Contains(c.Id) || plan.Any(p => p.Contains(c.Name, StringComparison.Ordinal))));
+            var names = new List<string>();
+            foreach (var person in participants)
+            {
+                names.Add(person.Name);
+                if (string.IsNullOrWhiteSpace(person.ForbiddenBehaviors)) continue;
+                if (!keyIdSet.Contains(person.Id) && !briefCharacters.Contains(person))
+                    context.ReviewOnlyConstraints.Add($"【{person.Name}】行为限制：{person.ForbiddenBehaviors}");
+                context.Trace?.MaterialNotes.Add($"请核对【{person.Name}】的角色禁令。旧卡仅供评审，必要的限制请写在章计划或角色边界中。");
+            }
+            context.OriginalEvidence["character_cards"] = names.Count == 0 ? "" :
+                "计划涉及角色（不代表同时在场或互相认识）：" + string.Join("、", names);
+        }
+
         var cards = new List<string>();
         var revealLevel = contract.AllowedRevealLevel;
 

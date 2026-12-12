@@ -57,6 +57,16 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
             .ToList();
         context.PromptVariables["recent_summaries"] = string.Join("\n", summaries);
 
+        if (contract.GenerationMode == GenerationMode.Original && contract.Disclosures is null)
+        {
+            // A matching draft version alone does not establish that a generated summary is grounded.
+            context.OriginalEvidence["recent_summaries"] = string.Join("\n", priorChapters
+                .Where(c => !string.IsNullOrWhiteSpace(c.DraftSummary) && ChapterStoryText.Matches(c, null))
+                .Take(RecentChapterCount)
+                .Where(c => ChapterStoryText.GetCurrent(c)?.Contains(c.DraftSummary!.Trim(), StringComparison.Ordinal) == true)
+                .Select(c => $"第 {c.Number} 章正文摘录：{c.DraftSummary!.Trim()}"));
+        }
+
         var previous = priorChapters.FirstOrDefault();
         if (previous is null && outline?.Mode == GenerationMode.Original)
             previous = await FindPreviousOutlineChapterAsync(outline, ct);
