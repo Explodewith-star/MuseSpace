@@ -1,8 +1,42 @@
 # 在独立环境开发 MuseSpace
 
-## 环境准备
+## 复用已保存的私有环境
 
-在 [Codex Cloud 环境设置](https://learn.chatgpt.com/docs/environments/cloud-environments) 中选择本仓库，权限设为仅本人。环境准备脚本可读取代码和依赖，无需生产 SSH、数据库、模型密钥或 GHCR 写入权限。确认环境检出了包含验证脚本的分支。脚本尚未合入 main 时，在当前分支运行，避免默认分支缺少文件。
+在 Codex 新聊天的「位置」中搜索并选中 `MuseSpace`，确认绑定 `Explodewith-star/MuseSpace`。在模型菜单中单独选择 GPT-6.3 Astra。此环境仅创建者可见，其他开发者可按下节准备自己的环境。云环境的保存、发布和启动均不触发生产发布。
+
+新实例的本地分支可能名为 `work`。先比对 `git rev-parse HEAD` 和 GitHub 上目标分支的提交号。需要修改代码时，从确认过的基线创建或切换到本次任务的 `codex/<任务名>` 分支。不要直接向 `main` 推送。在所选分支的仓库根目录运行以下命令。
+
+```bash
+set -e
+git status --short --branch
+git rev-parse HEAD
+export MUSESPACE_REPO="$PWD"
+source /workspace/.musespace-dev/dotnet-env.sh
+export npm_config_cache=/workspace/.musespace-dev/npm-cache
+dotnet --version
+node --version
+python3 --version
+if test -f scripts/verify.sh; then
+  bash scripts/verify.sh
+else
+  dotnet restore muse-space/MuseSpace.slnx --source https://api.nuget.org/v3/index.json
+  dotnet test muse-space/MuseSpace.slnx --no-restore
+  (cd muse-space-web && HUSKY=0 npm ci --no-audit --no-fund && npm run build)
+fi
+/workspace/.musespace-dev/run --smoke
+```
+
+需要持续调试时，在同一终端执行 `/workspace/.musespace-dev/run`，另开终端访问 `http://127.0.0.1:5173/projects`。每次启动都会使用新的临时库，结束进程后测试数据随之丢弃。若 5142 或 5173 已占用，使用空闲实例，保留其他任务的服务。
+
+### 更新配置后复测
+
+私有环境的安装脚本会生成 `dotnet-env.sh` 和 `run`。更新草稿后，在配置实例中实际执行新版安装脚本，再从仓库根目录运行上述命令。检查 `git status --short`，确认测试容器和进程已退出。保存为仅自己可用的环境后，新开一个云任务再次执行上述检查。
+
+如果新实例缺少文件，或者 `run` 只列出 `db|api|web`，请核对所选环境和安装日志，重新检查配置实例内实际写入的启动文件。此时不要启动旧数据库。包含仓库脚本的分支也可以按下文运行隔离测试。
+
+## 准备其他开发环境
+
+在 [Codex Cloud 环境设置](https://chatgpt.com/settings/codex-cloud) 中选择本仓库，权限设为仅本人。参阅[云环境文档](https://learn.chatgpt.com/docs/environments/cloud-environments)设置安装脚本和启动说明。无需生产 SSH、数据库、模型密钥或 GHCR 写入权限。验证脚本尚未合入 main 时，可在 `codex/musespace-release-checks` 分支运行。
 
 安装 .NET 10 正式版 SDK、Node.js 22.13 以上的 22.x 或 24.x、Python 3、Git 和 Bash。允许访问 NuGet、npm 和 GitHub 的依赖下载地址。根目录的 `global.json` 会选择已安装的 .NET 10 SDK，不会下载 SDK。
 
