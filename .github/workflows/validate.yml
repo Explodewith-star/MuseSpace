@@ -29,3 +29,5 @@ jobs:
           node-version: 22.x
       - name: Test release checks and build application
         run: bash scripts/verify.sh
+      - name: Test the Vite proxy, API and disposable pgvector database
+        run: bash scripts/cloud-sandbox.sh --smoke

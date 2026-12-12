@@ -20,6 +20,16 @@ bash scripts/verify.sh
 
 ## 交互测试
 
+在可用本机 Docker 的独立 Linux 开发环境，完成构建后运行以下命令。需要 OpenSSL、curl、Python 3、两个空闲的回环端口（5142 和 5173）及下载 pgvector 镜像和 EF 工具的网络权限。Docker 必须位于当前开发环境，不能指向生产守护进程。
+
+```bash
+bash scripts/cloud-sandbox.sh --smoke
+```
+
+脚本创建只在回环地址发布端口的临时 PostgreSQL 17 + pgvector 容器，随机生成数据库密码和 JWT 密钥，应用迁移并启动 API 与 Vite。它通过 Vite 读取项目页和空列表，创建中文测试项目、章节，写入并读回草稿。测试结束后停止进程并丢弃临时库。该检查不使用模型，也不验证浏览器渲染。
+
+要在浏览器中调试，去掉 `--smoke`，在当前环境打开 `http://127.0.0.1:5173/projects`。按 Ctrl+C 停止并丢弃数据。无需把数据库或 API 暴露到公网。没有 Docker 时可只运行构建检查，另配独立 PostgreSQL 进行交互测试。
+
 按[开发快速开始](../GettingStarted.md) 准备一次性 PostgreSQL 数据库，启用 pgvector、pg_trgm 和 uuid-ossp。给 API 设置独立的开发 JWT 随机密钥。执行迁移前核对 `MUSESPACE_CONN` 和 `ConnectionStrings__DefaultConnection` 指向同一个测试库。仅在隔离环境启动 API 和 Vite。通过开发服务器确认项目列表、创建测试项目、手动编写一章和读回保存的内容。真实模型调用需要另行配置限额测试密钥。
 
 ## 版本管理
