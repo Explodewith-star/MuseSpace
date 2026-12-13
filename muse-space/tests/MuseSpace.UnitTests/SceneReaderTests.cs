@@ -95,6 +95,7 @@ public sealed class SceneReaderTests
         Assert.Equal("晚风拂过。\r\n\r\n她接过操杆。", result.Text);
         Assert.Null(result.Error);
         Assert.True(result.Recheck!.Clear);
+        Assert.True(result.NeedsEditorialReview);
         Assert.Equal(Version.TextHash, result.Recheck.Version.Parent);
         Assert.NotEqual(Version.TextHash, result.Recheck.Version.TextHash);
     }
@@ -135,5 +136,17 @@ public sealed class SceneReaderTests
                 cts.Cancel();
                 return Task.FromResult(Answer());
             }, cts.Token));
+    }
+
+    [Fact]
+    public void CopyingTheNextSentenceInsideASingleParagraphStopsThePreview()
+    {
+        const string before = "许葵没答，手在裤子边搓了一下，转身钻回幕布后头。";
+        const string next = "陈素还握着操杆，帆满着，影子压在母亲半边身子上。";
+        var span = new EvidenceSpan(1, 0, before.Length);
+        Assert.True(SceneRevision.CopiesContext(before + next, span, before + next + "许葵走近了。"));
+        Assert.False(SceneRevision.CopiesContext(before + next, span, before + "她比画了一下。"));
+        Assert.False(SceneRevision.CopiesContext(before + "好。", span, before + "好。"));
+        Assert.False(SceneRevision.CopiesContext(before, span, before + next));
     }
 }

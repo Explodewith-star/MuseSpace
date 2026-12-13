@@ -5,7 +5,11 @@ using MuseSpace.Domain.Entities;
 namespace MuseSpace.Infrastructure.Drafting;
 
 // A single editorial preview. No retries, writes, approvals or promotion of plan facts.
-internal sealed record ScenePreview(string? Text, ReaderAudit? Recheck, string? Error);
+internal sealed record ScenePreview(string? Text, ReaderAudit? Recheck, string? Error)
+{
+    // A clean checklist cannot establish consistency of unlisted facts or hand transfers.
+    public bool NeedsEditorialReview => Text is not null;
+}
 internal static class SceneRevision
 {
     private sealed record Edit(string Id, string After);
@@ -18,6 +22,19 @@ internal static class SceneRevision
         检查替换前后人手、物件状态和台词的衔接。保留叙述视角、既有取舍和结局，不新增设定，不解释主题。
         只输出 JSON {"edits":[{"id":"目标编号","after":"替换后的文字"}]}。每项一次，无法局修则返回空数组。
         """;
+
+    // Stop if a replacement copies a complete neighbouring sentence left outside
+    // the edit. Avoid rejecting existing repetition or short dialogue echoes.
+    internal static bool CopiesContext(string text, EvidenceSpan span, string after)
+    {
+        var before = text.Substring(span.Start, span.Length);
+        var next = text.AsSpan(span.Start + span.Length).TrimStart();
+        int stop = next.IndexOfAny('。', '！', '？');
+        if (stop < 11) return false;
+        var sentence = next[..(stop + 1)];
+        return after.AsSpan().Contains(sentence, StringComparison.Ordinal) &&
+            !before.AsSpan().Contains(sentence, StringComparison.Ordinal);
+    }
 
     public static async Task<ScenePreview> PreviewAsync(EvidenceVersion current, string text, ReaderAudit audit,
         Func<string, string, CancellationToken, Task<string>> edit,
@@ -62,6 +79,8 @@ internal static class SceneRevision
             response.Edits.Any(e => e is null || !pending.Remove(e.Id) || e.After.Length is < 2 or > 180 ||
                 e.After.IndexOfAny(['\r', '\n', '\u0085', '\u2028', '\u2029']) >= 0)) return Stop("edits");
 
+        if (response.Edits.Any(e => CopiesContext(text, targets.Single(t => t.Goal.Id == e.Id).Span, e.After)))
+            return Stop("copied-context");
         var changes = response.Edits.Select(e => new
         {
             before = targets.Single(t => t.Goal.Id == e.Id).Anchor.Quote, after = e.After
