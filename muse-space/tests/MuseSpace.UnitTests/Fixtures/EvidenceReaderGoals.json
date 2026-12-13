@@ -1,0 +1,70 @@
+{
+  "common": [
+    {
+      "id": "first",
+      "rule": "Action",
+      "description": "许葵在幕后先亲自试升新帆，帆角被她挑起也算。"
+    },
+    {
+      "id": "pass",
+      "rule": "Action",
+      "description": "许葵把操杆交给母亲陈素，母亲接手。",
+      "after": "first"
+    },
+    {
+      "id": "front",
+      "rule": "Action",
+      "description": "许葵绕到幕前，母亲留在幕后。",
+      "after": "pass"
+    },
+    {
+      "id": "lower",
+      "rule": "Action",
+      "description": "许葵到了幕前以后，陈素按她的要求实际把帆从高处降下来。",
+      "after": "front"
+    },
+    {
+      "id": "raise",
+      "rule": "Action",
+      "description": "母亲在幕后又把帆升起，许葵在幕前观看。",
+      "after": "lower"
+    },
+    {
+      "id": "report",
+      "rule": "Action",
+      "description": "许葵回到幕后向母亲传达刚刚试验的结果，说明线影有无。",
+      "after": "raise"
+    },
+    {
+      "id": "last",
+      "rule": "Convey",
+      "description": "读者能了解今晚是母亲陈素最后一次登台，演完就不再登台。"
+    }
+  ],
+  "clear": [
+    {
+      "id": "view",
+      "rule": "Action",
+      "description": "许葵在幕前看到落帆和升帆时月面均没有黑线。"
+    },
+    {
+      "id": "choice",
+      "rule": "Action",
+      "description": "试验后母亲亲手把操杆递给许葵，许葵接下操杆，今晚由女儿掌船。",
+      "after": "report"
+    }
+  ],
+  "cross": [
+    {
+      "id": "view",
+      "rule": "Action",
+      "description": "许葵在幕前看到落帆月面干净、升帆时黑线横过月面。"
+    },
+    {
+      "id": "choice",
+      "rule": "Action",
+      "description": "试验后许葵亲手卸下新帆，向母亲交还老船，今晚照旧由母亲掌船。",
+      "after": "report"
+    }
+  ]
+}
