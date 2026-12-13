@@ -173,4 +173,43 @@ public sealed class SceneInfillTests
         var audit = await SceneReader.InspectAsync(V, Text, [Goals[0]], (_,_,_) => Task.FromResult(reply));
         Assert.Equal(accepted, audit.Clear);
     }
+
+    [Theory]
+    [InlineData("宋遥", "陈墨", "只能留一张", "")]
+    [InlineData("陈墨", "宋遥", "只能留一张", "g2,g2.1")]
+    [InlineData("宋遥", "陈墨", "两张都能用", "g2.2")]
+    public async Task AuthorshipAndCapacityHaveIndependentEvidence(string photo, string sketch, string capacity,
+        string failures)
+    {
+        var book = EditionInfillTrial.Split(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+            "Fixtures", "EvidenceEdition.json")));
+        var split = EditionInfillTrial.SeparateFacts(book);
+        Assert.Same(book.Source, split.Source);
+        Assert.Equal(7, EditionInfillTrial.Goals(book).Length);
+        var goals = EditionInfillTrial.Goals(split).Where(g => g.Id.StartsWith("g2")).ToImmutableArray();
+        Assert.Equal(3, goals.Length);
+        var text = $"{photo}拍了照片。{sketch}画了速写。封面{capacity}。";
+        var doc = new EvidenceDocument("trial", "opening", null, text);
+        string[] answers = [photo, sketch, capacity];
+        var result = await SceneReader.InspectAsync(doc.Version, text, goals, (_,u,_) =>
+        {
+            Assert.DoesNotContain("expected", u);
+            return Task.FromResult(JsonSerializer.Serialize(new { items = goals.Select((g,i) =>
+                new { id=g.Id, reason="模拟", answer=answers[i], line=i+1 }) }));
+        });
+        Assert.Null(result.Error);
+        Assert.Equal(failures, string.Join(",", result.Findings.Where(f=>f.Issue!=null).Select(f=>f.Goal.Id)));
+        Assert.Equal(failures == "", result.Clear);
+    }
+
+    [Fact]
+    public void SupplementaryQuestionsCannotReplaceOrderingOrRepeat()
+    {
+        var question = new SectionQuestion(Goals[0].Rule, Goals[0].Description, Goals[0].Probe!)
+            { Additional = [Goals[1].Probe!] };
+        Assert.Empty(new SectionQuestions("get", [question]).Bind([Goals[0]], null));
+        var duplicate = new SectionQuestion(Goals[2].Rule, Goals[2].Description, Goals[2].Probe!)
+            { Additional = [Goals[2].Probe!] };
+        Assert.Empty(new SectionQuestions("due", [duplicate]).Bind([Goals[2]], null));
+    }
 }

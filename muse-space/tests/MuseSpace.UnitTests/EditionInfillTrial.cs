@@ -37,14 +37,29 @@ internal static class EditionInfillTrial
         return new(source with { Contract = contract, Instructions = instructions }, design, [.. q, placed]);
     }
 
+    internal static Story SeparateFacts(Story book)
+    {
+        var q = book.Questions.ToArray();
+        q[2] = q[2] with
+        {
+            Probe = new("拍摄照片版的是谁？", ["宋遥", "陈墨", "未交代或其他"], "宋遥"),
+            Additional = [
+                new("画速写版的是谁？", ["宋遥", "陈墨", "未交代或其他"], "陈墨"),
+                new("本期能采用几张封面？", ["只能留一张", "两张都能用", "没有明确数量"], "只能留一张")
+            ]
+        };
+        return book with { Questions = q };
+    }
+
     internal static readonly SectionChoice Choice = new("settle", "校刊封面", "照片版", "速写版");
 
     internal static ImmutableArray<ReaderGoal> Goals(Story book)
     {
         var goals = book.Questions.Select((q, i) =>
-            new ReaderGoal($"g{i}", q.Rule, q.Description, i == 5 ? "g4" : null, q.Probe));
-        return [.. goals, Choice.Before(new("宋遥", book.Source.Instructions["settle"].Text,
-            4, new("settle", Decision: book.Design.Fork.First.Decision)))!];
+            new ReaderGoal($"g{i}", q.Rule, q.Description, i == 5 ? "g4" : null));
+        var pending = Choice.Before(new("宋遥", book.Source.Instructions["settle"].Text,
+            4, new("settle", Decision: book.Design.Fork.First.Decision)));
+        return new SectionQuestions("take", [.. book.Questions]).Bind([.. goals], pending);
     }
 
     internal static ImmutableArray<ApprovedAddition> Sites(string prose, EvidenceVersion version)

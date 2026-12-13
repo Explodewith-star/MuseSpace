@@ -23,7 +23,10 @@ internal sealed record SectionChoice(string ActionId, string Subject, string Fir
 
 // A closed questionnaire can replace the two reads only when every ordinary goal is covered.
 // The pending decision probe, if any, is supplied by the validated choice, never by this list.
-internal sealed record SectionQuestion(ReaderRule Rule, string Description, ReaderProbe Probe);
+internal sealed record SectionQuestion(ReaderRule Rule, string Description, ReaderProbe Probe)
+{
+    public ImmutableArray<ReaderProbe> Additional { get; init; } = [];
+}
 internal sealed record SectionQuestions(string FirstAction, ImmutableArray<SectionQuestion> Items)
 {
     public ImmutableArray<ReaderGoal> Bind(ImmutableArray<ReaderGoal> goals, ReaderGoal? pending)
@@ -38,6 +41,16 @@ internal sealed record SectionQuestions(string FirstAction, ImmutableArray<Secti
             var bound = goal with { Probe = item.Probe };
             if (!SceneProbe.Valid(bound)) return [];
             result.Add(bound);
+            if (item.Additional.IsDefault) return [];
+            if (item.Additional.IsEmpty) continue;
+            if (goal.Rule != ReaderRule.Convey) return [];
+            var questions = new HashSet<string>(StringComparer.Ordinal) { item.Probe.Question };
+            for (int j = 0; j < item.Additional.Length; j++)
+            {
+                var detail = goal with { Id = $"{goal.Id}.{j + 1}", Probe = item.Additional[j] };
+                if (!SceneProbe.Valid(detail) || !questions.Add(detail.Probe!.Question)) return [];
+                result.Add(detail);
+            }
         }
         if (pending is not null) result.Add(pending);
         return result.ToImmutable();
