@@ -235,6 +235,64 @@ public sealed class SceneSectionsTests
         Assert.Equal(result.Attempts[0].Review!.Version, result.Attempts[0].Selection!.Version);
     }
 
+    private static readonly SectionQuestions Questions = new("go",
+        [new(ReaderRule.Convey, "两人是姐妹。", new("关系？", ["姐妹", "其他"], "姐妹")),
+         new(ReaderRule.Action, "姐姐推门。", new("做了什么？", ["推门", "没推"], "推门"))]);
+
+    [Theory]
+    [InlineData("姐妹", "推门", "尚未选定", true)]
+    [InlineData("其他", "推门", "尚未选定", false)]
+    [InlineData("姐妹", "没推", "尚未选定", false)]
+    [InlineData("姐妹", "推门", "红色", false)]
+    public async Task ClosedQuestionsCannotMaskEarlierFailures(string relation, string action,
+        string selection, bool next)
+    {
+        var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, prompt, _) =>
+            {
+                Assert.DoesNotContain("做了什么", prompt);
+                return Task.FromResult(++calls == 1 ? First : "");
+            }, (_, prompt, _) =>
+            {
+                checks++;
+                Assert.DoesNotContain("expected", prompt);
+                Assert.Contains("关系？", prompt);
+                Assert.Contains("做了什么？", prompt);
+                Assert.Contains("姐姐最终选定的颜色", prompt);
+                return Task.FromResult(JsonSerializer.Serialize(new { items = new[] {
+                    new { id="g0", answer=relation, line=1, reason="模拟" },
+                    new { id="g1", answer=action, line=2, reason="模拟" },
+                    new { id="selection", answer=selection, line=1, reason="模拟" }
+                }}));
+            }, choice: new("decide", "颜色", "红色", "蓝色"), questions: Questions);
+        Assert.Equal(1, checks);
+        Assert.Equal(next ? 2 : 1, calls);
+        Assert.Equal(next, result.Attempts[0].Review!.Clear);
+        Assert.Equal(3, result.Attempts[0].Review!.Findings.Length);
+    }
+
+    [Fact]
+    public async Task NoPartialStaleOrDeferredQuestions()
+    {
+        var question = Questions.Items[0];
+        foreach (var bad in new[] { Questions with { FirstAction = "missing" },
+            Questions with { Items = [question] },
+            Questions with { Items = [question, question] },
+            Questions with { Items = [question with { Rule = ReaderRule.Action }, Questions.Items[1]] },
+            Questions with { Items = [question with { Probe = question.Probe with { Expected = "不在选项" } },
+                Questions.Items[1]] } })
+        {
+            var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+                (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException(),
+                choice: new("decide", "颜色", "红色", "蓝色"), questions: bad);
+            Assert.Equal("questions", result.Stop);
+        }
+        var deferred = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException(),
+            questions: Questions);
+        Assert.Equal("questions", deferred.Stop);
+    }
+
     [Theory]
     [InlineData("unknown", "蓝色")]
     [InlineData("decide", "红色")]

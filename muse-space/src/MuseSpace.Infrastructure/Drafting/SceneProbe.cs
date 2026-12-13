@@ -41,14 +41,17 @@ internal static class SceneProbe
         }
     }
 
+    internal static bool Valid(ReaderGoal g) =>
+        g.Rule is ReaderRule.Action or ReaderRule.Convey &&
+        g.Probe is { } p && !string.IsNullOrWhiteSpace(p.Question) &&
+        !p.Options.IsDefaultOrEmpty && p.Options.Length >= 2 &&
+        !p.Options.Any(string.IsNullOrWhiteSpace) && p.Options.Distinct().Count() == p.Options.Length &&
+        !p.Options.Contains("待核") && p.Options.Contains(p.Expected);
+
     public static async Task<SceneReader.Reply?> CollectAsync(ImmutableArray<ReaderGoal> goals, string text,
         Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
     {
-        if (goals.Any(g => g.Rule is not (ReaderRule.Action or ReaderRule.Convey) ||
-                g.Probe is not { } p || string.IsNullOrWhiteSpace(p.Question) ||
-                p.Options.IsDefaultOrEmpty || p.Options.Length < 2 ||
-                p.Options.Any(string.IsNullOrWhiteSpace) || p.Options.Distinct().Count() != p.Options.Length ||
-                p.Options.Contains("待核") || !p.Options.Contains(p.Expected))) return null;
+        if (goals.Any(g => !Valid(g))) return null;
 
         var questions = goals.Select(g => new { g.Id, g.Probe!.Question, g.Probe.Options });
         var input = new StringBuilder(JsonSerializer.Serialize(questions, SceneReader.Format));

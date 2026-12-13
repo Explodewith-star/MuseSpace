@@ -21,6 +21,29 @@ internal sealed record SectionChoice(string ActionId, string Subject, string Fir
     }
 }
 
+// A closed questionnaire can replace the two reads only when every ordinary goal is covered.
+// The pending decision probe, if any, is supplied by the validated choice, never by this list.
+internal sealed record SectionQuestion(ReaderRule Rule, string Description, ReaderProbe Probe);
+internal sealed record SectionQuestions(string FirstAction, ImmutableArray<SectionQuestion> Items)
+{
+    public ImmutableArray<ReaderGoal> Bind(ImmutableArray<ReaderGoal> goals, ReaderGoal? pending)
+    {
+        if (Items.IsDefaultOrEmpty || Items.Length != goals.Length) return [];
+        var result = ImmutableArray.CreateBuilder<ReaderGoal>();
+        for (int i = 0; i < goals.Length; i++)
+        {
+            var goal = goals[i];
+            var item = Items[i];
+            if (item is null || goal.Rule != item.Rule || goal.Description != item.Description) return [];
+            var bound = goal with { Probe = item.Probe };
+            if (!SceneProbe.Valid(bound)) return [];
+            result.Add(bound);
+        }
+        if (pending is not null) result.Add(pending);
+        return result.ToImmutable();
+    }
+}
+
 internal sealed record SectionAttempt(int Number, string Text, ReaderAudit? Review, ReaderAudit? Selection = null);
 internal sealed record SectionResult(ImmutableArray<SectionAttempt> Attempts, string? Text, string? Stop);
 
@@ -83,7 +106,7 @@ internal static class SceneSections
         Func<string, string, CancellationToken, Task<string>> write,
         Func<string, string, CancellationToken, Task<string>> read,
         CancellationToken cancellation = default, ImmutableArray<SectionRelease> releases = default,
-        SectionChoice? choice = null)
+        SectionChoice? choice = null, SectionQuestions? questions = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (minHan < 1 || maxHan < minHan || input.Beats.IsDefaultOrEmpty ||
@@ -100,6 +123,20 @@ internal static class SceneSections
         var pending = decisions.SingleOrDefault();
         var selection = choice?.Before(pending);
         if (choice is not null && selection is null) return new([], null, "choice");
+        ImmutableArray<ReaderGoal> combined = [];
+        if (questions is not null)
+        {
+            if (string.IsNullOrWhiteSpace(questions.FirstAction)) return new([], null, "questions");
+            var matches = input.Beats.Where(b => b.Steps[0].Proposal.Id == questions.FirstAction).ToArray();
+            if (matches.Length != 1) return new([], null, "questions");
+            var target = matches[0];
+            var preceding = input.Beats.TakeWhile(b => b != target).SelectMany(b => b.Steps).ToArray();
+            bool beforeChoice = pending != null && !preceding.Contains(pending) && !target.Steps.Contains(pending);
+            var active = releases.Where(r => !preceding.Any(s => s.Proposal.Id == r.Action)).ToImmutableArray();
+            var (_, expected) = Prepare(layout, target, "", active, beforeChoice && selection is null ? pending : null);
+            combined = questions.Bind(expected, beforeChoice ? selection : null);
+            if (combined.IsEmpty) return new([], null, "questions");
+        }
         var attempts = ImmutableArray.CreateBuilder<SectionAttempt>();
         SectionResult Fail(string why) => new(attempts.ToImmutable(), null, why);
         var prefix = "";
@@ -111,6 +148,8 @@ internal static class SceneSections
             if (pending != null && beat.Steps.Contains(pending)) pending = null;
             var (prompt, goals) = Prepare(layout, beat, prefix, releases, selection is null ? pending : null);
             releases = releases.Where(r => !beat.Steps.Any(s => s.Proposal.Id == r.Action)).ToImmutableArray();
+            bool singleRead = questions is not null && questions.FirstAction == beat.Steps[0].Proposal.Id;
+            if (singleRead) goals = combined;
             var text = await write(Writer, prompt, cancellation);
             cancellation.ThrowIfCancellationRequested();
             attempts.Add(new(number, text, null));
@@ -128,7 +167,7 @@ internal static class SceneSections
             cancellation.ThrowIfCancellationRequested();
             attempts[^1] = new(number, text, review);
             if (!review.Clear) return Fail(review.Error ?? "unmet");
-            if (selection is not null && pending is not null)
+            if (!singleRead && selection is not null && pending is not null)
             {
                 var answer = await SceneReader.InspectAsync(version, text, [selection], read, cancellation);
                 cancellation.ThrowIfCancellationRequested();
