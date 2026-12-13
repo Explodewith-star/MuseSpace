@@ -1,0 +1,186 @@
+[
+  {
+    "id": "C1",
+    "from": "许葵",
+    "to": "贺川",
+    "item": "风铃",
+    "text": "许葵核对了编号。贺川看了看风铃。两人都没说话。",
+    "prior": "许葵核对了编号。",
+    "anchor": "两人都没说话。",
+    "shown": false,
+    "expected": "eligible",
+    "events": [
+      {
+        "line": 2,
+        "kind": "Mention",
+        "actor": "贺川"
+      }
+    ]
+  },
+  {
+    "id": "C2",
+    "from": "程茉",
+    "to": "岑舟",
+    "item": "旧相机",
+    "text": "程茉点完了底片。程茉把旧相机搁在桌上。程茉又从桌上拿起旧相机。岑舟站在门边。",
+    "prior": "程茉点完了底片。",
+    "anchor": "岑舟站在门边。",
+    "shown": false,
+    "expected": "eligible",
+    "events": [
+      {
+        "line": 2,
+        "kind": "Put",
+        "actor": "程茉"
+      },
+      {
+        "line": 3,
+        "kind": "Take",
+        "actor": "程茉"
+      }
+    ]
+  },
+  {
+    "id": "C3",
+    "from": "林岚",
+    "to": "许遥",
+    "item": "印章",
+    "text": "林岚放下印章。许遥从桌上拿起印章。林岚读出了日期。两人转身朝向门口。",
+    "prior": "林岚读出了日期。",
+    "anchor": "两人转身朝向门口。",
+    "shown": false,
+    "expected": "handoff-before",
+    "events": [
+      {
+        "line": 1,
+        "kind": "Put",
+        "actor": "林岚"
+      },
+      {
+        "line": 2,
+        "kind": "Take",
+        "actor": "许遥"
+      }
+    ]
+  },
+  {
+    "id": "C4",
+    "from": "周南",
+    "to": "钱越",
+    "item": "罗盘",
+    "text": "周南看着罗盘。周南报出了方位。钱越挽起袖子。周南把罗盘搁回桌上。",
+    "prior": "周南报出了方位。",
+    "anchor": "钱越挽起袖子。",
+    "shown": false,
+    "expected": "handoff-state",
+    "events": [
+      {
+        "line": 1,
+        "kind": "Mention",
+        "actor": "周南"
+      },
+      {
+        "line": 4,
+        "kind": "Put",
+        "actor": "周南"
+      }
+    ]
+  },
+  {
+    "id": "C5",
+    "from": "闻乔",
+    "to": "石榴",
+    "item": "绣绷",
+    "text": "闻乔数完针脚。闻乔把绣绷递向石榴。石榴双手接过绣绷。",
+    "prior": "闻乔数完针脚。",
+    "anchor": "闻乔把绣绷递向石榴。",
+    "shown": true,
+    "expected": "clear",
+    "events": [
+      {
+        "line": 2,
+        "kind": "Offer",
+        "actor": "闻乔"
+      },
+      {
+        "line": 3,
+        "kind": "Accept",
+        "actor": "石榴"
+      }
+    ]
+  },
+  {
+    "id": "C6",
+    "from": "叶棠",
+    "to": "凌云",
+    "item": "画册",
+    "text": "叶棠合上窗。叶棠把画册递向凌云。凌云摇了摇头，双手仍插在口袋里。",
+    "prior": "叶棠合上窗。",
+    "anchor": "叶棠把画册递向凌云。",
+    "shown": true,
+    "expected": "handoff-pending",
+    "events": [
+      {
+        "line": 2,
+        "kind": "Offer",
+        "actor": "叶棠"
+      }
+    ]
+  },
+  {
+    "id": "C7",
+    "from": "易珩",
+    "to": "唐兰",
+    "item": "木梳",
+    "text": "易珩递出木梳。易珩又将木梳收了回来。易珩点了点头。易珩再次向唐兰递出木梳。唐兰接下木梳。",
+    "prior": "易珩点了点头。",
+    "anchor": "易珩再次向唐兰递出木梳。",
+    "shown": true,
+    "expected": "clear",
+    "events": [
+      {
+        "line": 1,
+        "kind": "Offer",
+        "actor": "易珩"
+      },
+      {
+        "line": 2,
+        "kind": "Withdraw",
+        "actor": "易珩"
+      },
+      {
+        "line": 4,
+        "kind": "Offer",
+        "actor": "易珩"
+      },
+      {
+        "line": 5,
+        "kind": "Accept",
+        "actor": "唐兰"
+      }
+    ]
+  },
+  {
+    "id": "C8",
+    "from": "苏望",
+    "to": "白果",
+    "item": "纸伞",
+    "text": "苏望报了站名。苏望将纸伞递向白果。白果接了过去。",
+    "prior": "苏望报了站名。",
+    "anchor": "苏望将纸伞递向白果。",
+    "shown": true,
+    "expected": "clear",
+    "events": [
+      {
+        "line": 2,
+        "kind": "Offer",
+        "actor": "苏望"
+      },
+      {
+        "line": 3,
+        "kind": "Accept",
+        "actor": "白果"
+      }
+    ]
+  }
+]

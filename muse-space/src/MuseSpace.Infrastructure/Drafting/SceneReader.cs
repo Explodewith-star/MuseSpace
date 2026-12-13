@@ -10,9 +10,9 @@ namespace MuseSpace.Infrastructure.Drafting;
 internal enum ReaderRule { Action, Convey, HintOnly, Defer, Forbidden }
 internal enum ReaderSignal { Shown, Implied, Missing, Conflict, Unsure }
 internal sealed record ReaderGoal(string Id, ReaderRule Rule, string Description, string? After = null,
-    ReaderProbe? Probe = null, string? TransferItem = null);
+    ReaderProbe? Probe = null, string? TransferItem = null, HandoffSpec? Handoff = null);
 internal sealed record ReaderFinding(ReaderGoal Goal, ReaderSignal Signal, Citation Anchor, EvidenceSpan Span,
-    string Reason, string? Issue);
+    string Reason, string? Issue, CustodyCheck? Custody = null);
 internal sealed record ReaderAudit(EvidenceVersion Version, ImmutableArray<ReaderFinding> Findings, string? Error)
 {
     public bool Clear => Error is null && !Findings.IsDefaultOrEmpty && Findings.All(f => f.Issue is null);
@@ -86,7 +86,7 @@ internal static class SceneReader
         {
             if (goal is null || !Enum.IsDefined(goal.Rule) || string.IsNullOrWhiteSpace(goal.Description)
                 || string.IsNullOrWhiteSpace(goal.Id) || (goal.After is not null && !ids.Contains(goal.After))
-                || !ids.Add(goal.Id)) return Invalid("goals");
+                || (goal.Handoff is not null && !SceneCustody.Valid(goal)) || !ids.Add(goal.Id)) return Invalid("goals");
         }
 
         Reply? reply;
@@ -98,7 +98,7 @@ internal static class SceneReader
             }
             else
             {
-                var input = JsonSerializer.Serialize(goals, Format) + "\n完整正文\n" + Numbered(Lines(text));
+                var input = JsonSerializer.Serialize(goals.Select(g => g with { Handoff = null }), Format) + "\n完整正文\n" + Numbered(Lines(text));
                 if (input.Length > 32000) return Invalid("too-long");
                 var json = await ask(Prompt, input, cancellation);
                 cancellation.ThrowIfCancellationRequested();
@@ -125,7 +125,13 @@ internal static class SceneReader
                 if (earlier.Issue is not null || earlier.Signal == ReaderSignal.Missing) issue = "prerequisite";
                 else if (earlier.Span.Start + earlier.Span.Length > span.Start) issue = "order";
             }
-            found.Add(goal.Id, new(goal, row.Signal, citation, span, row.Reason, issue));
+            var finding = new ReaderFinding(goal, row.Signal, citation, span, row.Reason, issue);
+            if (goal.Handoff is not null && issue is null or "unmet")
+            {
+                var check = await SceneCustody.InspectAsync(doc, text, finding, found[goal.After!], ask, cancellation);
+                finding = finding with { Issue = check.Problem ?? issue, Custody = check };
+            }
+            found.Add(goal.Id, finding);
         }
         return new(version, [.. goals.Select(g => found[g.Id])], null);
     }

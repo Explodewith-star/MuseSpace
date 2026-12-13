@@ -40,6 +40,9 @@ internal static class SceneRevision
     // outside the permitted span. Flag scope only, never infer who holds it.
     internal static bool HandoffNeedsContext(string text, ReaderFinding target, ReaderAudit audit)
     {
+        if (target.Goal.Handoff is not null)
+            return target.Custody is not { Problem: null } check || check.Events.IsDefaultOrEmpty ||
+                check.Events.Any(e => e.Evidence.Version != audit.Version);
         if (target.Goal.TransferItem is not { } item) return false;
         if (string.IsNullOrWhiteSpace(item) || target.Goal.After is null) return true;
         var prior = audit.Findings.FirstOrDefault(f => f.Goal.Id == target.Goal.After);

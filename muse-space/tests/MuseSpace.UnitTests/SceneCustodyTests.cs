@@ -1,0 +1,196 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+public sealed class SceneCustodyTests
+{
+    private const string Report = "她报完数。";
+    private const string Target = "两人点头。";
+    private static readonly ImmutableArray<ReaderGoal> Goals =
+        [new("report", ReaderRule.Action, "报告数量"),
+         new("pass", ReaderRule.Action, "林宁交给程禾铜尺，程禾接下", "report", TransferItem: "铜尺")];
+
+    private static EvidenceVersion Version(string text) => new EvidenceDocument("t", "c", null, text).Version;
+
+    private static string Reply(bool done = false) => JsonSerializer.Serialize(new { items = new[]
+    {
+        new { id = "report", signal = "Shown", paragraph = 1, quote = Report, reason = "已报告" },
+        new { id = "pass", signal = done ? "Shown" : "Missing", paragraph = 1,
+            quote = done ? "林宁递出铜尺。" : Target, reason = "核对交接" }
+    }});
+
+    [Theory]
+    [InlineData("她报完数。程禾看了一眼铜尺。两人点头。", true)]
+    [InlineData("她报完数。林宁放下铜尺。林宁拿起铜尺。两人点头。", true)]
+    [InlineData("林宁放下铜尺。程禾拿起铜尺。她报完数。两人点头。", false)]
+    public async Task PreserveLegacyKeywordBaselineWhenNoTrustedInitialState(string text, bool expected)
+    {
+        var audit = await SceneReader.InspectAsync(Version(text), text, Goals, (_, _, _) => Task.FromResult(Reply()));
+        Assert.Equal(expected, SceneRevision.HandoffNeedsContext(text, audit.Findings[1], audit));
+    }
+private const string Done = "林宁递出铜尺。程禾接住铜尺。";
+    private static readonly HandoffSpec Spec = new(["林宁", "程禾"], "林宁", "林宁", "程禾");
+    private static readonly ImmutableArray<ReaderGoal> Tracked = Goals.SetItem(1, Goals[1] with { Handoff = Spec });
+
+    private static string Events(params (int Line, string Kind, string Actor)[] rows) =>
+        JsonSerializer.Serialize(new { events = rows.Select(row => new
+            { line = row.Line, kind = row.Kind, actor = row.Actor }) });
+
+    private static Task<ReaderAudit> Inspect(string text, string events, bool done = false) =>
+        SceneReader.InspectAsync(Version(text), text, Tracked, (s, u, _) =>
+        {
+            if (s != SceneCustody.Prompt) return Task.FromResult(Reply(done));
+            Assert.DoesNotContain("initialHolder", u);
+            Assert.DoesNotContain("expected", u);
+            return Task.FromResult(events);
+        });
+
+    [Fact]
+    public async Task MereReferenceAndLegitimateRetakeAllowAnEdit()
+    {
+        foreach (var (text, events) in new[]
+        {
+            (Report + "程禾看了一眼铜尺。" + Target, Events((2, "Mention", "程禾"))),
+            (Report + "林宁放下铜尺。林宁拿起铜尺。" + Target, Events((2, "Put", "林宁"), (3, "Take", "林宁"))),
+            (Report + "程禾摸了摸铜尺。" + Target, Events((2, "Touch", "程禾"))),
+            (Report + "林宁递出铜尺。林宁又收回铜尺。" + Target, Events((2, "Offer", "林宁"), (3, "Withdraw", "林宁")))
+        })
+        {
+            var audit = await Inspect(text, events);
+            Assert.Equal("unmet", audit.Findings[1].Issue);
+            Assert.False(SceneRevision.HandoffNeedsContext(text, audit.Findings[1], audit));
+            Assert.False(audit.Clear);
+        }
+    }
+
+    [Fact]
+    public async Task AcquisitionBeforeTheIntervalStillBlocksWrongGiver()
+    {
+        string text = "林宁放下铜尺。程禾拿起铜尺。" + Report + Target;
+        var audit = await Inspect(text, Events((1, "Put", "林宁"), (2, "Take", "程禾")));
+        Assert.Equal("handoff-before", audit.Findings[1].Issue);
+        var result = await SceneRevision.PreviewAsync(Version(text), text, audit,
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException());
+        Assert.Null(result.Text);
+    }
+
+    [Fact]
+    public async Task CheckRetainedTextAfterCandidateTransfer()
+    {
+        string text = "林宁看着铜尺。" + Report + Target + "林宁放下铜尺。";
+        var audit = await Inspect(text, Events((1, "Mention", ""), (4, "Put", "林宁")));
+        Assert.Equal("handoff-state", audit.Findings[1].Issue);
+        Assert.Equal("林宁放下铜尺。", audit.Findings[1].Custody!.At!.Quote);
+    }
+
+    [Fact]
+    public async Task CorrectHandOffMustIncludeReceiptAfterTheReport()
+    {
+        var good = await Inspect(Report + Done, Events((2, "Offer", "林宁"), (3, "Accept", "程禾")), true);
+        Assert.True(good.Clear);
+        var pending = await Inspect(Report + "林宁递出铜尺。", Events((2, "Offer", "林宁")), true);
+        Assert.Equal("handoff-pending", pending.Findings[1].Issue);
+        var fake = await Inspect(Report + Done, Events((2, "Mention", ""), (3, "Mention", "")), true);
+        Assert.Equal("handoff-unproven", fake.Findings[1].Issue);
+    }
+
+    [Fact]
+    public async Task LaterTakeDoesNotErasePriorInvalidOffer()
+    {
+        var text = Report + Done + "程禾放下铜尺。林宁拿起铜尺。";
+        var audit = await Inspect(text, Events((2, "Offer", "程禾"), (3, "Accept", "林宁"),
+            (4, "Put", "程禾"), (5, "Take", "林宁")), true);
+        Assert.Equal("handoff-state", audit.Findings[1].Issue);
+    }
+
+    [Fact]
+    public async Task InvalidOrIncompleteEvidenceNeverOverridesGuard()
+    {
+        foreach (var events in new[] { "{}", "null", "", Events(), Events((2, "Offer", "林宁")),
+            Events((2, "Offer", "林宁"), (3, "Accept", "林宁")),
+            Events((2, "Unclear", ""), (3, "Accept", "程禾")),
+            Events((2, "Offer", "旁人"), (3, "Accept", "程禾")),
+            Events((2, "Offer", "林宁"), (3, "Accept", "程禾"), (4, "Mention", "")),
+            Events((3, "Accept", "程禾"), (2, "Offer", "林宁")),
+            Events((2, "Offer", "林宁"), (2, "Accept", "程禾")) })
+        {
+            var audit = await Inspect(Report + Done, events, true);
+            Assert.False(audit.Clear);
+            Assert.StartsWith("handoff-", audit.Findings[1].Issue);
+        }
+    }
+
+    [Fact]
+    public async Task InitialStateIsNotGuessed()
+    {
+        var text = Report + Done;
+        var goals = Tracked.SetItem(1, Tracked[1] with { Handoff = Spec with { InitialHolder = "其他人" } });
+        var bad = await SceneReader.InspectAsync(Version(text), text, goals,
+            (_, _, _) => throw new InvalidOperationException());
+        Assert.Equal("goals", bad.Error);
+    }
+
+    [Fact]
+    public async Task RejectEvidenceFromOtherVersionOrRepeatedSentence()
+    {
+        var original = await Inspect(Report + Done, Events((2, "Offer", "林宁"), (3, "Accept", "程禾")), true);
+        var findings = original.Findings;
+        var doc = new EvidenceDocument("t", "c", "old", Report + Done);
+        var wrong = SceneCustody.Replay(doc, findings[0], findings[1], findings[1].Custody!.Events);
+        Assert.Equal("handoff-citation", wrong.Problem);
+        var repeated = await Inspect(Report + Done + "程禾接住铜尺。", Events((2, "Offer", "林宁"),
+            (3, "Accept", "程禾"), (4, "Touch", "程禾")), true);
+        Assert.False(repeated.Clear);
+    }
+
+    [Theory]
+    [InlineData("林宁放下铜尺。", false)]
+    [InlineData("程禾放下铜尺。", true)]
+    public async Task PreviewChecksNewVersionAndActualReceiptEvenWhenChecklistPasses(string tail, bool clear)
+    {
+        string text = Report + "林宁看着铜尺。" + Target;
+        var audit = await Inspect(text, Events((2, "Mention", "林宁")));
+        var result = await SceneRevision.PreviewAsync(Version(text), text, audit,
+            (_, _, _) => Task.FromResult(JsonSerializer.Serialize(new { edits = new[] { new { id = "pass", after = Done + tail } } })),
+            (s, _, _) => Task.FromResult(s == SceneCustody.Prompt
+                ? Events((2, "Mention", "林宁"), (3, "Offer", "林宁"), (4, "Accept", "程禾"), (5, "Put", tail[..2]))
+                : Reply(true)));
+        Assert.NotNull(result.Recheck);
+        Assert.Equal(clear, result.Recheck.Clear);
+        Assert.Equal(clear ? null : "recheck", result.Error);
+        Assert.Equal(audit.Version.TextHash, result.Recheck.Version.Parent);
+        Assert.True(result.NeedsEditorialReview);
+    }
+
+    [Fact]
+    public async Task ReplayIndependentControlsWithFixedReaderJudgments()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceCustody.json");
+        using var samples = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        Assert.Equal(8, samples.RootElement.GetArrayLength());
+        foreach (var c in samples.RootElement.EnumerateArray())
+        {
+            string Field(string key) => c.GetProperty(key).GetString()!;
+            var text = Field("text");
+            var actors = new HandoffSpec([Field("from"), Field("to")], Field("from"), Field("from"), Field("to"));
+            var goals = Goals.SetItem(0, Goals[0] with { Description = Field("prior") }).SetItem(1, Goals[1] with
+            {
+                Description = "检查交接", TransferItem = Field("item"), Handoff = actors
+            });
+            var reply = JsonSerializer.Serialize(new { items = new[]
+            {
+                new { id = "report", signal = "Shown", paragraph = 1, quote = Field("prior"), reason = "初判" },
+                new { id = "pass", signal = c.GetProperty("shown").GetBoolean() ? "Shown" : "Missing",
+                    paragraph = 1, quote = Field("anchor"), reason = "初判" }
+            }});
+            var audit = await SceneReader.InspectAsync(Version(text), text, goals, (s, _, _) =>
+                Task.FromResult(s == SceneCustody.Prompt ? JsonSerializer.Serialize(new { events = c.GetProperty("events") }) : reply));
+            var finding = audit.Findings[1];
+            var actual = audit.Clear ? "clear" : finding.Issue == "unmet" &&
+                !SceneRevision.HandoffNeedsContext(text, finding, audit) ? "eligible" : finding.Issue;
+            Assert.Equal(Field("expected"), actual);
+        }
+    }
+}
