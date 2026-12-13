@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Update="Fixtures/Evidence*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/DisclosurePairs.v1.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../prompts/drafting/scene-v1.md" Link="prompts/drafting/scene-v1.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
