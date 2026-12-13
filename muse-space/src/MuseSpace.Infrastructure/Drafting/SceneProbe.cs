@@ -10,7 +10,7 @@ internal sealed record ReaderProbe(string Question, ImmutableArray<string> Optio
 
 internal static class SceneProbe
 {
-    private sealed record Choice(string Id, string Answer, int Line, string Reason);
+    private sealed record Choice(string Id, string Answer, int Line, string Reason, JsonElement Question = default);
     private sealed record Response(Choice[] Items);
     internal sealed record Sentence(int Paragraph, string Text);
 
@@ -69,6 +69,8 @@ internal static class SceneProbe
         foreach (var row in result.Items)
         {
             if (row is null || !expected.Remove(row.Id, out var probe) ||
+                (row.Question.ValueKind != JsonValueKind.Undefined &&
+                 (row.Question.ValueKind != JsonValueKind.String || row.Question.GetString() != probe.Question)) ||
                 (row.Answer != "待核" && !probe.Options.Contains(row.Answer)) || row.Line < 1 || row.Line > lines.Length)
                 return null;
             var anchor = lines[row.Line - 1];

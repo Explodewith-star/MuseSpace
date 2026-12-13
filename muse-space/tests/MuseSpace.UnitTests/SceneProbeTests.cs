@@ -14,6 +14,30 @@ public sealed class SceneProbeTests
     private static string Answer(string choice, int line = 2) =>
         JsonSerializer.Serialize(new { items = new[] { new { id = "x", answer = choice, line, reason = "看动作" } } });
 
+    [Theory]
+    [InlineData("他拿的是什么？", "雨伞", 2, true)]
+    [InlineData("他拿的是什么?", "雨伞", 2, false)]
+    [InlineData(null, "雨伞", 2, false)]
+    [InlineData("他拿的是什么？", "手套", 2, false)]
+    [InlineData("他拿的是什么？", "雨伞", 3, false)]
+    public async Task OnlyExactQuestionEchoIsAccepted(string? question, string answer, int line, bool clear)
+    {
+        var reply = JsonSerializer.Serialize(new { items = new[] { new { id = "x", question, answer, line, reason = "正文" } } });
+        var audit = await SceneReader.InspectAsync(V, Story, [Goal("雨伞")], (_, _, _) => Task.FromResult(reply));
+        Assert.Equal(clear, audit.Clear);
+    }
+
+    [Theory]
+    [InlineData("extra")]
+    [InlineData("id")]
+    [InlineData("question")]
+    public async Task EchoDoesNotRelaxOtherFields(string field)
+    {
+        var reply = Answer("雨伞").Replace("\"id\":", $"\"{field}\":\"他拿的是什么？\",\"question\":\"他拿的是什么？\",\"id\":");
+        var audit = await SceneReader.InspectAsync(V, Story, [Goal("雨伞")], (_, _, _) => Task.FromResult(reply));
+        Assert.Equal("format", audit.Error);
+    }
+
     [Fact]
     public async Task ExpectedAnswerDoesNotReachTheExtractor()
     {

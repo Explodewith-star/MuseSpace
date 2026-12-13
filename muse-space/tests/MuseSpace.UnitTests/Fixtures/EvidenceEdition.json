@@ -1,0 +1,265 @@
+{
+  "Source": {
+    "TaskId": "synthetic-edition",
+    "ChapterId": "cover",
+    "Parent": null,
+    "Brief": "宋遥和陈墨是同桌。\n校刊毕业特辑今晚必须送印。\n这两张封面是宋遥拍的照片版和陈墨画的速写版，只能选一张。\n毕业后两人再没机会替校刊做封面了。\n走廊的电子屏并排显示两张封面的缩小图。校刊的名字必须在小图上看得清，他们说好以这个为准。\n傍晚，学校编辑室只剩宋遥、陈墨。两张封样还夹在宋遥手里的文件夹里。电脑旁有一张送印单。宋遥是本期主编。只写宋遥当下能感知的事，不进陈墨内心，不插叙，不另增人物，不跳到次日。",
+    "Contract": {
+      "Actors": [
+        "宋遥",
+        "陈墨"
+      ],
+      "InitiallyPresent": [
+        "宋遥",
+        "陈墨"
+      ],
+      "FinallyPresent": [
+        "宋遥",
+        "陈墨"
+      ],
+      "RequiredPoints": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "Actions": [
+        {
+          "Id": "raise",
+          "Actor": "宋遥",
+          "Point": 1,
+          "Move": "Inside",
+          "After": []
+        },
+        {
+          "Id": "front",
+          "Actor": "宋遥",
+          "Point": 2,
+          "Move": "Exit",
+          "After": [
+            "raise"
+          ]
+        },
+        {
+          "Id": "test",
+          "Actor": "陈墨",
+          "Point": 2,
+          "Move": "Inside",
+          "After": [
+            "front"
+          ]
+        },
+        {
+          "Id": "see",
+          "Actor": "宋遥",
+          "Point": 3,
+          "Move": "Outside",
+          "After": [
+            "test"
+          ]
+        },
+        {
+          "Id": "back",
+          "Actor": "宋遥",
+          "Point": 4,
+          "Move": "Enter",
+          "After": [
+            "see"
+          ]
+        },
+        {
+          "Id": "settle",
+          "Actor": "宋遥",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "back"
+          ]
+        },
+        {
+          "Id": "offer",
+          "Actor": "陈墨",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "settle"
+          ]
+        },
+        {
+          "Id": "accept",
+          "Actor": "宋遥",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "offer"
+          ]
+        }
+      ],
+      "Observation": "see",
+      "Decision": "settle"
+    },
+    "Instructions": {
+      "raise": {
+        "Text": "从文件夹里抽出两张封样，一左一右摆到桌上。"
+      },
+      "front": {
+        "Text": "走出编辑室，站到走廊电子屏前。"
+      },
+      "test": {
+        "Text": "留在编辑室，隔着开着的门告诉宋遥两张图已传到屏上。"
+      },
+      "see": {
+        "Text": "看屏上两张小图的刊名。"
+      },
+      "back": {
+        "Text": "回到编辑室，对陈墨说出两张小图的刊名各自看得怎样。"
+      },
+      "settle": {
+        "Text": "明确说出用哪一版作封面。"
+      },
+      "offer": {
+        "Text": "把选中的封样夹在送印单上。"
+      },
+      "accept": {
+        "Text": "在送印单上签下自己的名字。"
+      }
+    },
+    "TargetCharacters": 800
+  },
+  "Design": {
+    "Motives": [
+      {
+        "Actor": "宋遥",
+        "Want": "让自己的照片登上封面",
+        "Risk": "失去最后的机会"
+      },
+      {
+        "Actor": "陈墨",
+        "Want": "让速写被看见",
+        "Risk": "速写落选"
+      }
+    ],
+    "Beats": [
+      {
+        "Actions": [
+          "raise"
+        ],
+        "CompletedPoints": [
+          1
+        ]
+      },
+      {
+        "Actions": [
+          "front",
+          "test",
+          "see"
+        ],
+        "CompletedPoints": [
+          2,
+          3
+        ]
+      },
+      {
+        "Actions": [
+          "back",
+          "settle",
+          "offer",
+          "accept"
+        ],
+        "CompletedPoints": [
+          4
+        ]
+      }
+    ],
+    "Fork": {
+      "Question": {
+        "Action": "see",
+        "Observer": "宋遥",
+        "Subject": "哪一版缩小后刊名仍清晰"
+      },
+      "First": {
+        "Value": "drawing",
+        "Observation": "速写版刊名清楚，照片版的刊名糊成了一片。",
+        "Decision": "选速写版。",
+        "CostBearer": "宋遥",
+        "Cost": "照片没能登上最后一期封面。"
+      },
+      "Second": {
+        "Value": "photo",
+        "Observation": "照片版刊名清楚，速写版的刊名糊成了一片。",
+        "Decision": "选照片版。",
+        "CostBearer": "陈墨",
+        "Cost": "速写没能登上最后一期封面。"
+      }
+    }
+  },
+  "Questions": [
+    {
+      "Rule": "Convey",
+      "Description": "宋遥和陈墨是同桌。",
+      "Probe": {
+        "Question": "两人是什么关系？",
+        "Options": [
+          "同桌",
+          "仅交代一起办刊",
+          "未交代或其他"
+        ],
+        "Expected": "同桌"
+      }
+    },
+    {
+      "Rule": "Convey",
+      "Description": "校刊毕业特辑今晚必须送印。",
+      "Probe": {
+        "Question": "毕业特辑什么时候必须送印？",
+        "Options": [
+          "今晚",
+          "其他时间",
+          "未交代"
+        ],
+        "Expected": "今晚"
+      }
+    },
+    {
+      "Rule": "Convey",
+      "Description": "这两张封面是宋遥拍的照片版和陈墨画的速写版，只能选一张。",
+      "Probe": {
+        "Question": "封面名额与作者如何对应？",
+        "Options": [
+          "只能选一张，宋遥拍照陈墨画速写",
+          "陈墨拍照宋遥画速写",
+          "两人都能入选",
+          "其他或未交代"
+        ],
+        "Expected": "只能选一张，宋遥拍照陈墨画速写"
+      }
+    },
+    {
+      "Rule": "Convey",
+      "Description": "毕业后两人再没机会替校刊做封面了。",
+      "Probe": {
+        "Question": "毕业后还有机会替校刊做封面吗？",
+        "Options": [
+          "没有",
+          "有",
+          "未交代"
+        ],
+        "Expected": "没有"
+      }
+    },
+    {
+      "Rule": "Action",
+      "Description": "宋遥从文件夹里抽出两张封样，一左一右摆到桌上。",
+      "Probe": {
+        "Question": "宋遥实际怎样处置两张封样？",
+        "Options": [
+          "取出并排摆在桌上",
+          "只是说要摆",
+          "已在桌上没写取出",
+          "其他或未交代"
+        ],
+        "Expected": "取出并排摆在桌上"
+      }
+    }
+  ]
+}
