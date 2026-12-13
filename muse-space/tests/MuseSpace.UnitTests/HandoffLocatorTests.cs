@@ -162,4 +162,34 @@ public sealed class HandoffLocatorTests
         Assert.True(inspected);
         Assert.Null(result.Draft);
     }
+
+    [Fact]
+    public async Task ReadersSeeIdenticalQuestionsForOppositeDisplayDecisions()
+    {
+        var file = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidencePrintChecks.json");
+        var sets = JsonSerializer.Deserialize<Dictionary<string, ReaderGoal[]>>(
+            await File.ReadAllTextAsync(file), SceneReader.Format)!;
+        const string text = "纸字写着周三代写书信。她说看得清。彩色样张还挂着。蒋桥收起了旧告示。";
+        string[] answers = ["写明周三代写书信", "说看得清", "还挂着", "蒋桥收起来"];
+        string? previous = null;
+        foreach (var name in new[] { "legible", "lost" })
+        {
+            var goals = sets["common"].Concat(sets[name]).ToArray();
+            var doc = new EvidenceDocument("trial", name, null, text);
+            var audit = await SceneReader.InspectAsync(doc.Version, text, [.. goals], (_, input, _) =>
+            {
+                Assert.DoesNotContain("expected", input);
+                Assert.DoesNotContain("description", input);
+                previous ??= input;
+                Assert.Equal(previous, input);
+                return Task.FromResult(JsonSerializer.Serialize(new
+                {
+                    items = goals.Select((g, i) => new { id = g.Id, line = i + 1, answer = answers[i], reason = "标注" })
+                }));
+            });
+            Assert.Null(audit.Error);
+            Assert.Equal(4, audit.Findings.Length);
+            Assert.Equal(name == "legible" ? 0 : 3, audit.Findings.Count(f => f.Issue == "unmet"));
+        }
+    }
 }
