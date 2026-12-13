@@ -240,6 +240,21 @@ public sealed partial class ChapterDraftValidationTests
     [InlineData("小陈把出门的念头压了下来。", true)]
     [InlineData("小陈出门的那一刻还记得吗？", true)]
     [InlineData("小陈出门前先给小何倒茶。", true)]
+    [InlineData("她跨过门槛。门在身后关了。", false)]
+    [InlineData("“我去看灯。”她说，然后跨出门外。", false)]
+    [InlineData("他转身走出船舱。", false)]
+    [InlineData("屋里只剩小陈一个人。", false)]
+    [InlineData("门合上了。舱内只剩一人。", false)]
+    [InlineData("她跨过门槛前停住了。", true)]
+    [InlineData("“她跨过门槛。”他念出了最后一句。", true)]
+    [InlineData("他没跨出门外。", true)]
+    [InlineData("她走出阴影，推开窗。", true)]
+    [InlineData("她心想，屋里只剩一人就糟了。", true)]
+    [InlineData("柜子里只剩一人份的干粮。", true)]
+    [InlineData("屋里只有两个人。", true)]
+    [InlineData("小陈跨过了门槛。", false)]
+    [InlineData("他走出休息室。", false)]
+    [InlineData("“如果明早，屋内只剩一人，怎么办？”", true)]
     public async Task RoundTripMustStillHoldAtTheEnd(string suffix,bool pass)
     {
         string[] quotes = ["舱内两人","小陈出门。","小陈回屋","舱里又只剩小陈和小何两人"];

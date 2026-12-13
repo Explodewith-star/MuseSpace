@@ -102,22 +102,31 @@ internal static partial class DraftQuantityCheck
     }
 
     // A balance at the first return is not necessarily the requested closing state.
-    // Only flag explicit, named movements in narration. A flag demands another review.
+    // Flag an explicit location change even if the narrator switched to a pronoun.
+    // Do not guess the actor or authorize edits from this signal.
+    [GeneratedRegex(@"(?:^|[。！？；，\n])[\t ]*(?:他|她|我|两人|二人|他们|她们|(?<name>[\p{IsCJKUnifiedIdeographs}]{2,4}?))??(?:然后|随即|便|又|转身|已经|接着)?(?:跨过了?门槛|(?:跨|迈|走|退|踏|跑)(?:出|进|入)了?(?:屋外|门外|门内|屋内|房间|房门|大门|屋子|船舱|舱门|[\p{IsCJKUnifiedIdeographs}]{1,5}室|屋|门|去|来)|出门|出屋|进门|进屋|回屋|离场)(?=[。；！，\n]|$)")]
+    private static partial Regex LaterCrossing();
+
+    [GeneratedRegex(@"(?:^|[。！？；，\n])[\t ]*(?:屋里|屋内|室内|房间里|舱内|舱里|场内|在场|现场|[\p{IsCJKUnifiedIdeographs}]{1,6}室里)(?:只剩|仅剩|仅有|只有)(?:了)?(?:他|她|我|[\p{IsCJKUnifiedIdeographs}]{2,4}?)??(?<n>[零一二两三四五六七八九十百\d]+)(?:个|名|位)?人(?=[。；！，\n]|$)")]
+    private static partial Regex LaterCount();
+
+    // A time clause can also report a completed exit, e.g. 他出门时把门带严。
     [GeneratedRegex(@"(?:^|[。！？；，\n])[\t ]*(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:又|再次|随后|随即|转身|已经)?(?:出门|出屋|离场|走出|离开|进门|进屋|回屋|返回|入场|折返)(?:了)?(?:时(?=把|将|顺手|带上)|(?=[，。；！\n]|$)|(?:房间|屋子|房门|大门|舱门|门口|房门口|房|门|去|来)(?=[，。；！\n]|$))")]
     private static partial Regex LaterMovement();
 
-    private static bool LaterParticipantEvent(string text, int after, string point, string last)
+    private static bool LaterParticipantEvent(string text, int after, string point, string last, int expected)
     {
         var tail = text[after..];
+        bool Named(string name) => point.Contains(name, StringComparison.Ordinal) || last.Contains(name, StringComparison.Ordinal);
+        bool Narration(int i) => text.LastIndexOf('“', after + i) <= text.LastIndexOf('”', after + i)
+            && text.LastIndexOf('「', after + i) <= text.LastIndexOf('」', after + i);
+
         foreach (Match m in LaterMovement().Matches(tail))
-        {
-            var who = m.Groups["who"].Value;
-            if (!point.Contains(who, StringComparison.Ordinal) && !last.Contains(who, StringComparison.Ordinal)) continue;
-            var i = m.Groups["who"].Index;
-            if (tail.LastIndexOf('“', i) > tail.LastIndexOf('”', i)
-                || tail.LastIndexOf('「', i) > tail.LastIndexOf('」', i)) continue;
-            return true;
-        }
+            if (Named(m.Groups["who"].Value) && Narration(m.Index)) return true;
+        foreach (Match m in LaterCrossing().Matches(tail))
+            if ((!m.Groups["name"].Success || Named(m.Groups["name"].Value)) && Narration(m.Index)) return true;
+        foreach (Match m in LaterCount().Matches(tail))
+            if (Value(m.Groups["n"].Value) is int count && count != expected && Narration(m.Index)) return true;
         return false;
     }
 
@@ -202,8 +211,8 @@ internal static partial class DraftQuantityCheck
         }
         if (expectedAfterReturn is int expected)
         {
-            if (LaterParticipantEvent(text, offset, requirement, evidence[^1]))
-                return "末次人数引文之后还有成员出入，请核对真正结尾的在场者和全部变化。";
+            if (LaterParticipantEvent(text, offset, requirement, evidence[^1], expected))
+                return "末次人数引文之后还有出入或不同人数，请核对真正结尾的在场者和全部变化。";
             if (!returnedAfterExit) return "未按计划顺序列出离开和返回，请核对出入事件。";
             if (end != expected) return $"计划要求返回后场内 {expected} 人，末尾引文为 {end} 人，请核对最后时点。";
         }
