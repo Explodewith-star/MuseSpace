@@ -6,10 +6,10 @@ MuseSpace 后端运行于 ASP.NET Core .NET 10，负责项目和章节管理、�
 
 ## 开发入口
 
-- [本地开发快速开始](docs/GettingStarted.md)列出了数据库初始化、JWT、模型配置和启动步骤。
-- [章节草稿 API 与排查](docs/plan/RE/02-DraftGenerationUserGuide.md)说明章节生成、修改、采用和批量任务接口。
-- [EF Core 迁移使用规范](docs/EF-MigrationGuide.md)说明迁移的生成、检查与应用。
-- [创作入门](docs/WorkflowGuide.md)按网页操作介绍完整创作流程。
+- [本地开发快速开始](docs/12-部署与运维/本地开发环境.md)列出了数据库初始化、JWT、模型配置和启动步骤。
+- [章节草稿 API 与排查](docs/02-技术架构/章节草稿接口与排查.md)说明章节生成、修改、采用和批量任务接口。
+- [EF Core 迁移使用规范](docs/12-部署与运维/数据库迁移.md)说明迁移的生成、检查与应用。
+- [创作入门](docs/14-用户使用文档/快速开始.md)按网页操作介绍完整创作流程。
 
 ## 代码结构
 

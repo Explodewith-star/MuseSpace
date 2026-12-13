@@ -24,8 +24,8 @@ jobs:
           fetch-depth: 0
       - name: Check AI collaboration records and recovery tests
         run: |
-          python3 -B AI协作/08-自动化/check.py --ci
-          python3 -B AI协作/08-自动化/test_collaboration.py
+          python3 -B muse-space/docs/13-AI协作/08-自动化/check.py --ci
+          python3 -B muse-space/docs/13-AI协作/08-自动化/test_collaboration.py
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x

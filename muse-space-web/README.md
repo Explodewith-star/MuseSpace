@@ -4,7 +4,7 @@ Vue 3、TypeScript、Vite 和 Pinia 实现的网页创作工作台。创作者�
 
 ## 运行
 
-完整依赖、数据库和 API 配置见[本地开发快速开始](../muse-space/docs/GettingStarted.md)。后端使用 `https` 启动配置后，在本目录安装依赖并启动前端。
+完整依赖、数据库和 API 配置见[本地开发快速开始](../muse-space/docs/12-部署与运维/本地开发环境.md)。后端使用 `https` 启动配置后，在本目录安装依赖并启动前端。
 
 ```bash
 npm ci
@@ -15,7 +15,7 @@ npm run dev
 
 ## 开发与使用
 
-- [创作入门](../muse-space/docs/WorkflowGuide.md)介绍网页上的首章流程。
+- [创作入门](../muse-space/docs/14-用户使用文档/快速开始.md)介绍网页上的首章流程。
 - [前端开发规范](docs/frontend-guide.md)介绍组件、样式和 API 封装约定。
 - [项目路由](src/router/modules/projects.ts)和[章节 API 封装](src/api/chapters.ts)可用于追踪页面操作。
 

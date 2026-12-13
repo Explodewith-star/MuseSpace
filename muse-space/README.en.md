@@ -6,10 +6,10 @@ The MuseSpace backend runs on ASP.NET Core and .NET 10. It manages writing proje
 
 ## Getting started
 
-- [Local development setup](docs/GettingStarted.md) covers database initialization, JWT, model configuration, and startup.
-- [Web writing quickstart](docs/WorkflowGuide.md) shows how to write and export a first chapter.
-- [Chapter draft API and troubleshooting](docs/plan/RE/02-DraftGenerationUserGuide.md) documents generation, revision, adoption, and batch operations.
-- [Deployment documentation](docs/deployment/README.md) covers server setup and releases.
+- [Local development setup](docs/12-部署与运维/本地开发环境.md) covers database initialization, JWT, model configuration, and startup.
+- [Web writing quickstart](docs/14-用户使用文档/快速开始.md) shows how to write and export a first chapter.
+- [Chapter draft API and troubleshooting](docs/02-技术架构/章节草稿接口与排查.md) documents generation, revision, adoption, and batch operations.
+- [Deployment documentation](docs/12-部署与运维/部署资料索引.md) covers server setup and releases.
 
 ## Code map
 
