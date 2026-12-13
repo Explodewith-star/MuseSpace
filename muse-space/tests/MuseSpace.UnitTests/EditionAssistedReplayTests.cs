@@ -17,7 +17,7 @@ public sealed class EditionAssistedReplayTests
         }
     }
 
-    private sealed record Sample(string Opening, string Patched, Call[] Calls, Call[] Controls, Call[] Endings);
+    private sealed record Sample(string Opening, string Patched, Call[] Calls, Call[] Controls, Call[] Endings, Call[] Repair);
     private static string Read(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name + ".json"));
 
@@ -98,5 +98,29 @@ public sealed class EditionAssistedReplayTests
         Assert.Equal(clear ? null : "unmet", audit.Findings[3].Issue);
         Assert.Equal(ReaderSignal.Shown, audit.Findings[4].Signal);
         Assert.Equal(clear ? null : "prerequisite", audit.Findings[4].Issue);
+    }
+
+    [Fact]
+    public async Task PressingTheCornerDoesNotFixTheMissingAttachment()
+    {
+        var sample = Load();
+        var text = sample.Calls.Single(c => c.Kind == "third").Reply;
+        var first = sample.Endings.Single(c => c.Kind == "placed");
+        var version = new EvidenceDocument("edition", "placed", null, text).Version;
+        var audit = await SceneReader.InspectAsync(version, text, EditionInfillTrial.EndingQuestions,
+            (s, u, _) => Task.FromResult(first.Answer(s, u)));
+        var site = audit.Findings.Single(f => f.Goal.Id == "clip" && f.Issue == "unmet").Anchor;
+        Assert.Equal("陈墨把封样端端正正地放到送印单上方，纸页一角对齐，像是怕多出一点。", site.Quote);
+        var insert = sample.Repair.Single(c => c.Kind == "insert");
+        var verify = sample.Repair.Single(c => c.Kind == "verify");
+        var preview = await SceneInfill.PreviewAsync(text, audit, [new("clip", site, false)],
+            (s, u, _) => Task.FromResult(insert.Answer(s, u)),
+            (s, u, _) => Task.FromResult(verify.Answer(s, u)));
+        Assert.Equal("recheck", preview.Error);
+        Assert.Null(preview.Text);
+        Assert.NotNull(preview.Recheck);
+        Assert.Equal(version.TextHash, preview.Recheck.Version.Parent);
+        Assert.Equal("unmet", preview.Recheck.Findings.Single(f => f.Goal.Id == "clip").Issue);
+        Assert.Equal("prerequisite", preview.Recheck.Findings.Single(f => f.Goal.Id == "sign").Issue);
     }
 }
