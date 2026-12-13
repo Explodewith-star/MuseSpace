@@ -101,10 +101,30 @@ internal static partial class DraftQuantityCheck
             .Take(12);
     }
 
+    // A balance at the first return is not necessarily the requested closing state.
+    // Only flag explicit, named movements in narration. A flag demands another review.
+    [GeneratedRegex(@"(?:^|[。！？；，\n])[\t ]*(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:又|再次|随后|随即|转身|已经)?(?:出门|出屋|离场|走出|离开|进门|进屋|回屋|返回|入场|折返)(?:了)?(?:时(?=把|将|顺手|带上)|(?=[，。；！\n]|$)|(?:房间|屋子|房门|大门|舱门|门口|房门口|房|门|去|来)(?=[，。；！\n]|$))")]
+    private static partial Regex LaterMovement();
+
+    private static bool LaterParticipantEvent(string text, int after, string point, string last)
+    {
+        var tail = text[after..];
+        foreach (Match m in LaterMovement().Matches(tail))
+        {
+            var who = m.Groups["who"].Value;
+            if (!point.Contains(who, StringComparison.Ordinal) && !last.Contains(who, StringComparison.Ordinal)) continue;
+            var i = m.Groups["who"].Index;
+            if (tail.LastIndexOf('“', i) > tail.LastIndexOf('”', i)
+                || tail.LastIndexOf('「', i) > tail.LastIndexOf('」', i)) continue;
+            return true;
+        }
+        return false;
+    }
+
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
     public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired, int? expectedAfterReturn,
-        IReadOnlyList<string> evidence, out string? calculation)
+        IReadOnlyList<string> evidence, out string? calculation, string requirement)
     {
         calculation = null;
         if (!point.TryGetProperty("scope", out var scope) || scope.ValueKind != JsonValueKind.String
@@ -182,6 +202,8 @@ internal static partial class DraftQuantityCheck
         }
         if (expectedAfterReturn is int expected)
         {
+            if (LaterParticipantEvent(text, offset, requirement, evidence[^1]))
+                return "末次人数引文之后还有成员出入，请核对真正结尾的在场者和全部变化。";
             if (!returnedAfterExit) return "未按计划顺序列出离开和返回，请核对出入事件。";
             if (end != expected) return $"计划要求返回后场内 {expected} 人，末尾引文为 {end} 人，请核对最后时点。";
         }

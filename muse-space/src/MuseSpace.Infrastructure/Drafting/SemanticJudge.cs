@@ -413,7 +413,7 @@ public sealed partial class SemanticJudge
                 }.OfType<string>());
                 scores.Add(new DimensionScore("must_include_points", 0, true, details));
                 blockers.Add("must_include_points");
-                violation = string.IsNullOrWhiteSpace(violation) ? details : $"{violation}\n{details}";
+                violation = string.IsNullOrWhiteSpace(violation) ? details : $"{details}\n{violation}";
             }
 
             return new ValidationVerdict
@@ -493,7 +493,7 @@ public sealed partial class SemanticJudge
                         && DraftQuantityCheck.HasCounterexample(draftText, excerpts, target)))
                     {
                         uncertainty = DraftQuantityCheck.CheckBalance(check, draftText, names,
-                            DraftQuantityCheck.RequiresLocalScope(point), expected, excerpts, out var calculation);
+                            DraftQuantityCheck.RequiresLocalScope(point), expected, excerpts, out var calculation, point);
                         if (calculation is not null && uncertainty is null) reason = $"{reason} {calculation}";
                     }
                 }

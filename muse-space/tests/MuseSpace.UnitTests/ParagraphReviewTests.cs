@@ -232,6 +232,41 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Null(bad.OpeningScene);
     }
 
+    [Theory]
+    [InlineData("小陈出门时把门带严。小何独自坐在桌边。", false)]
+    [InlineData("小何出门，脚步远了。", false)]
+    [InlineData("小陈说：“明天小何出门时记得锁门。”", true)]
+    [InlineData("小陈没有出门。", true)]
+    [InlineData("小陈把出门的念头压了下来。", true)]
+    [InlineData("小陈出门的那一刻还记得吗？", true)]
+    [InlineData("小陈出门前先给小何倒茶。", true)]
+    public async Task RoundTripMustStillHoldAtTheEnd(string suffix,bool pass)
+    {
+        string[] quotes = ["舱内两人","小陈出门。","小陈回屋","舱里又只剩小陈和小何两人"];
+        var full = ReviewForFirstPoint(JsonSerializer.Serialize(quotes)).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit","enter"] """);
+        var result = await new SemanticJudge(new ScriptedClient(full,full),NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["小陈走出船舱后返回，最后舱内仍只有小陈和小何两人"] },
+                "舱内两人。小陈出门。小陈回屋。舱里又只剩小陈和小何两人。\n"+suffix,default);
+        Assert.Equal(pass,result.Passed);
+        Assert.Equal(!pass,result.ReviewUnavailable);
+    }
+
+    [Fact]
+    public async Task EachSceneHasOneLengthAndCarriesEndState()
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            SceneGoal = "约1800字，争夺一封900字的信。", MustIncludePoints = ["小陈走出船舱后返回，最后舱内仍只有小陈和小何两人"] };
+        var client = new ScriptedClient(OpeningJson);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx,default));
+        var first = Assert.Single(client.Prompts);
+        Assert.DoesNotContain("1800字",first);
+        Assert.Contains("约720字",first);
+        Assert.Contains("900字的信",first);
+        Assert.Contains("最后舱内仍只有小陈和小何两人",ctx.RenderedUserPrompt);
+    }
+
     private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter
     {
         public int CountTokens(string text) => text.Length;
