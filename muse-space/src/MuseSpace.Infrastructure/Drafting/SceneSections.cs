@@ -4,7 +4,24 @@ using System.Text;
 namespace MuseSpace.Infrastructure.Drafting;
 
 internal sealed record SectionRelease(string BackgroundLine, string Action, string DeferredEvent);
-internal sealed record SectionAttempt(int Number, string Text, ReaderAudit? Review);
+internal sealed record SectionChoice(string ActionId, string Subject, string First, string Second)
+{
+    private const string Unset = "尚未选定";
+    private const string Other = "已选定其他结果或已选定但没说是哪一个";
+
+    public ReaderGoal? Before(WritingStep? step)
+    {
+        if (step is null || string.IsNullOrWhiteSpace(ActionId) || ActionId != step.Proposal.Id ||
+            string.IsNullOrWhiteSpace(Subject)) return null;
+        ImmutableArray<string> options = [First, Second, Other, Unset];
+        if (options.Any(o => string.IsNullOrWhiteSpace(o) || o != o.Trim() || o == "待核") ||
+            options.Distinct().Count() != options.Length) return null;
+        return new("selection", ReaderRule.Convey, "选择者还未定案", Probe: new(
+            $"截至本段结束，{step.Actor}最终选定的{Subject}是哪一个？", options, Unset));
+    }
+}
+
+internal sealed record SectionAttempt(int Number, string Text, ReaderAudit? Review, ReaderAudit? Selection = null);
 internal sealed record SectionResult(ImmutableArray<SectionAttempt> Attempts, string? Text, string? Stop);
 
 // Trial writer for an already reviewed, bound input. No save or retry. A delivered text still needs
@@ -65,7 +82,8 @@ internal static class SceneSections
         IEnumerable<SceneDisclosure> approved, int minHan, int maxHan,
         Func<string, string, CancellationToken, Task<string>> write,
         Func<string, string, CancellationToken, Task<string>> read,
-        CancellationToken cancellation = default, ImmutableArray<SectionRelease> releases = default)
+        CancellationToken cancellation = default, ImmutableArray<SectionRelease> releases = default,
+        SectionChoice? choice = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (minHan < 1 || maxHan < minHan || input.Beats.IsDefaultOrEmpty ||
@@ -80,6 +98,8 @@ internal static class SceneSections
         var decisions = input.Beats.SelectMany(b => b.Steps).Where(s => s.Proposal.Decision != null).ToArray();
         if (decisions.Length > 1) return new([], null, "decisions");
         var pending = decisions.SingleOrDefault();
+        var selection = choice?.Before(pending);
+        if (choice is not null && selection is null) return new([], null, "choice");
         var attempts = ImmutableArray.CreateBuilder<SectionAttempt>();
         SectionResult Fail(string why) => new(attempts.ToImmutable(), null, why);
         var prefix = "";
@@ -89,7 +109,7 @@ internal static class SceneSections
             cancellation.ThrowIfCancellationRequested();
             var number = attempts.Count + 1;
             if (pending != null && beat.Steps.Contains(pending)) pending = null;
-            var (prompt, goals) = Prepare(layout, beat, prefix, releases, pending);
+            var (prompt, goals) = Prepare(layout, beat, prefix, releases, selection is null ? pending : null);
             releases = releases.Where(r => !beat.Steps.Any(s => s.Proposal.Id == r.Action)).ToImmutableArray();
             var text = await write(Writer, prompt, cancellation);
             cancellation.ThrowIfCancellationRequested();
@@ -108,6 +128,13 @@ internal static class SceneSections
             cancellation.ThrowIfCancellationRequested();
             attempts[^1] = new(number, text, review);
             if (!review.Clear) return Fail(review.Error ?? "unmet");
+            if (selection is not null && pending is not null)
+            {
+                var answer = await SceneReader.InspectAsync(version, text, [selection], read, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                attempts[^1] = new(number, text, review, answer);
+                if (!answer.Clear) return Fail(answer.Error ?? "selection");
+            }
             prefix = prefix.Length == 0 ? text : prefix + "\n\n" + text;
         }
         return new(attempts.ToImmutable(), prefix, null);

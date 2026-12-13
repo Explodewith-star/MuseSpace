@@ -195,6 +195,60 @@ public sealed class SceneSectionsTests
         Assert.Equal(0, calls);
     }
 
+    [Theory]
+    [InlineData("尚未选定", 2)]
+    [InlineData("红色", 1)]
+    [InlineData("蓝色", 1)]
+    [InlineData("已选定其他结果或已选定但没说是哪一个", 1)]
+    [InlineData("待核", 1)]
+    [InlineData("猜测", 1)]
+    public async Task ExplicitChoiceUsesSeparateEvidenceBeforeDecisionOnly(string answer, int expected)
+    {
+        const string pair = "红色";
+        var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, prompt, _) =>
+            {
+                Assert.DoesNotContain(pair, prompt);
+                return Task.FromResult(++calls == 1 ? First : Last);
+            }, (system, prompt, _) =>
+            {
+                checks++;
+                Assert.DoesNotContain("early-choice", prompt);
+                if (checks == 2)
+                {
+                    Assert.Contains("姐姐最终选定的颜色", prompt);
+                    Assert.DoesNotContain("选择者还未定案", prompt);
+                    Assert.DoesNotContain("洗衣", prompt);
+                    return Task.FromResult(JsonSerializer.Serialize(new { items = new[] {
+                        new { id="selection", answer, line=1, reason="模拟" } } }));
+                }
+                Assert.Equal(SceneReader.Prompt, system);
+                string[] quotes = checks == 1 ? ["姐妹二人", "姐姐推门"] : ["妹妹提水", "姐姐决定洗衣"];
+                return Task.FromResult(JsonSerializer.Serialize(new {
+                    items=quotes.Select((quote,i)=>new { id="g"+i, signal="Shown", paragraph=1, quote, reason="模拟" }) }));
+            }, choice: new("decide", "颜色", pair, "蓝色"));
+        Assert.Equal(expected, calls);
+        Assert.Equal(expected + 1, checks);
+        Assert.Equal(expected == 2, result.Text != null);
+        Assert.True(result.Attempts[0].Review!.Clear);
+        Assert.Equal(expected == 2, result.Attempts[0].Selection!.Clear);
+        Assert.Equal(result.Attempts[0].Review!.Version, result.Attempts[0].Selection!.Version);
+    }
+
+    [Theory]
+    [InlineData("unknown", "蓝色")]
+    [InlineData("decide", "红色")]
+    [InlineData("decide", "待核")]
+    [InlineData("decide", "尚未选定")]
+    [InlineData("decide", " 蓝色")]
+    public async Task BadOptionsCannotStart(string id, string second)
+    {
+        var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException(),
+            choice: new(id, "颜色", "红色", second));
+        Assert.Equal("choice", result.Stop);
+    }
+
     [Fact]
     public async Task DecisionBeforeItsBeatStopsEvenWithoutEarlyObservation()
     {
