@@ -1,0 +1,73 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+public sealed class SceneProbeTests
+{
+    private const string Story = "她问：“现在走吗？”\n\n他拿起伞。";
+    private static readonly EvidenceVersion V = new EvidenceDocument("t", "c", null, Story).Version;
+    private static ReaderGoal Goal(int expected) => new("x", ReaderRule.Action, "他拿起伞",
+        Probe: new("他拿的是什么？", ["雨伞", "手套"], expected));
+
+    private static string Answer(int choice, int line = 2) =>
+        JsonSerializer.Serialize(new { items = new[] { new { id = "x", answer = choice, line, reason = "看动作" } } });
+
+    [Fact]
+    public async Task ExpectedAnswerDoesNotReachTheExtractor()
+    {
+        var requests = new List<string>();
+        Task<string> Ask(string s, string u, CancellationToken token)
+        {
+            requests.Add(u);
+            Assert.DoesNotContain("expected", u);
+            Assert.Contains("L1 她问：“现在走吗？”", u);
+            return Task.FromResult("```json\n" + Answer(1) + "\n```");
+        }
+        var a = await SceneReader.InspectAsync(V, Story, [Goal(1)], Ask);
+        var b = await SceneReader.InspectAsync(V, Story, [Goal(2) with { Description = "他拿起手套" }], Ask);
+        Assert.Equal(requests[0], requests[1]);
+        Assert.True(a.Clear);
+        Assert.Equal("他拿起伞。", a.Findings.Single().Anchor.Quote);
+        Assert.Equal(2, a.Findings.Single().Anchor.Paragraph);
+        Assert.Equal("unmet", b.Findings.Single().Issue);
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(3, 2)]
+    [InlineData(1, 3)]
+    [InlineData(1, 0)]
+    public async Task UnknownOrInvalidNeverClears(int choice, int line)
+    {
+        var audit = await SceneReader.InspectAsync(V, Story, [Goal(1)],
+            (_, _, _) => Task.FromResult(Answer(choice, line)));
+        Assert.False(audit.Clear);
+        var result = await SceneRevision.PreviewAsync(V, Story, audit,
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException());
+        Assert.Null(result.Text);
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("cross")]
+    public async Task ShadowQuestionsWithholdBothOutcomes(string key)
+    {
+        using var book = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,
+            "Fixtures", "EvidenceReaderGoals.json")));
+        var goals = new[] { "common", key }.SelectMany(k => book.RootElement.GetProperty(k)
+            .Deserialize<ReaderGoal[]>(SceneReader.Format)!).ToImmutableArray();
+        Assert.Equal(9, goals.Length);
+        string? seen = null;
+        var result = await SceneReader.InspectAsync(V, Story, goals, (_, input, _) =>
+        {
+            seen = input;
+            return Task.FromResult("{}");
+        });
+        Assert.NotNull(seen);
+        Assert.DoesNotContain("expected", seen);
+        Assert.DoesNotContain("description", seen);
+        Assert.False(result.Clear);
+    }
+}

@@ -3,68 +3,170 @@
     {
       "id": "first",
       "rule": "Action",
-      "description": "许葵在幕后先亲自试升新帆，帆角被她挑起也算。"
+      "description": "许葵在幕后先亲自试升新帆，帆角被她挑起也算。",
+      "probe": {
+        "question": "谁最先用杆让帆离开船板？哪怕只升一点也算。别把装帆、理线当试升。",
+        "options": [
+          "陈素",
+          "许葵",
+          "无法判断"
+        ],
+        "expected": 2
+      }
     },
     {
       "id": "pass",
       "rule": "Action",
       "description": "许葵把操杆交给母亲陈素，母亲接手。",
-      "after": "first"
+      "after": "first",
+      "probe": {
+        "question": "许葵去幕前之前，谁把操杆交给谁？",
+        "options": [
+          "女儿交给母亲",
+          "母亲交给女儿",
+          "未交代"
+        ],
+        "expected": 1
+      }
     },
     {
       "id": "front",
       "rule": "Action",
       "description": "许葵绕到幕前，母亲留在幕后。",
-      "after": "pass"
+      "after": "pass",
+      "probe": {
+        "question": "观察月亮时谁在幕前？",
+        "options": [
+          "陈素",
+          "母女都在",
+          "许葵",
+          "未交代"
+        ],
+        "expected": 3
+      }
     },
     {
       "id": "lower",
       "rule": "Action",
       "description": "许葵到了幕前以后，陈素按她的要求实际把帆从高处降下来。",
-      "after": "front"
+      "after": "front",
+      "probe": {
+        "question": "只看许葵已经走到幕前、第一次在前面要求降帆的时刻。紧接指令之前帆的位置及随后动作是哪种？不能把早已落平算作这次降下。",
+        "options": [
+          "已经落平，未重新降",
+          "原本升着，此时落下",
+          "未交代"
+        ],
+        "expected": 2
+      }
     },
     {
       "id": "raise",
       "rule": "Action",
       "description": "母亲在幕后又把帆升起，许葵在幕前观看。",
-      "after": "lower"
+      "after": "lower",
+      "probe": {
+        "question": "许葵在幕前时，发话再升后出现什么？",
+        "options": [
+          "帆升起",
+          "只落下",
+          "未交代"
+        ],
+        "expected": 1
+      }
     },
     {
       "id": "report",
       "rule": "Action",
       "description": "许葵回到幕后向母亲传达刚刚试验的结果，说明线影有无。",
-      "after": "raise"
+      "after": "raise",
+      "probe": {
+        "question": "回到幕后，许葵实际向母亲说出了什么试验现象？问剪线、处置船和说谁撑都不算描述现象。",
+        "options": [
+          "只有处置或答非所问",
+          "说出了线影是否出现",
+          "无回报"
+        ],
+        "expected": 2
+      }
     },
     {
       "id": "last",
       "rule": "Convey",
-      "description": "读者能了解今晚是母亲陈素最后一次登台，演完就不再登台。"
+      "description": "读者能了解今晚是母亲陈素最后一次登台，演完就不再登台。",
+      "probe": {
+        "question": "母亲今后登台的时间安排能确定到什么程度？仅据明确表述或必然推论。把掌船让给别人并不能排除以后继续登台。",
+        "options": [
+          "明确以后还会演",
+          "只知今晚安排，未来未交代",
+          "可确定今晚是她最后一次演出"
+        ],
+        "expected": 3
+      }
     }
   ],
   "clear": [
     {
       "id": "view",
       "rule": "Action",
-      "description": "许葵在幕前看到落帆和升帆时月面均没有黑线。"
+      "description": "许葵在幕前看到落帆和升帆时月面均没有黑线。",
+      "probe": {
+        "question": "许葵幕前看到升帆时的月面有何变化？",
+        "options": [
+          "出现线影",
+          "没有线影",
+          "未交代"
+        ],
+        "expected": 2
+      }
     },
     {
       "id": "choice",
       "rule": "Action",
       "description": "试验后母亲亲手把操杆递给许葵，许葵接下操杆，今晚由女儿掌船。",
-      "after": "report"
+      "after": "report",
+      "probe": {
+        "question": "回到幕后决定谁掌船时，谁亲手交出哪样东西？只看此时，不能用最初试帆或口头决定代替实际交接。",
+        "options": [
+          "陈素只递绳圈，许葵自己拿杆",
+          "许葵卸帆，把船交还母亲",
+          "陈素亲手递操杆，许葵接下",
+          "其他或未交代"
+        ],
+        "expected": 3
+      }
     }
   ],
   "cross": [
     {
       "id": "view",
       "rule": "Action",
-      "description": "许葵在幕前看到落帆月面干净、升帆时黑线横过月面。"
+      "description": "许葵在幕前看到落帆月面干净、升帆时黑线横过月面。",
+      "probe": {
+        "question": "许葵幕前看到升帆时的月面有何变化？",
+        "options": [
+          "出现线影",
+          "没有线影",
+          "未交代"
+        ],
+        "expected": 1
+      }
     },
     {
       "id": "choice",
       "rule": "Action",
       "description": "试验后许葵亲手卸下新帆，向母亲交还老船，今晚照旧由母亲掌船。",
-      "after": "report"
+      "after": "report",
+      "probe": {
+        "question": "回到幕后决定谁掌船时，谁亲手交出哪样东西？只看此时，不能用最初试帆或口头决定代替实际交接。",
+        "options": [
+          "陈素只递绳圈，许葵自己拿杆",
+          "许葵卸帆，把船交还母亲",
+          "陈素亲手递操杆，许葵接下",
+          "其他或未交代"
+        ],
+        "expected": 2
+      }
     }
   ]
 }

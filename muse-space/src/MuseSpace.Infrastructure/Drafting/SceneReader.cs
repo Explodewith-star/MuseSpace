@@ -9,7 +9,8 @@ namespace MuseSpace.Infrastructure.Drafting;
 // conveys to a reader. It is never a fact in the story world or a save decision.
 internal enum ReaderRule { Action, Convey, HintOnly, Defer, Forbidden }
 internal enum ReaderSignal { Shown, Implied, Missing, Conflict, Unsure }
-internal sealed record ReaderGoal(string Id, ReaderRule Rule, string Description, string? After = null);
+internal sealed record ReaderGoal(string Id, ReaderRule Rule, string Description, string? After = null,
+    ReaderProbe? Probe = null);
 internal sealed record ReaderFinding(ReaderGoal Goal, ReaderSignal Signal, Citation Anchor, EvidenceSpan Span,
     string Reason, string? Issue);
 internal sealed record ReaderAudit(EvidenceVersion Version, ImmutableArray<ReaderFinding> Findings, string? Error)
@@ -19,8 +20,8 @@ internal sealed record ReaderAudit(EvidenceVersion Version, ImmutableArray<Reade
 
 internal static class SceneReader
 {
-    private sealed record Reading(string Id, ReaderSignal Signal, int Paragraph, string Quote, string Reason);
-    private sealed record Reply(Reading[] Items);
+    internal sealed record Reading(string Id, ReaderSignal Signal, int Paragraph, string Quote, string Reason);
+    internal sealed record Reply(Reading[] Items);
     internal static readonly JsonSerializerOptions Format = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -81,14 +82,23 @@ internal static class SceneReader
                 || !ids.Add(goal.Id)) return Invalid("goals");
         }
 
-        var lines = Lines(text);
-        var input = JsonSerializer.Serialize(goals, Format) + "\n完整正文\n" + Numbered(lines);
-        if (input.Length > 32000) return Invalid("too-long");
-        var json = await ask(Prompt, input, cancellation);
-        cancellation.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(json)) return Invalid("format");
         Reply? reply;
-        try { reply = JsonSerializer.Deserialize<Reply>(json, Format); }
+        try
+        {
+            if (goals.Any(g => g.Probe is not null))
+            {
+                reply = await SceneProbe.CollectAsync(goals, text, ask, cancellation);
+            }
+            else
+            {
+                var input = JsonSerializer.Serialize(goals, Format) + "\n完整正文\n" + Numbered(Lines(text));
+                if (input.Length > 32000) return Invalid("too-long");
+                var json = await ask(Prompt, input, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(json)) return Invalid("format");
+                reply = JsonSerializer.Deserialize<Reply>(json, Format);
+            }
+        }
         catch (JsonException) { return Invalid("format"); }
         if (reply is null || reply.Items.Length != goals.Length ||
             reply.Items.Any(row => row is null || !ids.Remove(row.Id))) return Invalid("coverage");
