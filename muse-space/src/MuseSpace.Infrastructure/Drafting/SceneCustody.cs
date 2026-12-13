@@ -44,9 +44,9 @@ internal static class SceneCustody
         只返回 JSON 对象 {"events":[{"line":1,"kind":"Mention","actor":""}]}，无证据时返回空数组。
         """;
 
-    internal static bool Valid(ReaderGoal goal) =>
+    internal static bool Valid(ReaderGoal goal, bool readOnly = false) =>
         goal.Handoff is { } spec && goal.Rule == ReaderRule.Action && goal.After is not null &&
-        (!spec.ActionParts || spec.ApprovedEdit is not null) &&
+        (!spec.ActionParts || spec.ApprovedEdit is not null || readOnly) &&
         !string.IsNullOrWhiteSpace(goal.TransferItem) && !spec.Actors.IsDefaultOrEmpty &&
         !spec.Actors.Any(string.IsNullOrWhiteSpace) && spec.Actors.Distinct().Count() == spec.Actors.Length &&
         spec.From != spec.To && spec.Actors.Contains(spec.From) && spec.Actors.Contains(spec.To) &&
@@ -63,16 +63,22 @@ internal static class SceneCustody
         return evidence.Problem is null ? Replay(document, prior, target, evidence.Events) : evidence;
     }
 
+    // A read-only result with no assumed editing location or simulated handoff.
+    internal static async Task<CustodyCheck> InspectActualAsync(EvidenceDocument document, string text,
+        ReaderGoal goal, ReaderFinding prior, Func<string, string, CancellationToken, Task<string>> ask,
+        CancellationToken cancellation)
+    {
+        var evidence = await ExtractAsync(document, text, goal, ask, cancellation);
+        return evidence.Problem is null ? ReplayCore(document, prior, goal, null, evidence.Events) : evidence;
+    }
+
     // A pre-approved sentence limits the edit. It is never evidence of an actual transfer.
     internal static async Task<(ReaderFinding? Finding, string? Error)> InspectBoundedAsync(
         EvidenceDocument document, string text, ReaderGoal goal, ReaderFinding prior,
         Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
     {
         if (prior.Issue is not null || prior.Signal == ReaderSignal.Missing) return (null, "prerequisite");
-        var evidence = await ExtractAsync(document, text, goal, ask, cancellation);
-        if (evidence.Problem is not null) return (null, evidence.Problem);
-
-        var actual = ReplayCore(document, prior, goal, null, evidence.Events);
+        var actual = await InspectActualAsync(document, text, goal, prior, ask, cancellation);
         if (actual.Problem is null && actual.At is { } receipt && document.TryBind(receipt, out var received))
             return (new(goal, ReaderSignal.Shown, receipt, received, "已核到递出和接收", null, actual), null);
         if (actual.Problem != "handoff-unproven") return (null, actual.Problem ?? "handoff-citation");
@@ -86,7 +92,7 @@ internal static class SceneCustody
             prior.Span.Start + prior.Span.Length > span.Start) return (null, "handoff-slot");
 
         var gap = new ReaderFinding(goal, ReaderSignal.Missing, slot, span, "缺少交接，仅限指定原句", "unmet");
-        var simulated = Replay(document, prior, gap, evidence.Events);
+        var simulated = Replay(document, prior, gap, actual.Events);
         return (gap with { Issue = simulated.Problem ?? gap.Issue, Custody = simulated }, null);
     }
 
@@ -113,7 +119,7 @@ internal static class SceneCustody
             var value = sentence.Text;
             var start = 0;
             string? actor = null;
-            if (spec.ApprovedEdit is not null && value.Contains(item, StringComparison.Ordinal) &&
+            if ((spec.ApprovedEdit is not null || spec.ActionParts) && value.Contains(item, StringComparison.Ordinal) &&
                 value.IndexOfAny(['“', '”', '「', '」', '"']) < 0 && Lead(value) is { } first)
             {
                 actor = first;
@@ -207,7 +213,7 @@ internal static class SceneCustody
         foreach (var row in response.Events)
         {
             if (row is null || row.Line <= last || row.Line > lines.Length ||
-                (row.Kind == CustodyKind.NoReceipt && spec.ApprovedEdit is null) ||
+                (row.Kind == CustodyKind.NoReceipt && spec.ApprovedEdit is null && !spec.ActionParts) ||
                 !(spec.Actors.Contains(row.Actor) ||
                   (row.Actor == "" && row.Kind is CustodyKind.Mention or CustodyKind.Unclear)))
                 return Invalid("handoff-event");
@@ -227,6 +233,21 @@ internal static class SceneCustody
     internal static CustodyCheck Replay(EvidenceDocument document, ReaderFinding prior, ReaderFinding target,
         ImmutableArray<CustodyEvent> events) => ReplayCore(document, prior, target.Goal, target, events);
 
+    // Only explain a negative from a closed clause with an established giver.
+    // A denial never supplies a positive action, a receipt or an edit permission.
+    private static bool DeniesOffer(string quote, string giver, bool continuesTake)
+    {
+        if (quote.IndexOfAny(['“', '”', '「', '」', '"', '？', '?']) >= 0) return false;
+        var clause = quote[(quote.LastIndexOfAny(['，', '；', ',', ';']) + 1)..].Trim().TrimEnd('。', '！');
+        if (clause.StartsWith(giver, StringComparison.Ordinal)) clause = clause[giver.Length..];
+        else if (!continuesTake) return false;
+        if (clause.StartsWith("终究", StringComparison.Ordinal) || clause.StartsWith("最终", StringComparison.Ordinal)
+            || clause.StartsWith("始终", StringComparison.Ordinal)
+            || clause.StartsWith("最后", StringComparison.Ordinal)) clause = clause[2..];
+        return clause is "没递出去" or "没有递出去" or "没递出" or "没有递出" or "未递出"
+            or "没交出去" or "没有交出去" or "没有交出" or "未交出";
+    }
+
     private static CustodyCheck ReplayCore(EvidenceDocument document, ReaderFinding prior, ReaderGoal goal,
         ReaderFinding? target, ImmutableArray<CustodyEvent> events)
     {
@@ -239,6 +260,8 @@ internal static class SceneCustody
         var matched = false;
         var repair = target?.Issue == "unmet" ? target : null;
         Citation? receipt = null;
+        Citation? denial = null;
+        bool justTook = false;
         int lastEnd = 0;
         CustodyCheck Stop(string issue, Citation? at = null) => new(issue, at, events);
 
@@ -246,6 +269,16 @@ internal static class SceneCustody
         {
             if (!document.TryBind(entry.Evidence, out var span) || span.Start < lastEnd)
                 return Stop("handoff-citation", entry.Evidence);
+            if (spec.ActionParts && offer is null && holder == spec.From &&
+                entry.Kind is CustodyKind.NoReceipt or CustodyKind.Offer or CustodyKind.Mention &&
+                (entry.Actor == holder || entry.Actor == "") &&
+                DeniesOffer(entry.Evidence.Quote, holder, justTook && lastEnd == span.Start))
+            {
+                if (entry.Kind != CustodyKind.Mention) return Stop("handoff-not-offered", entry.Evidence);
+                denial = entry.Evidence;
+            }
+            justTook = entry.Kind == CustodyKind.Take && entry.Actor == spec.From &&
+                entry.Evidence.Quote.EndsWith('，');
             lastEnd = span.Start + span.Length;
 
             // Simulate the intended handoff only for feasibility of a missing-action edit.
@@ -296,6 +329,7 @@ internal static class SceneCustody
         }
         if (offer is not null) return Stop("handoff-pending", offer.Evidence);
         if (!matched && repair is not null && holder != spec.From) return Stop("handoff-before", repair.Anchor);
+        if (!matched && repair is null && denial is not null) return Stop("handoff-not-offered", denial);
         if (!matched && repair is null) return Stop("handoff-unproven", target?.Anchor);
         return new(null, receipt, events);
     }

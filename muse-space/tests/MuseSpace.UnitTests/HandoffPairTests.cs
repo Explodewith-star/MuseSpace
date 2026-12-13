@@ -354,7 +354,7 @@ public sealed class HandoffPairTests
     }
 
     [Theory]
-    [InlineData(1, "handoff-state")]
+    [InlineData(1, "handoff-not-offered")]
     [InlineData(2, "handoff-pending")]
     public async Task RecordedNegativeCasesNeverEstablishReceipt(int number, string error)
     {

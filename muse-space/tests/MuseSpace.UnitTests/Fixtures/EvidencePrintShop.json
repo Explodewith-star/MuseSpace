@@ -1,0 +1,196 @@
+{
+  "Source": {
+    "TaskId": "synthetic-letterpress",
+    "ChapterId": "window",
+    "Parent": null,
+    "Brief": "初冬傍晚，一间临街的小印铺。店里只有方苇和舅舅蒋桥。明早铺子由方苇接手。舅舅以后每周三来店里免费帮人写信，这个约定两人都清楚。方苇刚印好一张彩色样张，打算用它招揽请柬生意。橱窗只有一个挂钩，现在空着。玻璃上贴着一行浅色纸字“周三代写书信”。旧的白底黑字告示也写着同一句话，搁在柜台下。方苇答应过，无论如何得让人一眼看到这项服务。她得去街对面的报栏边，在橱窗灯打开之后，才能判断样张挂上时那行纸字是否看得清。\n铺门还开着。柜台上有当天的账本。店门唯一的铜钥匙起初在蒋桥手里。两人从店内开始，收在店内。全篇只写方苇当下能感知的事，不进入舅舅内心。无其他人到场，不插叙，不增加替代展示方式，不跳到第二天。",
+    "Contract": {
+      "Actors": [
+        "方苇",
+        "蒋桥"
+      ],
+      "InitiallyPresent": [
+        "方苇",
+        "蒋桥"
+      ],
+      "FinallyPresent": [
+        "方苇",
+        "蒋桥"
+      ],
+      "RequiredPoints": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "Actions": [
+        {
+          "Id": "raise",
+          "Actor": "方苇",
+          "Point": 1,
+          "Move": "Inside",
+          "After": []
+        },
+        {
+          "Id": "front",
+          "Actor": "方苇",
+          "Point": 2,
+          "Move": "Exit",
+          "After": [
+            "raise"
+          ]
+        },
+        {
+          "Id": "test",
+          "Actor": "蒋桥",
+          "Point": 2,
+          "Move": "Inside",
+          "After": [
+            "front"
+          ]
+        },
+        {
+          "Id": "see",
+          "Actor": "方苇",
+          "Point": 3,
+          "Move": "Outside",
+          "After": [
+            "test"
+          ]
+        },
+        {
+          "Id": "back",
+          "Actor": "方苇",
+          "Point": 4,
+          "Move": "Enter",
+          "After": [
+            "see"
+          ]
+        },
+        {
+          "Id": "settle",
+          "Actor": "方苇",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "back"
+          ]
+        },
+        {
+          "Id": "offer",
+          "Actor": "蒋桥",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "settle"
+          ]
+        },
+        {
+          "Id": "accept",
+          "Actor": "方苇",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "offer"
+          ]
+        }
+      ],
+      "Observation": "see",
+      "Decision": "settle"
+    },
+    "Instructions": {
+      "raise": {
+        "Text": "亲手将彩色样张挂在橱窗唯一的挂钩上。"
+      },
+      "front": {
+        "Text": "出门走到街对面的报栏边。"
+      },
+      "test": {
+        "Text": "留在铺内，等方苇站定后再打开橱窗灯。"
+      },
+      "see": {
+        "Text": "从报栏边看灯亮后的玻璃纸字。"
+      },
+      "back": {
+        "Text": "回到铺内，亲口告诉舅舅从对面看到了什么。"
+      },
+      "settle": {
+        "Text": "据此决定挂什么并亲手落实。"
+      },
+      "offer": {
+        "Text": "等取舍落实，才亲手把店门的铜钥匙递给方苇。"
+      },
+      "accept": {
+        "Text": "从舅舅手里接住铜钥匙，留在店里。"
+      }
+    },
+    "TargetCharacters": 800
+  },
+  "Design": {
+    "Motives": [
+      {
+        "Actor": "方苇",
+        "Want": "用第一张请柬样张招揽生意",
+        "Risk": "放弃唯一的展示位"
+      },
+      {
+        "Actor": "蒋桥",
+        "Want": "让来写信的人找到这扇门",
+        "Risk": "自己的旧告示不再挂出来"
+      }
+    ],
+    "Beats": [
+      {
+        "Actions": [
+          "raise"
+        ],
+        "CompletedPoints": [
+          1
+        ]
+      },
+      {
+        "Actions": [
+          "front",
+          "test",
+          "see"
+        ],
+        "CompletedPoints": [
+          2,
+          3
+        ]
+      },
+      {
+        "Actions": [
+          "back",
+          "settle",
+          "offer",
+          "accept"
+        ],
+        "CompletedPoints": [
+          4
+        ]
+      }
+    ],
+    "Fork": {
+      "Question": {
+        "Action": "see",
+        "Observer": "方苇",
+        "Subject": "样张挂着且橱窗灯亮时，玻璃上的纸字在报栏边是否可辨"
+      },
+      "First": {
+        "Value": "lost",
+        "Observation": "灯一亮，彩色花纹淹没了纸字，从报栏边辨不出写的是什么。",
+        "Decision": "改挂旧告示。",
+        "CostBearer": "方苇",
+        "Cost": "把自己的样张摘下收进抽屉，把旧告示挂到原来的钩上。"
+      },
+      "Second": {
+        "Value": "legible",
+        "Observation": "灯一亮，从报栏边能把周三代写书信六个字看得清清楚楚。",
+        "Decision": "保留样张。",
+        "CostBearer": "蒋桥",
+        "Cost": "方苇把旧告示交给蒋桥，蒋桥亲手收起这张用了多年的告示。"
+      }
+    }
+  }
+}
