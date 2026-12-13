@@ -55,7 +55,7 @@ internal static class SceneRevision
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(json)) return Stop("format");
         Response? response;
-        try { response = JsonSerializer.Deserialize<Response>(json, SceneReader.Format); }
+        try { response = JsonSerializer.Deserialize<Response>(SceneReader.Unwrap(json), SceneReader.Format); }
         catch (JsonException) { return Stop("format"); }
         var pending = targets.ToDictionary(t => t.Goal.Id, StringComparer.Ordinal);
         if (response is null || response.Edits.Length != targets.Length ||

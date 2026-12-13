@@ -48,6 +48,13 @@ internal static class SceneReader
         只输出 JSON {"items":[{"id":"原编号","signal":"Shown","paragraph":1,"quote":"逐字原文","reason":"依据"}]}。
         """;
 
+    internal static string Unwrap(string json)
+    {
+        json = json.Trim();
+        return json.Length > 10 && json.StartsWith("```json", StringComparison.Ordinal)
+            && json.EndsWith("```", StringComparison.Ordinal) ? json[7..^3].Trim() : json;
+    }
+
     internal static string[] Lines(string text) =>
         text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
