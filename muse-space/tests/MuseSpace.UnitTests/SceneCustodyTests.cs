@@ -412,4 +412,34 @@ public sealed class SceneCustodyTests
         var orphan = await ReadBounded(Report + "程禾没接铜尺。" + Target, Events((2, "NoReceipt", "程禾")));
         Assert.Equal("handoff-state", orphan.Error);
     }
+
+    [Theory]
+    [InlineData(false, false, "handoff-before")]
+    [InlineData(true, false, "handoff-before")]
+    [InlineData(false, true, "handoff-state")]
+    [InlineData(true, true, null)]
+    public async Task EarlierTakeAndLaterOfferMustAgree(bool changeTake, bool changeOffer, string? problem)
+    {
+        // Annotated controls only. The bounded editor still cannot issue a two-site repair.
+        const string take = "程禾拿起铜尺。";
+        const string touch = "程禾摸了摸铜尺。";
+        const string between = "窗外有风。";
+        const string transfer = "林宁拿起铜尺。" + Done;
+        const string source = "林宁放下铜尺。" + Report + take + between + Target;
+        var changes = new List<object>();
+        if (changeTake) changes.Add(new { before = take, after = touch });
+        if (changeOffer) changes.Add(new { before = Target, after = transfer });
+        var text = changes.Count == 0 ? source :
+            DraftRepairPatch.Apply(source, JsonSerializer.Serialize(new { edits = changes })).Text;
+        Assert.NotNull(text);
+        Assert.Equal("林宁放下铜尺。" + Report + (changeTake ? touch : take) + between +
+            (changeOffer ? transfer : Target), text);
+        var events = changeOffer
+            ? Events((1, "Put", "林宁"), (3, changeTake ? "Touch" : "Take", "程禾"), (5, "Take", "林宁"),
+                (6, "Offer", "林宁"), (7, "Accept", "程禾"))
+            : Events((1, "Put", "林宁"), (3, changeTake ? "Touch" : "Take", "程禾"));
+        var result = await ReadBounded(text, events);
+        Assert.Equal(problem is null, result.Clear);
+        Assert.Equal(problem, result.Error ?? result.Findings[^1].Issue);
+    }
 }
