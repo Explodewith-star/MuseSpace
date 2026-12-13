@@ -70,7 +70,8 @@ internal static class EditionInfillTrial
     }
 
     internal static Task<SceneTrialResult> ContinueAsync(Story book, string preview,
-        Func<string, string, CancellationToken, Task<string>> ask, bool requireEvidence = false)
+        Func<string, string, CancellationToken, Task<string>> ask, bool requireEvidence = false,
+        Action<SectionResult>? observe = null)
     {
         var revision = SceneChoice.Revision(book.Source, book.Design);
         return SceneTrial.RunBoundAsync(book.Source, book.Design,
@@ -86,7 +87,26 @@ internal static class EditionInfillTrial
                      new(lines[3], "take"), new(lines[4], "front")], 700, 1000,
                     (s,u,t) => ++section == 1 ? Task.FromResult(preview) : ask(s,u,t), ask, ct,
                     choice: Choice with { RequireDecisionEvidence = requireEvidence }, questions: new("take", [.. book.Questions]));
+                observe?.Invoke(run);
                 return run.Text ?? "";
             });
     }
+
+    // A separate diagnostic, never used to override a failed third section.
+    internal static ImmutableArray<ReaderGoal> EndingQuestions => [
+        new("left", ReaderRule.Action, "宋遥说出左图的刊名效果。", Probe:
+            new("宋遥向陈墨说左图的刊名看起来如何？", ["模糊", "清楚", "没有说"], "模糊")),
+        new("right", ReaderRule.Action, "宋遥说出右图的刊名效果。", Probe:
+            new("宋遥向陈墨说右图的刊名看起来如何？", ["模糊", "清楚", "没有说"], "清楚")),
+        new("choice", ReaderRule.Action, "宋遥说出选陈墨的版本。", "right",
+            new("宋遥开口选了谁的版本？", ["自己的", "陈墨的", "没有说定"], "陈墨的")),
+        new("clip", ReaderRule.Action, "陈墨把封样夹在送印单上。", "choice",
+            new("陈墨最后怎样处理封样和送印单？", ["已夹在一起", "只放置或对齐", "别人夹的", "未写或其他"], "已夹在一起")),
+        new("sign", ReaderRule.Action, "宋遥签名。", "clip",
+            new("送印单最后由谁签名？", ["宋遥", "陈墨", "未写或其他"], "宋遥"))
+    ];
+
+    internal static string EndingControl(string original, string actor) =>
+        original.Replace("陈墨把封样端端正正地放到送印单上方，纸页一角对齐，像是怕多出一点。",
+            $"{actor}把速写封样和送印单对齐，用一枚回形针把两张纸夹在一起。");
 }
