@@ -89,16 +89,27 @@ internal static class SceneReader
                 || (goal.Handoff is not null && !SceneCustody.Valid(goal)) || !ids.Add(goal.Id)) return Invalid("goals");
         }
 
+        // Only a terminal handoff can bypass the reader questions. Its evidence
+        // is independently extracted from the whole draft, including on recheck.
+        var questions = goals;
+        if (goals.Any(g => g.Handoff?.ApprovedEdit is not null))
+        {
+            if (goals[^1].Handoff?.ApprovedEdit is null || goals[^1].Probe is not null ||
+                goals.Count(g => g.Handoff?.ApprovedEdit is not null) != 1) return Invalid("goals");
+            questions = goals.RemoveAt(goals.Length - 1);
+            ids.Remove(goals[^1].Id);
+        }
+
         Reply? reply;
         try
         {
-            if (goals.Any(g => g.Probe is not null))
+            if (questions.Any(g => g.Probe is not null))
             {
-                reply = await SceneProbe.CollectAsync(goals, text, ask, cancellation);
+                reply = await SceneProbe.CollectAsync(questions, text, ask, cancellation);
             }
             else
             {
-                var input = JsonSerializer.Serialize(goals.Select(g => g with { Handoff = null }), Format) + "\n完整正文\n" + Numbered(Lines(text));
+                var input = JsonSerializer.Serialize(questions.Select(g => g with { Handoff = null }), Format) + "\n完整正文\n" + Numbered(Lines(text));
                 if (input.Length > 32000) return Invalid("too-long");
                 var json = await ask(Prompt, input, cancellation);
                 cancellation.ThrowIfCancellationRequested();
@@ -107,12 +118,12 @@ internal static class SceneReader
             }
         }
         catch (JsonException) { return Invalid("format"); }
-        if (reply is null || reply.Items.Length != goals.Length ||
+        if (reply is null || reply.Items.Length != questions.Length ||
             reply.Items.Any(row => row is null || !ids.Remove(row.Id))) return Invalid("coverage");
 
         var index = reply.Items.ToDictionary(r => r.Id, StringComparer.Ordinal);
         var found = new Dictionary<string, ReaderFinding>(StringComparer.Ordinal);
-        foreach (var goal in goals)
+        foreach (var goal in questions)
         {
             var row = index[goal.Id];
             var citation = new Citation(version, row.Paragraph, row.Quote);
@@ -132,6 +143,13 @@ internal static class SceneReader
                 finding = finding with { Issue = check.Problem ?? issue, Custody = check };
             }
             found.Add(goal.Id, finding);
+        }
+        if (questions.Length != goals.Length)
+        {
+            var goal = goals[^1];
+            var result = await SceneCustody.InspectBoundedAsync(doc, text, goal, found[goal.After!], ask, cancellation);
+            if (result.Finding is null) return Invalid(result.Error!);
+            found.Add(goal.Id, result.Finding);
         }
         return new(version, [.. goals.Select(g => found[g.Id])], null);
     }

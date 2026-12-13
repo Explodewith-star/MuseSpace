@@ -30,7 +30,8 @@ public sealed class SceneCustodyTests
         var audit = await SceneReader.InspectAsync(Version(text), text, Goals, (_, _, _) => Task.FromResult(Reply()));
         Assert.Equal(expected, SceneRevision.HandoffNeedsContext(text, audit.Findings[1], audit));
     }
-private const string Done = "林宁递出铜尺。程禾接住铜尺。";
+
+    private const string Done = "林宁递出铜尺。程禾接住铜尺。";
     private static readonly HandoffSpec Spec = new(["林宁", "程禾"], "林宁", "林宁", "程禾");
     private static readonly ImmutableArray<ReaderGoal> Tracked = Goals.SetItem(1, Goals[1] with { Handoff = Spec });
 
@@ -192,5 +193,119 @@ private const string Done = "林宁递出铜尺。程禾接住铜尺。";
                 !SceneRevision.HandoffNeedsContext(text, finding, audit) ? "eligible" : finding.Issue;
             Assert.Equal(Field("expected"), actual);
         }
+    }
+
+    private const string Seen = "林宁看着铜尺。";
+    private const string PriorOnly = """
+        {"items":[{"id":"report","signal":"Shown","paragraph":1,"quote":"她报完数。","reason":"已报告"}]}
+        """;
+
+    private static ImmutableArray<ReaderGoal> Bounded(string text, string slot = Target) =>
+        Goals.SetItem(1, Goals[1] with { Handoff = Spec with { ApprovedEdit = new(Version(text), 1, slot) } });
+
+    private static Task<ReaderAudit> ReadBounded(string text, string events, string slot = Target) =>
+        SceneReader.InspectAsync(Version(text), text, Bounded(text, slot), (s, u, _) =>
+        {
+            Assert.DoesNotContain("林宁交给程禾", u);
+            Assert.DoesNotContain("approvedEdit", u);
+            Assert.DoesNotContain("\"pass\"", u);
+            return Task.FromResult(s == SceneCustody.Prompt ? events : PriorOnly);
+        });
+
+    [Fact]
+    public async Task ActualReceiptTakesPriorityOverAnEditLocation()
+    {
+        var audit = await ReadBounded(Report + Done + Target, Events((2, "Offer", "林宁"), (3, "Accept", "程禾")));
+        Assert.True(audit.Clear);
+        Assert.Equal("程禾接住铜尺。", audit.Findings[1].Anchor.Quote);
+    }
+
+    [Fact]
+    public async Task RejectContradictionsBothBeforeAndAfterSimulation()
+    {
+        var text = Report + Seen + Target;
+        var original = await ReadBounded(text + "程禾放下铜尺。", Events((2, "Mention", ""), (4, "Put", "程禾")));
+        Assert.Equal("handoff-state", original.Error);
+        var simulated = await ReadBounded(text + "林宁放下铜尺。", Events((2, "Mention", ""), (4, "Put", "林宁")));
+        Assert.Equal("handoff-state", simulated.Findings[1].Issue);
+        var stop = await SceneRevision.PreviewAsync(Version(text + "林宁放下铜尺。"), text + "林宁放下铜尺。",
+            simulated, (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException());
+        Assert.Equal("manual-review", stop.Error);
+    }
+
+    [Fact]
+    public async Task ApprovalDoesNotExtendToOtherTargets()
+    {
+        var text = Report + Seen + Target;
+        var audit = await ReadBounded(text, Events((2, "Mention", "")));
+        var extra = audit.Findings[0] with { Issue = "unmet" };
+        var changed = audit with { Findings = audit.Findings.SetItem(0, extra) };
+        var preview = await SceneRevision.PreviewAsync(Version(text), text, changed,
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException());
+        Assert.Equal("handoff-scope", preview.Error);
+    }
+
+    [Fact]
+    public async Task NeverOverwritePriorAttempts()
+    {
+        var pending = await ReadBounded(Report + "林宁递出铜尺。" + Target, Events((2, "Offer", "林宁")));
+        Assert.Equal("handoff-pending", pending.Error);
+        var refused = await ReadBounded(Report + "林宁递出铜尺。林宁收回铜尺。" + Target,
+            Events((2, "Offer", "林宁"), (3, "Withdraw", "林宁")));
+        Assert.Equal("handoff-attempt", refused.Error);
+        var early = await ReadBounded(Done + Report + Target, Events((1, "Offer", "林宁"), (2, "Accept", "程禾")));
+        Assert.Equal("handoff-attempt", early.Error);
+    }
+
+    [Theory]
+    [InlineData("点头。")]
+    [InlineData("她报完数。")]
+    [InlineData("两人摇头。")]
+    [InlineData("林宁看着铜尺。两人点头。")]
+    public async Task SlotMustBeOneBoundSentenceAfterThePrerequisite(string slot)
+    {
+        var audit = await ReadBounded(Report + Seen + Target, Events((2, "Mention", "")), slot);
+        Assert.Equal("handoff-slot", audit.Error);
+    }
+
+    [Fact]
+    public async Task RefuseMixedModesOrUnexpectedRows()
+    {
+        var text = Report + Seen + Target;
+        var goals = Bounded(text);
+        var mixed = goals.SetItem(1, goals[1] with { Probe = new("交接？", ["是", "否"], "是") });
+        foreach (var bad in new[] { mixed, goals.Add(new("later", ReaderRule.Action, "后续")) })
+        {
+            var result = await SceneReader.InspectAsync(Version(text), text, bad, (_, _, _) => throw new InvalidOperationException());
+            Assert.Equal("goals", result.Error);
+        }
+        var extra = await SceneReader.InspectAsync(Version(text), text, goals, (_, _, _) => Task.FromResult(Reply()));
+        Assert.Equal("coverage", extra.Error);
+        var missing = await SceneReader.InspectAsync(Version(text), text, goals, (s, _, _) =>
+        {
+            Assert.Equal(SceneReader.Prompt, s);
+            return Task.FromResult(PriorOnly.Replace("Shown", "Missing"));
+        });
+        Assert.Equal("prerequisite", missing.Error);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecheckAcceptsOnlyActualReceiptAndNeverReusesTheOriginalSlot(bool done)
+    {
+        var text = Report + Seen + Target;
+        var audit = await ReadBounded(text, Events((2, "Mention", "")));
+        Assert.Equal("unmet", audit.Findings[1].Issue);
+        var after = Target + (done ? Done : "她等了等。");
+        var result = await SceneRevision.PreviewAsync(Version(text), text, audit,
+            (_, _, _) => Task.FromResult(JsonSerializer.Serialize(new { edits = new[] { new { id = "pass", after } } })),
+            (s, _, _) => Task.FromResult(s != SceneCustody.Prompt ? PriorOnly : done
+                ? Events((2, "Mention", ""), (4, "Offer", "林宁"), (5, "Accept", "程禾")) : Events((2, "Mention", ""))));
+        Assert.NotNull(result.Recheck);
+        Assert.Equal(done, result.Recheck.Clear);
+        Assert.Equal(done ? null : "handoff-slot", result.Recheck.Error);
+        Assert.Equal(done ? null : "recheck", result.Error);
+        Assert.True(result.NeedsEditorialReview);
     }
 }

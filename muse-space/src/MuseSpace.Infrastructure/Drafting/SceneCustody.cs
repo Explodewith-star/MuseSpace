@@ -6,7 +6,8 @@ using System.Text.Json.Serialization;
 namespace MuseSpace.Infrastructure.Drafting;
 
 // Trusted design data. Empty InitialHolder means explicitly unheld, not unknown.
-internal sealed record HandoffSpec(ImmutableArray<string> Actors, string InitialHolder, string From, string To);
+internal sealed record HandoffSpec(ImmutableArray<string> Actors, string InitialHolder, string From, string To,
+    Citation? ApprovedEdit = null);
 internal enum CustodyKind { Mention, Touch, Take, Put, Offer, Accept, Withdraw, Unclear }
 internal sealed record CustodyEvent(CustodyKind Kind, string Actor, Citation Evidence);
 internal sealed record CustodyCheck(string? Problem, Citation? At, ImmutableArray<CustodyEvent> Events);
@@ -42,11 +43,45 @@ internal static class SceneCustody
         ReaderFinding target, ReaderFinding prior, Func<string, string, CancellationToken, Task<string>> ask,
         CancellationToken cancellation)
     {
-        CustodyCheck Invalid(string issue) => new(issue, null, []);
-        var spec = target.Goal.Handoff!;
-        var item = target.Goal.TransferItem!;
         if (prior.Issue is not null || prior.Signal == ReaderSignal.Missing ||
-            prior.Span.Start + prior.Span.Length > target.Span.Start) return Invalid("handoff-order");
+            prior.Span.Start + prior.Span.Length > target.Span.Start) return new("handoff-order", null, []);
+        var evidence = await ExtractAsync(document, text, target.Goal, ask, cancellation);
+        return evidence.Problem is null ? Replay(document, prior, target, evidence.Events) : evidence;
+    }
+
+    // A pre-approved sentence limits the edit. It is never evidence of an actual transfer.
+    internal static async Task<(ReaderFinding? Finding, string? Error)> InspectBoundedAsync(
+        EvidenceDocument document, string text, ReaderGoal goal, ReaderFinding prior,
+        Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
+    {
+        if (prior.Issue is not null || prior.Signal == ReaderSignal.Missing) return (null, "prerequisite");
+        var evidence = await ExtractAsync(document, text, goal, ask, cancellation);
+        if (evidence.Problem is not null) return (null, evidence.Problem);
+
+        var actual = ReplayCore(document, prior, goal, null, evidence.Events);
+        if (actual.Problem is null && actual.At is { } receipt && document.TryBind(receipt, out var received))
+            return (new(goal, ReaderSignal.Shown, receipt, received, "已核到递出和接收", null, actual), null);
+        if (actual.Problem != "handoff-unproven") return (null, actual.Problem ?? "handoff-citation");
+
+        // Never turn a withdrawal, different handoff or out-of-order transfer into a second offer.
+        if (actual.Events.Any(e => e.Kind is CustodyKind.Offer or CustodyKind.Accept or CustodyKind.Withdraw))
+            return (null, "handoff-attempt");
+        var slot = goal.Handoff!.ApprovedEdit!;
+        if (!document.TryBind(slot, out var span) || slot.Quote.Length is < 2 or > 120 ||
+            !SceneProbe.Sentences(text).Any(s => s.Paragraph == slot.Paragraph && s.Text == slot.Quote) ||
+            prior.Span.Start + prior.Span.Length > span.Start) return (null, "handoff-slot");
+
+        var gap = new ReaderFinding(goal, ReaderSignal.Missing, slot, span, "缺少交接，仅限指定原句", "unmet");
+        var simulated = Replay(document, prior, gap, evidence.Events);
+        return (gap with { Issue = simulated.Problem ?? gap.Issue, Custody = simulated }, null);
+    }
+
+    private static async Task<CustodyCheck> ExtractAsync(EvidenceDocument document, string text,
+        ReaderGoal goal, Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
+    {
+        CustodyCheck Invalid(string issue) => new(issue, null, []);
+        var spec = goal.Handoff!;
+        var item = goal.TransferItem!;
 
         var lines = SceneProbe.Sentences(text).ToArray();
         var input = new StringBuilder(JsonSerializer.Serialize(new { item, spec.Actors }, Format));
@@ -82,20 +117,24 @@ internal static class SceneCustody
             last = row.Line;
         }
         if (required.Count != 0) return Invalid("handoff-coverage");
-        return Replay(document, prior, target, events.ToImmutable());
+        return new(null, null, events.ToImmutable());
     }
 
     internal static CustodyCheck Replay(EvidenceDocument document, ReaderFinding prior, ReaderFinding target,
-        ImmutableArray<CustodyEvent> events)
+        ImmutableArray<CustodyEvent> events) => ReplayCore(document, prior, target.Goal, target, events);
+
+    private static CustodyCheck ReplayCore(EvidenceDocument document, ReaderFinding prior, ReaderGoal goal,
+        ReaderFinding? target, ImmutableArray<CustodyEvent> events)
     {
         if (!document.TryBind(prior.Anchor, out var basis) || basis != prior.Span ||
-            !document.TryBind(target.Anchor, out var anchor) || anchor != target.Span)
+            (target is not null && (!document.TryBind(target.Anchor, out var anchor) || anchor != target.Span)))
             return new("handoff-citation", null, []);
-        var spec = target.Goal.Handoff!;
+        var spec = goal.Handoff!;
         var holder = spec.InitialHolder;
         CustodyEvent? offer = null;
         var matched = false;
-        var repairing = target.Issue == "unmet";
+        var repair = target?.Issue == "unmet" ? target : null;
+        Citation? receipt = null;
         int lastEnd = 0;
         CustodyCheck Stop(string issue, Citation? at = null) => new(issue, at, events);
 
@@ -107,13 +146,13 @@ internal static class SceneCustody
 
             // Simulate the intended handoff only for feasibility of a missing-action edit.
             // Rechecking the changed draft always requires actual offer AND acceptance.
-            if (repairing && !matched && span.Start >= target.Span.Start)
+            if (repair is not null && !matched && span.Start >= repair.Span.Start)
             {
-                if (holder != spec.From || offer is not null) return Stop("handoff-before", target.Anchor);
+                if (holder != spec.From || offer is not null) return Stop("handoff-before", repair.Anchor);
                 holder = spec.To;
                 matched = true;
             }
-            if (repairing && span.Start < target.Span.Start + target.Span.Length && lastEnd > target.Span.Start &&
+            if (repair is not null && span.Start < repair.Span.Start + repair.Span.Length && lastEnd > repair.Span.Start &&
                 entry.Kind != CustodyKind.Mention) return Stop("handoff-overlap", entry.Evidence);
             switch (entry.Kind)
             {
@@ -133,10 +172,14 @@ internal static class SceneCustody
                     offer = null;
                     break;
                 case CustodyKind.Accept when offer is not null && entry.Actor != holder:
-                    if (!repairing && holder == spec.From && entry.Actor == spec.To &&
+                    if (repair is null && holder == spec.From && entry.Actor == spec.To &&
                         document.TryBind(offer.Evidence, out var offered) &&
                         offered.Start >= prior.Span.Start + prior.Span.Length &&
-                        (offered == target.Span || span == target.Span)) matched = true;
+                        (target is null || offered == target.Span || span == target.Span))
+                    {
+                        matched = true;
+                        receipt ??= entry.Evidence;
+                    }
                     holder = entry.Actor;
                     offer = null;
                     break;
@@ -145,8 +188,8 @@ internal static class SceneCustody
             }
         }
         if (offer is not null) return Stop("handoff-pending", offer.Evidence);
-        if (!matched && repairing && holder != spec.From) return Stop("handoff-before", target.Anchor);
-        if (!matched && !repairing) return Stop("handoff-unproven", target.Anchor);
-        return new(null, null, events);
+        if (!matched && repair is not null && holder != spec.From) return Stop("handoff-before", repair.Anchor);
+        if (!matched && repair is null) return Stop("handoff-unproven", target?.Anchor);
+        return new(null, receipt, events);
     }
 }

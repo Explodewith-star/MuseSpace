@@ -81,6 +81,9 @@ internal static class SceneRevision
         var targets = audit.Findings.Where(f => f.Issue is not (null or "prerequisite")).ToArray();
         if (targets.Length is < 1 or > 6 || targets.Any(f => f.Issue != "unmet" ||
                 f.Goal.Rule is not (ReaderRule.Action or ReaderRule.Convey))) return Stop("manual-review");
+        var bounded = audit.Findings.FirstOrDefault(f => f.Goal.Handoff?.ApprovedEdit is not null);
+        if (bounded is not null && (targets.Length != 1 || targets[0] != bounded ||
+            bounded.Anchor != bounded.Goal.Handoff!.ApprovedEdit)) return Stop("handoff-scope");
         var document = new EvidenceDocument(current.Task, current.Chapter, current.Parent, text);
         var end = 0;
         foreach (var item in targets.OrderBy(t => t.Span.Start))
