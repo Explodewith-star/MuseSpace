@@ -12,7 +12,7 @@ public static partial class DraftRepairPatch
     [GeneratedRegex(@"[。！？；，、：][，、；：]|[。！？][。]|[一二两三四五六七八九十][0-9](?=[人位名个])")]
     private static partial Regex BrokenJoin();
 
-    private static bool HasNewArtifact(string source, string result)
+    internal static bool HasNewArtifact(string source, string result)
     {
         if (BrokenJoin().Count(result) > BrokenJoin().Count(source)) return true;
         // Identical dialogue can be deliberate. Check adjacent long narration only.

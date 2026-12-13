@@ -1,0 +1,77 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+// Synthetic controls only. The caller provides the responses, never a credential.
+internal static class EditionInfillTrial
+{
+    internal sealed record Story(SceneTrialSource Source, SceneDesign Design, SectionQuestion[] Questions);
+    internal static Story Split(string json)
+    {
+        var book = JsonSerializer.Deserialize<Story>(json, new JsonSerializerOptions
+            { Converters = { new JsonStringEnumConverter() } })!;
+        var source = book.Source;
+        var actions = source.Contract.Actions;
+        var take = actions[0] with { Id = "take" };
+        var contract = source.Contract with
+        {
+            Actions = [take, actions[0] with { After = ["take"] }, .. actions.Skip(1)]
+        };
+        var instructions = source.Instructions.ToDictionary();
+        instructions["take"] = new("从文件夹里抽出两张封样。");
+        instructions["raise"] = new("把两张封样一左一右摆在桌上。");
+        var beats = book.Design.Beats;
+        var design = book.Design with { Beats = [beats[0] with { Actions = ["take", "raise"] }, .. beats.Skip(1)] };
+        var q = book.Questions;
+        q[1] = q[1] with { Probe = new("送印的截止时间落在哪一天的晚上？包括标到几点前的写法。",
+            ["当天晚上", "次日晚上", "其他时间", "未交代"], "当天晚上") };
+        q[4] = new(ReaderRule.Action, "宋遥从文件夹里抽出两张封样。",
+            new("摆放之前，有没有写宋遥从文件夹中取出两张封样的动作？",
+                ["写出取出动作", "没写取出动作", "由别人取出"], "写出取出动作"));
+        SectionQuestion placed = new(ReaderRule.Action, "宋遥把两张封样一左一右摆在桌上。",
+            new("正文里谁实际把两张封样摆在桌上？",
+                ["宋遥亲手摆好", "陈墨亲手摆好", "没写摆放动作"], "宋遥亲手摆好"));
+        return new(source with { Contract = contract, Instructions = instructions }, design, [.. q, placed]);
+    }
+
+    internal static readonly SectionChoice Choice = new("settle", "校刊封面", "照片版", "速写版");
+
+    internal static ImmutableArray<ReaderGoal> Goals(Story book)
+    {
+        var goals = book.Questions.Select((q, i) =>
+            new ReaderGoal($"g{i}", q.Rule, q.Description, i == 5 ? "g4" : null, q.Probe));
+        return [.. goals, Choice.Before(new("宋遥", book.Source.Instructions["settle"].Text,
+            4, new("settle", Decision: book.Design.Fork.First.Decision)))!];
+    }
+
+    internal static ImmutableArray<ApprovedAddition> Sites(string prose, EvidenceVersion version)
+    {
+        var lines = SceneProbe.Sentences(prose).ToArray();
+        Citation At(SceneProbe.Sentence s) => new(version, s.Paragraph, s.Text);
+        return [new("g4", At(lines[0]), true), new("g0", At(lines[1]), false), new("g3", At(lines[^1]), false)];
+    }
+
+    internal static Task<SceneTrialResult> ContinueAsync(Story book, string preview,
+        Func<string, string, CancellationToken, Task<string>> ask)
+    {
+        var revision = SceneChoice.Revision(book.Source, book.Design);
+        return SceneTrial.RunBoundAsync(book.Source, book.Design,
+            [new(revision, book.Design.Fork.Question, "drawing", DesignStatus.Confirmed)],
+            (_, _) => Task.FromResult<ScenePlanReview?>(new ScenePlanReview(PlanFinding.Supported,
+                PlanFinding.Supported, PlanFinding.Supported, "固定试验已核对原分支")),
+            async (input, ct) =>
+            {
+                int section = 0;
+                var lines = input.Brief.Split('\n');
+                var run = await SceneSections.WriteAsync(input, SceneDisclosureLayout.Revision(input),
+                    [new(lines[0], "take"), new(lines[1], "take"), new(lines[2], "take"),
+                     new(lines[3], "take"), new(lines[4], "front")], 700, 1000,
+                    (s,u,t) => ++section == 1 ? Task.FromResult(preview) : ask(s,u,t), ask, ct,
+                    choice: Choice, questions: new("take", [.. book.Questions]));
+                return run.Text ?? "";
+            });
+    }
+}

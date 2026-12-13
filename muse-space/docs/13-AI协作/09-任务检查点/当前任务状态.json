@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "P1-M2 校刊首拍未通过，M2 未通过，首案未开测，禁止发布",
+  "stage": "P1-M2 校刊插句离线检查，首案未开测，禁止发布",
   "goal": "先通过 M1 单章与分段审核、P0-3 底本隔离，再按原书首案《亲领》设计从第 1 章起全新生成 8 章，验收整案。",
   "branch": "codex/chapter-generation-phase2",
   "base": "39dbf8d0eb563ec56525ed5e0c27d1a06b9248c3",
   "updated": "2026-12-13",
   "record": "muse-space/docs/06-开发记录/进行中/GEN-P2-P0-2.md",
-  "verification": "eca9d35 CI 通过。海报首次 7/8、离线 8/8，校刊首拍缺关系和取出动作，时限误拦。专项 210 通过，.NET 651 通过、2 跳过，脚本 17 通过。664/700，未接入产品。",
-  "next": "先运行 SceneEditionReplayTests，分清误拦与遗漏，保护正确句再验局修。未生成下拍，不重发同题。",
+  "verification": "专项 108 通过，全量 661 通过、2 跳过，脚本 17 通过。664/700。",
+  "next": "同一提交 CI 后按原文及三个对照验证，再从原稿试一次插句并复读。",
   "exceptions": {}
 }

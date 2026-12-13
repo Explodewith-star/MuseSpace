@@ -1,0 +1,137 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+public sealed class SceneInfillTests
+{
+    private const string Start = "顾芸把两份表格放在桌上。";
+    private const string Deadline = "封套上印着今晚八点前送交。";
+    private const string Text = Start + "\r\n\r\n" + Deadline + "她仔细看了一眼对面的人，又把墙上的钟看了一遍。";
+    private const string Added = "顾芸从包里取出两份表格。";
+    private static readonly EvidenceVersion V = new EvidenceDocument("task", "scene", null, Text).Version;
+    private static readonly ApprovedAddition Site = new("get", new(V, 1, Start), true);
+    private static readonly ImmutableArray<ReaderGoal> Goals = [
+        new("get", ReaderRule.Action, "从包里取出表格。", Probe: new("取出了吗？", ["取出", "没写"], "取出")),
+        new("put", ReaderRule.Action, "放在桌上。", "get", new("放在哪？", ["桌上", "没写"], "桌上")),
+        new("due", ReaderRule.Convey, "今晚送交。", Probe: new("哪晚？", ["今晚", "明晚"], "今晚"))];
+
+    private static string Answer(int at, string when = "今晚", string? take = null) =>
+        JsonSerializer.Serialize(new { items = new[] {
+            new { id="get", line=Math.Max(1, at), reason="取证", answer=take ?? (at == 0 ? "没写" : "取出") },
+            new { id="put", line=at == 0 ? 1 : 2, reason="动作", answer="桌上" },
+            new { id="due", line=at == 0 ? 2 : 3, reason="时限", answer=when }
+        }});
+
+    private static Task<ReaderAudit> Baseline(string? take = null) => SceneReader.InspectAsync(V, Text, Goals,
+        (_, _, _) => Task.FromResult(Answer(0, take: take)));
+
+    private static Task<string> Never(string s, string u, CancellationToken t) => throw new InvalidOperationException();
+    private static string Reply(string text) =>
+        JsonSerializer.Serialize(new { additions = new[] { new { id = "get", text } } });
+
+    [Fact]
+    public async Task PreservesAllOriginalCharactersAndRequiresOrderedEvidence()
+    {
+        var audit = await Baseline();
+        Assert.Equal("prerequisite", audit.Findings[1].Issue);
+        var result = await SceneInfill.PreviewAsync(Text, audit, [Site],
+            (_, request, _) =>
+            {
+                Assert.DoesNotContain("哪晚", request);
+                Assert.Contains("原句前", request);
+                return Task.FromResult(Reply(Added));
+            }, (_, _, _) => Task.FromResult(Answer(1)));
+        Assert.Equal(Added + Text, result.Text);
+        Assert.Equal(V.TextHash, result.Recheck!.Version.Parent);
+        Assert.True(result.NeedsEditorialReview);
+    }
+
+    [Fact]
+    public async Task NoWriteForAmbiguousOrUnauthorizedLocations()
+    {
+        var audit = await Baseline();
+        Assert.Null((await SceneInfill.PreviewAsync(Text + "。", audit, [Site], Never, Never)).Text);
+        Assert.Null((await SceneInfill.PreviewAsync(Text, await Baseline("待核"), [Site], Never, Never)).Text);
+        foreach (var site in new[] { Site with { Id = "due" }, Site with { Anchor = new(V, 1, "两份表格") },
+            Site with { Anchor = new(V with { Chapter = "old" }, 1, Start) } })
+            Assert.Null((await SceneInfill.PreviewAsync(Text, audit, [site], Never, Never)).Text);
+        Assert.Null((await SceneInfill.PreviewAsync(Text, audit, [Site, Site], Never, Never)).Text);
+    }
+
+    [Theory]
+    [InlineData(Deadline)]
+    [InlineData("一句。又一句。")]
+    [InlineData("换\n行。")]
+    [InlineData("字数字数字数字数字数字数字数字数字数字数字数字数字数。")]
+    [InlineData("。")]
+    public async Task InvalidTextCannotReachReader(string text) =>
+        Assert.Null((await SceneInfill.PreviewAsync(Text, await Baseline(), [Site],
+            (_, _, _) => Task.FromResult(Reply(text)), Never)).Text);
+
+    [Fact]
+    public async Task RegressionOrBorrowedEvidenceWithholdsText()
+    {
+        foreach (var answer in new[] { Answer(1, "明晚"), Answer(2), "{}", Answer(1, take:"没写") })
+            Assert.Null((await SceneInfill.PreviewAsync(Text, await Baseline(), [Site],
+                (_, _, _) => Task.FromResult(Reply(Added)), (_, _, _) => Task.FromResult(answer))).Text);
+    }
+
+    [Fact]
+    public async Task CorrectLabelAtOldSentenceDoesNotProveTheInsertion()
+    {
+        var audit = await SceneReader.InspectAsync(V, Text, [Goals[0]],
+            (_, _, _) => Task.FromResult("""{"items":[{"id":"get","answer":"没写","line":1,"reason":"无"}]}"""));
+        var result = await SceneInfill.PreviewAsync(Text, audit, [Site], (_, _, _) => Task.FromResult(Reply(Added)),
+            (_, _, _) => Task.FromResult("""{"items":[{"id":"get","answer":"取出","line":2,"reason":"误指"}]}"""));
+        Assert.Null(result.Text);
+        Assert.Equal("location", result.Error);
+    }
+    [Fact]
+    public async Task CorrectedFixtureUsesSameQuestionsForPreviewAndContinuation()
+    {
+        string Load(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+        var book = EditionInfillTrial.Split(Load("EvidenceEdition.json"));
+        using var data = JsonDocument.Parse(Load("EvidenceEditionReplay.json"));
+        var text = data.RootElement.GetProperty("Prose").GetString()!;
+        var version = new EvidenceDocument("replay", "1", null, text).Version;
+        var goals = EditionInfillTrial.Goals(book);
+        string Mock(bool fixedUp)
+        {
+            int[] lines = fixedUp ? [4,10,9,14,1,2,7] : [1,8,7,11,1,1,5];
+            return JsonSerializer.Serialize(new { items = goals.Select((g,i) => new
+            {
+                id=g.Id, line=lines[i], reason="模拟",
+                answer=!fixedUp && i is 0 or 3 or 4 ? g.Probe!.Options[1] : g.Probe!.Expected
+            }) });
+        }
+
+        var baseline = await SceneReader.InspectAsync(version, text, goals,
+            (_,_,_) => Task.FromResult(Mock(false)));
+        string? question = null;
+        var sites = EditionInfillTrial.Sites(text, version);
+        var preview = await SceneInfill.PreviewAsync(text, baseline, sites,
+            (_,_,_) => Task.FromResult("""
+                {"additions":[{"id":"g0","text":"他和陈墨是同桌。"},{"id":"g3","text":"这是他们最后一次做校刊封面了。"},{"id":"g4","text":"宋遥从文件夹里抽出两张封样。"}]}
+                """),
+            (_,u,_) => { question=u; return Task.FromResult(Mock(true)); });
+        Assert.Null(preview.Error);
+        Assert.Contains("今晚八点前", preview.Text);
+        int calls = 0;
+        var draft = await EditionInfillTrial.ContinueAsync(book, preview.Text!, (s,u,_) =>
+        {
+            if (++calls == 1)
+            {
+                Assert.Equal(question, u);
+                return Task.FromResult(Mock(true));
+            }
+            Assert.Equal(SceneSections.Writer, s);
+            Assert.Contains(preview.Text!, u);
+            Assert.DoesNotContain("选速写版。", u);
+            return Task.FromResult("");
+        });
+        Assert.Equal(2, calls);
+        Assert.Null(draft.Draft);
+    }
+}
