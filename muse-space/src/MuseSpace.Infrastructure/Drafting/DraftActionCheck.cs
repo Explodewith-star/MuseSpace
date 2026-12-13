@@ -96,7 +96,7 @@ internal static partial class DraftActionCheck
         return plan.Success ? CheckSimple(plan, draft, quotes, names) : null;
     }
 
-    [GeneratedRegex(@"(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:伸手|伸出手|转身|上前|抬手|弯腰|点头|停下|起身|走近|回头)[，,]$")]
+    [GeneratedRegex(@"(?:^|[。！？；，\n])(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:(?:把|将)钥匙插(?:入|进)锁(?:孔|眼)|伸手|伸出手|转身|上前|抬手|弯腰|点头|停下|起身|走近|回头)[，,]$")]
     private static partial Regex PreviousSubject();
 
     // A bare 把/将 may share the actor of the immediately preceding movement.
@@ -249,8 +249,8 @@ internal static partial class DraftActionCheck
                 return "动作前有否定、意向或未遂表述，请引用已实际完成的动作。";
             if (unique && subject.Length == 0)
             {
-                var before = draft[Math.Max(0, at - 16)..at];
-                var previous = PreviousSubject().Match(before);
+                var before = draft[..at];
+                var previous = PreviousSubject().Match(before, Math.Max(0, at - 24));
                 if (previous.Success) subject = previous.Groups["who"].Value;
                 else if (opening && SpeakerAction().Match(draft[Math.Max(0, at - 48)..at]) is { Success: true } speaker)
                     subject = speaker.Groups["who"].Value;
@@ -258,7 +258,10 @@ internal static partial class DraftActionCheck
             if (OnBehalfOf().Match(subject) is { Success: true } delegation)
                 subject = delegation.Groups["actor"].Value;
             var same = names.Resolve(who, at) == names.Resolve(subject, at);
-            if (opening && !same && !subject.EndsWith(who, StringComparison.Ordinal))
+            // A suffix match alone would accept "小唐让小姚" as proof that 小姚 acted.
+            if (opening && !same && subject.Length > 2 && subject[..2] is "后来" or "随后" or "接着" or "这时")
+                same = names.Resolve(who, at) == names.Resolve(subject[2..], at);
+            if (opening && !same)
                 return "开启动作缺少指定主体的明确依据，请补引姓名或已确认的别名。";
             if (!same && (subject.StartsWith(who + "的", StringComparison.Ordinal)
                 || (subject.Length is >= 2 and <= 6 && who.Length >= 2 && !subject.Contains(who, StringComparison.Ordinal)

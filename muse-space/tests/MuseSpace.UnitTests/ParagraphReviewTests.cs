@@ -46,6 +46,16 @@ public sealed partial class ChapterDraftValidationTests
     [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏沿着桌边滚动，她第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", true)]
     [InlineData("小姚打开木门", "小姚打开了门。", "小姚打开了门", null, false)]
     [InlineData("小姚打开木门", "小姚打开了走廊尽头的木门。", "小姚打开了走廊尽头的木门", null, true)]
+    [InlineData("小姚打开木门", "小姚把钥匙插进锁孔，推开木门。", "小姚把钥匙插进锁孔，推开木门", null, true)]
+    [InlineData("小姚打开木门", "小姚将钥匙插入锁眼，拉开木门。", "拉开木门", null, true)]
+    [InlineData("小姚打开木门", "小唐把钥匙插进锁孔，推开木门。", "推开木门", null, false)]
+    [InlineData("小姚打开木门", "小唐让小姚把钥匙插进锁孔，推开木门。", "推开木门", null, false)]
+    [InlineData("小姚打开木门", "小姚把钥匙插进锁孔，小唐推开木门。", "推开木门", null, false)]
+    [InlineData("小姚打开木门", "小姚把钥匙插进锁孔，没推开木门。", "推开木门", null, false)]
+    [InlineData("小姚打开木门", "小唐叫小姚伸手，推开木门。", "推开木门", null, false)]
+    [InlineData("小姚打开木门", "小唐让小姚推开木门。", "小唐让小姚推开木门", null, false)]
+    [InlineData("小姚打开木门", "小姚伸手，推开木门。", "推开木门", null, true)]
+    [InlineData("小姚打开木门", "小姚把钥匙插进锁孔。推开木门。", "推开木门", null, false)]
     public async Task ParagraphReviewAction(string goal,string text,string first,string? second,bool pass)
     {
         var raw = ReviewForFirstPoint(JsonSerializer.Serialize(second is null ? new[] { first } : new[] { first,second }));
@@ -162,6 +172,29 @@ public sealed partial class ChapterDraftValidationTests
         Assert.DoesNotContain("禁止发送的评语", client.Prompts[2]);
         Assert.DoesNotContain("绝密线索", client.Prompts[2]);
         Assert.Equal(correct && clean, ctx.DraftValidated);
+    }
+
+    [Fact]
+    public async Task RetractedConflictCannotAuthorizeAnEdit()
+    {
+        var ctx = Sample();
+        var client = new ScriptedClient(Conflict.Replace("禁止发送的评语", "不应判为冲突。属于误报，删除该条。"));
+        Assert.False(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        Assert.Equal("VALIDATION_UNAVAILABLE", ctx.FailureCode);
+        Assert.True(ctx.RequiresReview);
+        Assert.Equal(TestChapter, ctx.DraftText);
+        Assert.Single(client.Prompts);
+    }
+
+    [Fact]
+    public async Task ParagraphReaderReceivesTheAuthorsConflictButNotReviewerOnlyNotes()
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { Conflict = "双方争论是否交出信物" };
+        var client = new ScriptedClient(Complete);
+        Assert.True(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        Assert.Contains("双方争论是否交出信物", client.Prompts[0]);
+        Assert.DoesNotContain("绝密线索", client.Prompts[0]);
     }
 
     [Fact]
@@ -344,6 +377,28 @@ public sealed partial class ChapterDraftValidationTests
         Assert.False(await CreatePairStep(invalid).ExecuteAsync(bad,default));
         Assert.Equal("SCENE_PLAN_INVALID",bad.FailureCode);
         Assert.Null(bad.OpeningScene);
+    }
+
+    [Theory]
+    [InlineData("舱里仍只有小何和小陈两人。", false)]
+    [InlineData("小何翻了页。\n舱内还是只有他们两个人。", false)]
+    [InlineData("舱内只剩小何一个人。", true)]
+    [InlineData("她望着窗外。岸上只剩两个人。", true)]
+    [InlineData("船尾休息室里只有两个人。", true)]
+    [InlineData("她念道：“天黑了。舱内仍只有两人。”", true)]
+    [InlineData("如果舱内仍只有两人，她就离开。", true)]
+    [InlineData("舱内只有两人份的干粮。", true)]
+    [InlineData("舱内仍只有两个人吗？", true)]
+    public async Task BalanceChecksHeadcountDuringAbsence(string between, bool pass)
+    {
+        string[] quotes = ["舱内两人", "小陈出门。", "小陈回屋", "舱里又只剩小陈和小何两人"];
+        var full = ReviewForFirstPoint(JsonSerializer.Serialize(quotes)).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit","enter"] """);
+        var result = await new SemanticJudge(new ScriptedClient(full, full), NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["小陈走出船舱后返回，最后舱内仍只有小陈和小何两人"] },
+                $"舱内两人。小陈出门。{between}小陈回屋。舱里又只剩小陈和小何两人。", default);
+        Assert.Equal(pass, result.Passed);
+        Assert.Equal(!pass, result.ReviewUnavailable);
     }
 
     [Theory]

@@ -130,6 +130,32 @@ internal static partial class DraftQuantityCheck
         return false;
     }
 
+    // Only compare a narrated local headcount against the running total between
+    // two cited events. A discrepancy requests a second reading, never an edit.
+    [GeneratedRegex(@"(?:^|[。！；\n])[\t ]*(?<place>屋里|屋内|室内|房间里|舱内|舱里|场内|在场|现场|[\p{IsCJKUnifiedIdeographs}]{1,6}室里)(?:仍然|仍|还|还是|依然)?(?:只剩|仅剩|仅有|只有)(?:了)?(?:他们|她们|我们|他|她|我|[\p{IsCJKUnifiedIdeographs}]{1,4}和[\p{IsCJKUnifiedIdeographs}]{1,4}|[\p{IsCJKUnifiedIdeographs}]{2,4})??(?<n>[零一二两三四五六七八九十百\d]+)(?:个|名|位)?人(?=[。；！\n]|$)")]
+    private static partial Regex InterimCount();
+
+    private static bool InconsistentCount(string text, int from, int until, long remaining, string requirement)
+    {
+        if (from >= until) return false;
+        foreach (Match match in InterimCount().Matches(text[from..until]))
+        {
+            var place = match.Groups["place"].Value;
+            var at = from + match.Groups["place"].Index;
+            if (text.LastIndexOf('“', at) > text.LastIndexOf('”', at) ||
+                text.LastIndexOf('「', at) > text.LastIndexOf('」', at)) continue;
+            var location = place switch
+            {
+                "舱内" or "舱里" => "舱",
+                _ when place.EndsWith("室里", StringComparison.Ordinal) => place[..^1],
+                _ => place
+            };
+            if (!requirement.Contains(location, StringComparison.Ordinal)) continue;
+            if (Value(match.Groups["n"].Value) is int n && n != remaining) return true;
+        }
+        return false;
+    }
+
     // A discrepancy may come from the plan, the text or a mistaken extraction.
     // Request verification, never trigger a rewrite on this evidence alone.
     public static string? CheckBalance(JsonElement point, string text, DraftNames names, bool localRequired, int? expectedAfterReturn,
@@ -192,6 +218,10 @@ internal static partial class DraftQuantityCheck
                 default: return $"第 {deaths + exits + entries + 1} 个人数变化未标明死亡、离场或进入。";
             }
             if (remaining < 0) return "按所引事件计算人数已小于零，请检查人员是否重复统计。";
+            if (expectedAfterReturn is not null && eventIndex < events.GetArrayLength() &&
+                InconsistentCount(text, positions[eventIndex] + evidence[eventIndex].Length,
+                    positions[eventIndex + 1], remaining, requirement))
+                return $"第 {eventIndex} 次出入后场内应有 {remaining} 人，中间叙述人数不一致，请复核事件与时点。";
         }
         // A correct sum may hide a skipped event. Check only complete clauses
         // between these exact excerpts and only people named in the ledger.

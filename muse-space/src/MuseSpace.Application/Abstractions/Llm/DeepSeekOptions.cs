@@ -8,4 +8,5 @@ public sealed class DeepSeekOptions
     public string ApiKey { get; init; } = string.Empty;
     public string ModelName { get; init; } = "deepseek-chat";
     public string? ReasoningEffort { get; init; }
+    public string? DraftWriterReasoningEffort { get; init; }
 }

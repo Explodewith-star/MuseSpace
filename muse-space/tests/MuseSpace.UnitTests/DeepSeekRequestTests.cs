@@ -13,6 +13,35 @@ namespace MuseSpace.UnitTests;
 public class DeepSeekRequestTests
 {
     [Theory]
+    [InlineData("none", "low", "low")]
+    [InlineData("low", "none", "none")]
+    [InlineData("high", null, "high")]
+    [InlineData("low", "", "low")]
+    public async Task OnlyDraftGenerationOverridesTheReasoningSetting(string general, string? writer, string expected)
+    {
+        var handler = new Capture();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
+        var options = new DeepSeekOptions { ReasoningEffort = general, DraftWriterReasoningEffort = writer };
+        var provider = new DeepSeekLlmClient(http, Options.Create(options), NullLogger<DeepSeekLlmClient>.Instance);
+        ILlmClient client = new RoutingLlmClient(null!, provider, null!, new LlmProviderSelector { Active = LlmProviderType.DeepSeek });
+        var step = new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance);
+        var ctx = new DraftPipelineContext { RenderedSystemPrompt = "写作", RenderedUserPrompt = "材料" };
+        Assert.True(await step.ExecuteAsync(ctx, default));
+        void AssertRequest(string effort)
+        {
+            using var doc = JsonDocument.Parse(handler.Body);
+            var message = doc.RootElement;
+            Assert.Equal(effort != "none", message.TryGetProperty("reasoning_effort", out var level));
+            Assert.Equal(effort == "none", message.TryGetProperty("thinking", out var thinking));
+            if (effort == "none") Assert.Equal("disabled", thinking.GetProperty("type").GetString());
+            else Assert.Equal(effort, level.GetString());
+        }
+        AssertRequest(expected);
+        await client.ChatAsync("审核", "材料");
+        AssertRequest(general);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("none")]
     [InlineData("low")]

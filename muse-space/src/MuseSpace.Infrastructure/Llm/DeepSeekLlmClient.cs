@@ -16,10 +16,10 @@ public sealed class DeepSeekLlmClient
     private readonly HttpClient _httpClient;
     private readonly DeepSeekOptions _options;
     internal string RequestModel => _options.ModelName;
-    private string? ValidatedEffort => _options.ReasoningEffort switch
+    private static string? ValidateEffort(string? setting) => setting switch
     {
         null or "" or "none" => null,
-        "low" or "high" or "max" => _options.ReasoningEffort,
+        "low" or "high" or "max" => setting,
         _ => throw new InvalidOperationException("DeepSeek 推理强度配置无效，请留空或选用 none、low、high、max。")
     };
 
@@ -35,7 +35,17 @@ public sealed class DeepSeekLlmClient
         _logger = logger;
     }
 
-    public async Task<LlmChatResult> ChatAsync(
+    public Task<LlmChatResult> ChatAsync(string systemPrompt, string userPrompt,
+        CancellationToken cancellationToken = default)
+        => CompleteAsync(_options.ReasoningEffort, systemPrompt, userPrompt, cancellationToken);
+
+    internal Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
+        CancellationToken cancellationToken)
+        => CompleteAsync(string.IsNullOrEmpty(_options.DraftWriterReasoningEffort)
+            ? _options.ReasoningEffort : _options.DraftWriterReasoningEffort,
+            systemPrompt, userPrompt, cancellationToken);
+
+    private async Task<LlmChatResult> CompleteAsync(string? effort,
         string systemPrompt,
         string userPrompt,
         CancellationToken cancellationToken = default)
@@ -43,8 +53,8 @@ public sealed class DeepSeekLlmClient
         var request = new ChatCompletionRequest
         {
             Model = _options.ModelName,
-            ReasoningEffort = ValidatedEffort,
-            Thinking = _options.ReasoningEffort == "none" ? new ThinkingMode("disabled") : null,
+            ReasoningEffort = ValidateEffort(effort),
+            Thinking = effort == "none" ? new ThinkingMode("disabled") : null,
             Messages =
             [
                 new ChatMessage { Role = "system", Content = systemPrompt },
@@ -113,7 +123,7 @@ public sealed class DeepSeekLlmClient
         var request = new ChatCompletionRequest
         {
             Model = _options.ModelName,
-            ReasoningEffort = ValidatedEffort,
+            ReasoningEffort = ValidateEffort(_options.ReasoningEffort),
             Thinking = _options.ReasoningEffort == "none" ? new ThinkingMode("disabled") : null,
             Messages = messages,
         };

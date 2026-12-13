@@ -49,7 +49,7 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
                 throw;
             }
         }
-        var result = await _llmClient.ChatAsync(
+        var result = await _llmClient.WriteDraftAsync(
             context.RenderedSystemPrompt, context.RenderedUserPrompt, ct);
         if (result.InputTokens > 0) context.WriterInputTokens = result.InputTokens;
         context.WriterOutputTokens = result.OutputTokens;

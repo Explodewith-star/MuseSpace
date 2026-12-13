@@ -40,6 +40,9 @@ public sealed class ParagraphReviewStep(IConfiguration configuration, ILlmClient
         全文缺项却无可改原句，交给整章审核，不猜测修改位置。不能根据局部摘录断定全章缺项。
         仅有明确证据的重大跨段矛盾且无法定位单段时用 uncertain。文风问题用 style，二者 point 填 0。
         合理省略和未说明的背景不是矛盾。不要把假想的后续设定或读者偏好当作硬约束。
+        动作次数按人的尝试计，不按物体运动计。按原文顺序核对每次出入和明确的人数声明，未重报人数本身不构成矛盾。
+        对照目标与核心冲突。去掉指定的起因，发现还能照常发生吗？争执是否出现不同主张和行动？因果断裂请以 style 指明具体位置。
+        已经满足、误报、不用修改的句子不得列入 issues。
         对重复前文、对白同质、解释代替行动、无依据推理、悬念与结尾给出最多两条具体文学建议，不强改风格。
         每条 quote 须为指定段中连续、逐字、唯一的原文（2至160字，不含段号），不得代写修改稿。
         """;
@@ -72,6 +75,7 @@ public sealed class ParagraphReviewStep(IConfiguration configuration, ILlmClient
             var prompt = $"""
                 本章目标：{contract.SceneGoal}
                 {contract.PlanSummary}
+                核心冲突：{contract.Conflict}
                 必读要点：
                 {rules}
                 {context.RepairContext}
@@ -96,7 +100,13 @@ public sealed class ParagraphReviewStep(IConfiguration configuration, ILlmClient
                 var line = lines[issue.Paragraph - 1];
                 var at = line.IndexOf(issue.Quote, StringComparison.Ordinal);
                 if (at < 0 || at != line.LastIndexOf(issue.Quote, StringComparison.Ordinal)) return Finish(false);
-                issues.Add(issue);
+                // Preserve the observation for review, but never use a retracted finding as an edit anchor.
+                if (issue.Kind == "conflict" && (issue.Reason.Contains("误报", StringComparison.Ordinal) ||
+                    issue.Reason.Contains("不应判为冲突", StringComparison.Ordinal) ||
+                    issue.Reason.Contains("删除该条", StringComparison.Ordinal)))
+                    issues.Add(issue with { Kind = "uncertain", Point = 0 });
+                else
+                    issues.Add(issue);
             }
             cursor = end;
         }

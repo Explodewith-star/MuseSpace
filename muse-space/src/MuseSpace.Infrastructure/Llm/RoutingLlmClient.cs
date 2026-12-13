@@ -45,6 +45,12 @@ public sealed class RoutingLlmClient : ILlmClient
             _ => _openRouter.ChatAsync(systemPrompt, userPrompt, cancellationToken),
         };
 
+    public Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
+        CancellationToken cancellationToken = default)
+        => _selector.Active == LlmProviderType.DeepSeek
+            ? _deepSeek.WriteDraftAsync(systemPrompt, userPrompt, cancellationToken)
+            : ChatAsync(systemPrompt, userPrompt, cancellationToken);
+
     public IAsyncEnumerable<string> ChatWithHistoryStreamAsync(
         string systemPrompt,
         IReadOnlyList<LlmHistoryMessage> history,
