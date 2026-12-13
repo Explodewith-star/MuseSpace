@@ -57,21 +57,52 @@ internal static class SceneTrial
         AllowDuplicateProperties = false
     };
 
-    public static async Task<SceneTrialResult> RunAsync(SceneTrialSource source, string json,
+    // The bound route has no free-form model result, decision or cost to override the design.
+    public static Task<SceneTrialResult> RunBoundAsync(SceneTrialSource source, SceneDesign design,
+        IEnumerable<SceneCondition> conditions,
         Func<SceneWritingInput, CancellationToken, Task<ScenePlanReview?>> reviewContent,
         Func<SceneWritingInput, CancellationToken, Task<string>> write, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
         var contract = source.Contract;
-        if (string.IsNullOrWhiteSpace(source.TaskId) || string.IsNullOrWhiteSpace(source.ChapterId) ||
-            string.IsNullOrWhiteSpace(source.Brief) || contract.Actions.Any(a =>
-                !source.Instructions.TryGetValue(a.Id, out var text) || string.IsNullOrWhiteSpace(text.Text)))
-            return new(["source"], null);
+        var (branch, error) = SceneChoice.Resolve(source, design, conditions);
+        if (branch is null) return Task.FromResult(new SceneTrialResult([error!], null));
 
+        PlannedAction Bind(string id)
+        {
+            if (id == contract.Observation) return new(id, Result: branch.Observation);
+            if (id == contract.Decision)
+                return new(id, BasedOn: contract.Observation, Decision: branch.Decision,
+                    Cost: $"{branch.CostBearer} · {branch.Cost}");
+            return new(id);
+        }
+        var beats = design.Beats.Select(b => new PlannedBeat([.. b.Actions.Select(Bind)], b.CompletedPoints)).ToArray();
+        var proposal = new Proposal(design.Motives, beats, contract.FinallyPresent);
+        return RunPreparedAsync(source, proposal, reviewContent, write, cancellation);
+    }
+
+    public static async Task<SceneTrialResult> RunAsync(SceneTrialSource source, string json,
+        Func<SceneWritingInput, CancellationToken, Task<ScenePlanReview?>> reviewContent,
+        Func<SceneWritingInput, CancellationToken, Task<string>> write, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(json)) return new(["format"], null);
         Proposal? plan;
         try { plan = JsonSerializer.Deserialize<Proposal>(json, Format); }
         catch (JsonException) { return new(["format"], null); }
+
+        return await RunPreparedAsync(source, plan, reviewContent, write, cancellation);
+    }
+
+    private static async Task<SceneTrialResult> RunPreparedAsync(SceneTrialSource source, Proposal? plan,
+        Func<SceneWritingInput, CancellationToken, Task<ScenePlanReview?>> reviewContent,
+        Func<SceneWritingInput, CancellationToken, Task<string>> write, CancellationToken cancellation)
+    {
+        var contract = source.Contract;
+        if (string.IsNullOrWhiteSpace(source.TaskId) || string.IsNullOrWhiteSpace(source.ChapterId) ||
+            string.IsNullOrWhiteSpace(source.Brief) || contract.Actions.Any(a =>
+                !source.Instructions.TryGetValue(a.Id, out var text) || string.IsNullOrWhiteSpace(text.Text)))
+            return new(["source"], null);
 
         // Nullability enforcement does not extend to individual collection elements.
         if (plan is null || plan.Beats.Length == 0 || source.TargetCharacters < plan.Beats.Length ||

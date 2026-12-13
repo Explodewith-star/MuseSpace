@@ -1,0 +1,46 @@
+{
+  "Source": {
+    "TaskId": "synthetic-shadow", "ChapterId": "rehearsal", "Parent": null,
+    "Brief": "小戏台，皮影戏最后一场开演前的空场试灯。幕前无人。台上台下只有许葵和母亲陈素，二人起初都在幕布背后。今晚演完，陈素就不再登台。《渡口》的收尾一直是她掌船，船到月下时放低船头。许葵为这最后一场给老船做了能升降的帆，想自己撑这趟船。娘俩还没定今晚谁来。幕上有一轮固定的月亮。只有走到幕前，才能看清操帆的线会不会在月亮上投下黑影。\n全篇限于许葵所见所闻，不进入母亲内心。无第三人、额外变故、回忆插叙或新约定。保持试戏的时间与空间连续，写到两人在幕后落实决定为止，不写正式演出。",
+    "Contract": {
+      "Actors": ["许葵", "陈素"], "InitiallyPresent": ["许葵", "陈素"], "FinallyPresent": ["许葵", "陈素"],
+      "RequiredPoints": [1, 2, 3, 4],
+      "Actions": [
+        {"Id":"raise","Actor":"许葵","Point":1,"Move":"Inside","After":[]},
+        {"Id":"front","Actor":"许葵","Point":2,"Move":"Exit","After":["raise"]},
+        {"Id":"test","Actor":"陈素","Point":2,"Move":"Inside","After":["front"]},
+        {"Id":"see","Actor":"许葵","Point":3,"Move":"Outside","After":["test"]},
+        {"Id":"back","Actor":"许葵","Point":4,"Move":"Enter","After":["see"]},
+        {"Id":"settle","Actor":"许葵","Point":4,"Move":"Inside","After":["back"]}
+      ],
+      "Observation":"see", "Decision":"settle"
+    },
+    "Instructions": {
+      "raise":{"Text":"在幕后第一次试升新帆，把操杆交给母亲。"},
+      "front":{"Text":"绕到幕前。"},
+      "test":{"Text":"留在幕后，按女儿的要求把帆降下、再升起。"},
+      "see":{"Text":"从幕前对照落帆与升帆时的月亮。"},
+      "back":{"Text":"回到幕后，告诉母亲实情。"},
+      "settle":{"Text":"依据刚才的试验决定怎么演，当场做出取舍。"}
+    },
+    "TargetCharacters": 800
+  },
+  "Design": {
+    "Motives": [
+      {"Actor":"许葵","Want":"用新帆证明自己能接下收尾","Risk":"亲手拆掉自己的心血"},
+      {"Actor":"陈素","Want":"让最后一场的月亮干干净净","Risk":"交出自己台上最后一个动作"}
+    ],
+    "Beats":[
+      {"Actions":["raise"],"CompletedPoints":[1]},
+      {"Actions":["front","test","see"],"CompletedPoints":[2,3]},
+      {"Actions":["back","settle"],"CompletedPoints":[4]}
+    ],
+    "Fork":{
+      "Question":{"Action":"see","Observer":"许葵","Subject":"操帆线在幕前月亮上的投影"},
+      "First":{"Value":"cross","Observation":"落帆时月亮干净，再升帆时一根黑线横过月亮。",
+        "Decision":"不用新帆，今晚由母亲照旧掌船。","CostBearer":"许葵","Cost":"当场亲手卸下新帆，把船交还母亲。"},
+      "Second":{"Value":"clear","Observation":"无论降帆还是再升帆，月亮上都没有线影。",
+        "Decision":"保留新帆，今晚由许葵掌船。","CostBearer":"陈素","Cost":"当场把操杆交给女儿，放弃自己最后一次收尾。"}
+    }
+  }
+}
