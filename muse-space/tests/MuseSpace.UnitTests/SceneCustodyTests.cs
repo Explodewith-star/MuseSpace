@@ -209,7 +209,7 @@ public sealed class SceneCustodyTests
             Assert.DoesNotContain("林宁交给程禾", u);
             Assert.DoesNotContain("approvedEdit", u);
             Assert.DoesNotContain("\"pass\"", u);
-            return Task.FromResult(s == SceneCustody.Prompt ? events : PriorOnly);
+            return Task.FromResult(s.StartsWith(SceneCustody.Prompt, StringComparison.Ordinal) ? events : PriorOnly);
         });
 
     [Fact]
@@ -307,5 +307,80 @@ public sealed class SceneCustodyTests
         Assert.Equal(done ? null : "handoff-slot", result.Recheck.Error);
         Assert.Equal(done ? null : "recheck", result.Error);
         Assert.True(result.NeedsEditorialReview);
+    }
+
+    [Theory]
+    [InlineData("林宁递出铜尺，程禾接住铜尺。", true)]
+    [InlineData("林宁递出铜尺； 程禾接住铜尺。", true)]
+    [InlineData("林宁说：“林宁递出铜尺，程禾接住铜尺。”", false)]
+    [InlineData("林宁递出铜尺，她接住铜尺。", false)]
+    [InlineData("林宁递出铜尺，林宁又收回铜尺。", false)]
+    public async Task SplitOnlyDistinctNamedLeadsInNarration(string body, bool split)
+    {
+        var text = Report + body + Target;
+        var audit = await SceneReader.InspectAsync(Version(text), text, Bounded(text), (s, u, _) =>
+        {
+            if (s == SceneReader.Prompt) return Task.FromResult(PriorOnly);
+            Assert.Equal(split, u.Contains("L4 " + Target));
+            return Task.FromResult(Events((2, "Offer", "林宁"), (split ? 3 : 2, "Accept", "程禾")));
+        });
+        Assert.Equal(split, audit.Clear);
+        if (!split) Assert.Equal("handoff-event", audit.Error);
+        else
+        {
+            var receipt = audit.Findings[1];
+            Assert.Equal("程禾接住铜尺。", receipt.Anchor.Quote);
+            Assert.Equal(receipt.Anchor.Quote, text.Substring(receipt.Span.Start, receipt.Span.Length));
+        }
+    }
+
+    [Fact]
+    public async Task ALineNumberCannotSupplyAnActorOrStandForTwoActions()
+    {
+        var text = Report + "林宁递出铜尺，程禾接住铜尺。" + Target;
+        foreach (var (rows, error) in new[]
+        {
+            (Events((2, "Offer", "林宁"), (2, "Accept", "程禾")), "handoff-event"),
+            (Events((2, "Offer", "程禾"), (3, "Accept", "林宁")), "handoff-actor"),
+            (Events((2, "Offer", "林宁")), "handoff-coverage"),
+            (Events((2, "Offer", "林宁"), (3, "Mention", "")), "handoff-pending")
+        })
+        {
+            var result = await ReadBounded(text, rows);
+            Assert.Equal(error, result.Error);
+        }
+    }
+
+    [Fact]
+    public async Task SingleLineLegacyProtocolStillRejectsTwoRowsOnTheSameSentence()
+    {
+        var text = Report + "林宁递出铜尺，程禾接住铜尺。" + Target;
+        var result = await Inspect(text, Events((2, "Offer", "林宁"), (2, "Accept", "程禾")));
+        Assert.Equal("handoff-event", result.Findings[1].Issue);
+    }
+
+    [Fact]
+    public async Task FrozenClauseCasesWithAnnotatedEvents()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceHandoffClauses.json");
+        using var cases = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        Assert.Equal(4, cases.RootElement.GetArrayLength());
+        foreach (var sample in cases.RootElement.EnumerateArray())
+        {
+            string Get(string key) => sample.GetProperty(key).GetString()!;
+            var text = Get("text");
+            var from = Get("from");
+            var to = Get("to");
+            var spec = new HandoffSpec([from, to], from, from, to, new(Version(text), 1, Get("anchor")));
+            var goals = Goals.SetItem(1, Goals[1] with { TransferItem = Get("item"), Handoff = spec });
+            var events = Events((2, "Offer", from), (3, Get("expected") == "clear" ? "Accept" : "Mention", to));
+            var result = await SceneReader.InspectAsync(Version(text), text, goals, (s, u, _) =>
+            {
+                if (s == SceneReader.Prompt) return Task.FromResult(PriorOnly);
+                Assert.Contains("L3 " + to, u);
+                return Task.FromResult(events);
+            });
+            Assert.Equal(Get("expected"), result.Clear ? "clear" : result.Error);
+        }
     }
 }

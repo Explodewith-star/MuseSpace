@@ -76,6 +76,48 @@ internal static class SceneCustody
         return (gap with { Issue = simulated.Problem ?? gap.Issue, Custody = simulated }, null);
     }
 
+    private sealed record Segment(int Paragraph, string Text, string? Lead = null);
+
+    // Split only a visible change of named subject in narration. Keep punctuation
+    // and do not infer any action from the boundary itself.
+    private static IEnumerable<Segment> Segments(string text, string item, HandoffSpec spec)
+    {
+        string? Lead(ReadOnlySpan<char> clause)
+        {
+            string? found = null;
+            foreach (var actor in spec.Actors)
+            {
+                if (!clause.StartsWith(actor, StringComparison.Ordinal)) continue;
+                if (found is not null) return null;
+                found = actor;
+            }
+            return found;
+        }
+
+        foreach (var sentence in SceneProbe.Sentences(text))
+        {
+            var value = sentence.Text;
+            var start = 0;
+            string? actor = null;
+            if (spec.ApprovedEdit is not null && value.Contains(item, StringComparison.Ordinal) &&
+                value.IndexOfAny(['“', '”', '「', '」', '"']) < 0 && Lead(value) is { } first)
+            {
+                actor = first;
+                for (var i = 0; i < value.Length; i++)
+                {
+                    if (value[i] is not ('，' or '；' or ',' or ';')) continue;
+                    var rest = value.AsSpan(i + 1).TrimStart();
+                    if (Lead(rest) is not { } next || next == actor) continue;
+                    var nextStart = value.Length - rest.Length;
+                    yield return new(sentence.Paragraph, value[start..(i + 1)], actor);
+                    start = nextStart;
+                    actor = next;
+                }
+            }
+            yield return new(sentence.Paragraph, value[start..], start == 0 ? null : actor);
+        }
+    }
+
     private static async Task<CustodyCheck> ExtractAsync(EvidenceDocument document, string text,
         ReaderGoal goal, Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
     {
@@ -83,7 +125,8 @@ internal static class SceneCustody
         var spec = goal.Handoff!;
         var item = goal.TransferItem!;
 
-        var lines = SceneProbe.Sentences(text).ToArray();
+        if (text.Length > 32000) return Invalid("handoff-source");
+        var lines = Segments(text, item, spec).ToArray();
         var input = new StringBuilder(JsonSerializer.Serialize(new { item, spec.Actors }, Format));
         var required = new HashSet<int>();
         for (var i = 0; i < lines.Length; i++)
@@ -93,7 +136,12 @@ internal static class SceneCustody
         }
         if (input.Length > 32000 || required.Count == 0) return Invalid("handoff-source");
         cancellation.ThrowIfCancellationRequested();
-        var json = await ask(Prompt, input.ToString(), cancellation);
+        var prompt = lines.Any(l => l.Lead is not null) ? Prompt + """
+
+            本次按原文片段编号，一句可能有多行。以上每句一项改为每行至多一项。结合前后文和整句语气，
+            仅凭换行不能认定动作发生。假想、否定和未发生的动作不能列为已做。
+            """ : Prompt;
+        var json = await ask(prompt, input.ToString(), cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(json)) return Invalid("handoff-format");
         Response? response;
@@ -110,6 +158,8 @@ internal static class SceneCustody
                   (row.Actor == "" && row.Kind is CustodyKind.Mention or CustodyKind.Unclear)))
                 return Invalid("handoff-event");
             var line = lines[row.Line - 1];
+            if (line.Lead is not null && row.Kind is not (CustodyKind.Mention or CustodyKind.Unclear)
+                && line.Lead != row.Actor) return Invalid("handoff-actor");
             var citation = new Citation(document.Version, line.Paragraph, line.Text);
             if (!document.TryBind(citation, out _)) return Invalid("handoff-citation");
             required.Remove(row.Line);
