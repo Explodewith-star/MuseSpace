@@ -114,7 +114,7 @@ internal static class SceneReader
                 var json = await ask(Prompt, input, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(json)) return Invalid("format");
-                reply = JsonSerializer.Deserialize<Reply>(json, Format);
+                reply = JsonSerializer.Deserialize<Reply>(Unwrap(json), Format);
             }
         }
         catch (JsonException) { return Invalid("format"); }

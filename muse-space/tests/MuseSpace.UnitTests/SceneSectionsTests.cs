@@ -50,9 +50,14 @@ public sealed class SceneSectionsTests
                 string[] quotes = initial ? ["姐妹二人", "姐姐推门"] : ["妹妹提水", "姐姐决定洗衣"];
                 if (!initial && fail == "order") Array.Reverse(quotes);
                 if (!initial && fail == "stale") quotes[0] = "姐姐推门";
+                Assert.Equal(initial, prompt.Contains("early-choice"));
+                if (initial) Assert.DoesNotContain("洗衣", prompt.Split('\n')[0]);
                 var items = quotes.Select((quote, i) => new { id="g" + i,
                     signal=fail == "missing" && i == 0 ? "Missing" : "Shown",
-                    paragraph=1, quote, reason="模拟取证" });
+                    paragraph=1, quote, reason="模拟取证" }).ToList();
+                if (initial)
+                    items.Add(new { id="early-choice", signal=fail == "decided" ? "Shown" : "Missing",
+                        paragraph=1, quote=fail == "decided" ? "我决定洗衣" : "姐姐推门", reason="模拟取证" });
                 return Task.FromResult(JsonSerializer.Serialize(new {items}));
             }, cancel.Token);
 
@@ -122,7 +127,8 @@ public sealed class SceneSectionsTests
                 var items = new[]{
                     new { id="d0", signal, paragraph=1, quote="姐妹二人", reason="模拟" },
                     new { id="g1", signal="Shown", paragraph=1, quote="姐妹二人", reason="模拟" },
-                    new { id="g2", signal="Shown", paragraph=1, quote="姐姐推门", reason="模拟" }
+                    new { id="g2", signal="Shown", paragraph=1, quote="姐姐推门", reason="模拟" },
+                    new { id="early-choice", signal="Missing", paragraph=1, quote="姐姐推门", reason="模拟" }
                 };
                 return Task.FromResult(JsonSerializer.Serialize(new {items}));
             }, releases: [new("院内有口井。", "lift", "取水结果")]);
@@ -187,6 +193,16 @@ public sealed class SceneSectionsTests
         Assert.Equal("disclosure", (await Run(version: "old")).Stop);
         Assert.Equal("limits", (await Run(min: 41)).Stop);
         Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task DecisionBeforeItsBeatStopsEvenWithoutEarlyObservation()
+    {
+        var result = await Run(first: First + "我决定洗衣。", fail: "decided");
+        Assert.Null(result.Text);
+        Assert.Equal("unmet", result.Stop);
+        Assert.Equal("disclosure", result.Attempts[0].Review!.Findings.Last().Issue);
+        Assert.Equal(1, calls);
     }
 
     [Fact]

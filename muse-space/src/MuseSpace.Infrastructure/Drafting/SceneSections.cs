@@ -19,7 +19,8 @@ internal static class SceneSections
         """;
 
     private static (string Prompt, ImmutableArray<ReaderGoal> Goals) Prepare(
-        SceneDisclosureLayout layout, WritingBeat beat, string prefix, ImmutableArray<SectionRelease> releases)
+        SceneDisclosureLayout layout, WritingBeat beat, string prefix, ImmutableArray<SectionRelease> releases,
+        WritingStep? pendingDecision)
     {
         var prompt = new StringBuilder("开场情况\n").Append(layout.Background);
         var goals = ImmutableArray.CreateBuilder<ReaderGoal>();
@@ -51,6 +52,12 @@ internal static class SceneSections
             goals.Add(new(id, ReaderRule.Action, action, prior));
             prior = id;
         }
+        if (pendingDecision is not null)
+        {
+            // Ask about making the commitment, without disclosing which option was selected.
+            goals.Add(new("early-choice", ReaderRule.Defer,
+                $"以下决定在本段已提前做出（仅表达偏好或讨论条件不算）：{pendingDecision.Actor}{pendingDecision.Instruction}"));
+        }
         return (prompt.ToString(), goals.ToImmutable());
     }
 
@@ -70,6 +77,9 @@ internal static class SceneSections
             releases.Select(r => new SceneDisclosure(r.BackgroundLine, r.Action))));
         if (layout is null) return new([], null, "disclosure");
 
+        var decisions = input.Beats.SelectMany(b => b.Steps).Where(s => s.Proposal.Decision != null).ToArray();
+        if (decisions.Length > 1) return new([], null, "decisions");
+        var pending = decisions.SingleOrDefault();
         var attempts = ImmutableArray.CreateBuilder<SectionAttempt>();
         SectionResult Fail(string why) => new(attempts.ToImmutable(), null, why);
         var prefix = "";
@@ -78,7 +88,8 @@ internal static class SceneSections
         {
             cancellation.ThrowIfCancellationRequested();
             var number = attempts.Count + 1;
-            var (prompt, goals) = Prepare(layout, beat, prefix, releases);
+            if (pending != null && beat.Steps.Contains(pending)) pending = null;
+            var (prompt, goals) = Prepare(layout, beat, prefix, releases, pending);
             releases = releases.Where(r => !beat.Steps.Any(s => s.Proposal.Id == r.Action)).ToImmutableArray();
             var text = await write(Writer, prompt, cancellation);
             cancellation.ThrowIfCancellationRequested();

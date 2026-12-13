@@ -41,6 +41,23 @@ public sealed class SceneReaderTests
         Assert.Equal(issue, SceneReader.Issue(Enum.Parse<ReaderRule>(rule), Enum.Parse<ReaderSignal>(signal)));
 
     [Fact]
+    public async Task JsonFenceDoesNotPermitRewritingEvidenceOrAddingCommentary()
+    {
+        var valid = Answer(signal: "Shown");
+        var fenced = "```json\r\n" + valid + "\r\n```";
+        Assert.True((await Inspect(fenced)).Clear);
+        Assert.Equal("format", (await Inspect("评语" + fenced)).Error);
+        Assert.Equal("format", (await Inspect(fenced + "评语")).Error);
+        Assert.Equal("format", (await Inspect(fenced + fenced)).Error);
+        var quoted = Original.Replace("她接过绳子。", "“她接过绳子。”");
+        var version = new EvidenceDocument("T", "C", null, quoted).Version;
+        var reply = "```json\n" + Answer("\"她接过绳子。\"", "Shown") + "\n```";
+        var audit = await SceneReader.InspectAsync(version, quoted, Goals, (_, _, _) => Task.FromResult(reply));
+        Assert.False(audit.Clear);
+        Assert.Equal("citation:rod", audit.Error);
+    }
+
+    [Fact]
     public async Task InvalidCoverageOrQuotesNeverClear()
     {
         foreach (var response in new[] { "", "null", "{}", "{\"items\":[null]}", Answer("她接过操杆。"),
