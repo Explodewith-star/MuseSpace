@@ -27,6 +27,8 @@ public sealed class DraftEvidenceTests
     {
         var objection = DraftActionCheck.Check("林岚打开木门", text, [text], new DraftNames(text), null);
         Assert.Equal(previouslyUnchallenged, objection is null);
-        Assert.False(string.IsNullOrWhiteSpace(expected));
+        var doc = new EvidenceDocument("job", "chapter", null, text);
+        var verdict = doc.Check(new(doc.Version, 1, text), "林岚", "推开", "木门", ["林岚", "周南", "沈青"]);
+        Assert.Equal(expected, verdict.ToString());
     }
 }
