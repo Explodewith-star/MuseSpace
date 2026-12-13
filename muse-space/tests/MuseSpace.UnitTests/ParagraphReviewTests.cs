@@ -318,6 +318,46 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Contains("天亮了",ctx.RenderedUserPrompt);
     }
 
+    [Theory]
+    [InlineData("""{"layout":"窗边","drives":"查清来历","beats":["开门","看票","迟疑","交票"]}""", true)]
+    [InlineData("""{"layout":"窗边","drives":"查清来历","beats":["开门",null,"交票"]}""", false)]
+    [InlineData("""{"layout":"窗边","drives":"查清来历","beats":["开门","开门","交票"]}""", false)]
+    [InlineData("""{"layout":"","drives":"查清来历","beats":["开门","看票","迟疑"]}""", false)]
+    public async Task RehearsalKeepsTheWholeChapterInOneWriterRequest(string plan,bool ok)
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            SceneGoal = "约1600字。", MustIncludePoints = ["阿青打开木门", "【章末逐字】天亮了。"] };
+        ctx.DraftText = null;
+        ctx.RenderedSystemPrompt = "写作";
+        ctx.RenderedUserPrompt = "作者计划";
+        var flags = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Drafting:ScenePlan"] = "rehearsal" }).Build();
+        var client = new ScriptedClient(plan, """{"scene_text":"阿青打开木门。天亮了。","summary":"天明"}""");
+        var step = new ScenePlanStep(flags, client, new TestTokenCount());
+        Assert.True(step.ShouldExecute(ctx));
+        Assert.Equal(ok, await step.ExecuteAsync(ctx,default));
+        Assert.Null(ctx.OpeningScene);
+        Assert.Null(ctx.DraftText);
+        if (!ok)
+        {
+            Assert.Equal("SCENE_PLAN_INVALID",ctx.FailureCode);
+            Assert.Single(client.Prompts);
+            return;
+        }
+        Assert.Contains("写足1600字",ctx.RenderedUserPrompt);
+        Assert.Contains("交票",ctx.RenderedUserPrompt);
+        Assert.True(await new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance).ExecuteAsync(ctx,default));
+        Assert.Equal("阿青打开木门。天亮了。",ctx.Trace!.OriginalDraft);
+        Assert.All(client.Prompts, prompt =>
+        {
+            Assert.Contains("可公开背景",prompt);
+            Assert.DoesNotContain("绝密线索",prompt);
+            Assert.Contains("阿青打开木门",prompt);
+            Assert.Contains("天亮了",prompt);
+        });
+    }
+
     private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter
     {
         public int CountTokens(string text) => text.Length;

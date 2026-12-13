@@ -10,6 +10,10 @@ public sealed class ChatCompletionRequest
     [JsonPropertyName("model")]
     public string Model { get; init; } = string.Empty;
 
+    [JsonPropertyName("thinking")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ThinkingMode? Thinking { get; init; }
+
     [JsonPropertyName("reasoning_effort")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasoningEffort { get; init; }
@@ -29,3 +33,5 @@ public sealed class StreamOptions
     [JsonPropertyName("include_usage")]
     public bool IncludeUsage { get; init; } = true;
 }
+
+public sealed record ThinkingMode([property: JsonPropertyName("type")] string Type);

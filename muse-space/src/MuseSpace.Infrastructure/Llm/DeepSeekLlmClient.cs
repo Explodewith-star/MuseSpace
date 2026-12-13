@@ -18,9 +18,9 @@ public sealed class DeepSeekLlmClient
     internal string RequestModel => _options.ModelName;
     private string? ValidatedEffort => _options.ReasoningEffort switch
     {
-        null or "" => null,
+        null or "" or "none" => null,
         "low" or "high" or "max" => _options.ReasoningEffort,
-        _ => throw new InvalidOperationException("DeepSeek 推理强度配置无效，请留空或选用 low、high、max。")
+        _ => throw new InvalidOperationException("DeepSeek 推理强度配置无效，请留空或选用 none、low、high、max。")
     };
 
     private readonly ILogger<DeepSeekLlmClient> _logger;
@@ -44,6 +44,7 @@ public sealed class DeepSeekLlmClient
         {
             Model = _options.ModelName,
             ReasoningEffort = ValidatedEffort,
+            Thinking = _options.ReasoningEffort == "none" ? new ThinkingMode("disabled") : null,
             Messages =
             [
                 new ChatMessage { Role = "system", Content = systemPrompt },
@@ -110,6 +111,7 @@ public sealed class DeepSeekLlmClient
         {
             Model = _options.ModelName,
             ReasoningEffort = ValidatedEffort,
+            Thinking = _options.ReasoningEffort == "none" ? new ThinkingMode("disabled") : null,
             Messages = messages,
         };
 

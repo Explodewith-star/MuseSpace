@@ -27,7 +27,7 @@ internal static partial class ScenePair
     [GeneratedRegex(@"(?<![^，,。；;：:\s])(?:约|全章约?|目标)?([1-9][0-9]{2,3})\s*字(?=[，,。；;！\s]|$)")]
     private static partial Regex LengthHint();
 
-    private static string Instruction(string point)
+    private static string Instruction(string point, bool rehearse = false)
     {
         if (AuthorRequirement.RequiredAlias(point) is { } alias)
             return $"{point}（叙述用本名，别人以“{alias}”称呼，本人回应）";
@@ -48,12 +48,14 @@ internal static partial class ScenePair
             var who = match.Groups["who"].Value;
             var place = match.Groups["place"].Value;
             var state = match.Groups["state"].Value;
-            return $"{point}（临近章末分段写“{who}走出{place}”和“{who}返回{place}”，让出入有来由、有时间经过，影响人物选择。返回后另起一句交代“{state}”。此后人数不变）";
+            if (!rehearse)
+                return $"{point}（临近章末分段写“{who}走出{place}”和“{who}返回{place}”，让出入有来由、有时间经过，影响人物选择。返回后另起一句交代“{state}”。此后人数不变）";
+            return $"{point}（收尾时写“{who}走出{place}”，临近章末才写“{who}返回{place}”。让出入有来由、有时间经过，影响人物选择。最末段另起一句交代“{state}”。此后人数不变）";
         }
         return AuthorRequirement.ForWriter(point);
     }
 
-    public static async Task<bool> PrepareAsync(DraftPipelineContext context, ILlmClient client, ITokenCounter counter, CancellationToken ct)
+    public static async Task<bool> PrepareAsync(DraftPipelineContext context, ILlmClient client, ITokenCounter counter, CancellationToken ct, bool rehearse = false)
     {
         var contract = context.Contract!;
         var goal = contract.SceneGoal ?? "";
@@ -76,6 +78,15 @@ internal static partial class ScenePair
             边界：{contract.BoundaryInstruction}
             """;
         var points = contract.MustIncludePoints;
+        if (rehearse)
+        {
+            var tasks = points.OrderBy(p => AuthorRequirement.Parse(p)?.AtEnd == true ? 2 :
+                DraftQuantityCheck.ExpectedAfterReturn(p) is null ? 0 : 1).Select(p => Instruction(p, true));
+            var duties = string.Join("\n", tasks);
+            if (points.Any(p => DraftQuantityCheck.ExpectedAfterReturn(p) is not null))
+                duties = "第一段在叙述中点明地点和已经在场的总人数，用中文数字。\n" + duties;
+            return await SceneRehearsal.PrepareAsync(context, client, counter, background, duties, target, ct);
+        }
         var split = (points.Count + 1) / 2;
         var hasReturn = points.Any(p => DraftQuantityCheck.ExpectedAfterReturn(p) is not null);
         var opening = new List<string>();

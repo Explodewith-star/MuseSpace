@@ -11,6 +11,7 @@ public class DeepSeekRequestTests
 {
     [Theory]
     [InlineData(null)]
+    [InlineData("none")]
     [InlineData("low")]
     [InlineData("high")]
     [InlineData("max")]
@@ -27,15 +28,19 @@ public class DeepSeekRequestTests
         using var doc = JsonDocument.Parse(handler.Body);
         var root = doc.RootElement;
         Assert.Equal(options.ModelName, root.GetProperty("model").GetString());
-        Assert.Equal(effort is not null, root.TryGetProperty("reasoning_effort", out var actual));
-        if (effort is not null) Assert.Equal(effort, actual.GetString());
+        Assert.Equal(effort is not null and not "none", root.TryGetProperty("reasoning_effort", out var actual));
+        if (effort is not null and not "none") Assert.Equal(effort, actual.GetString());
+
+        Assert.Equal(effort == "none", root.TryGetProperty("thinking",out var thinking));
+        if (effort == "none") Assert.Equal("disabled", thinking.GetProperty("type").GetString());
 
         var history = new List<string>();
         await foreach (var token in client.ChatWithHistoryStreamAsync("续写", [], "新素材")) history.Add(token);
         Assert.Equal("正文", string.Concat(history));
         using var followup = JsonDocument.Parse(handler.Body);
-        Assert.Equal(effort is not null, followup.RootElement.TryGetProperty("reasoning_effort", out actual));
-        if (effort is not null) Assert.Equal(effort, actual.GetString());
+        Assert.Equal(effort == "none", followup.RootElement.TryGetProperty("thinking",out _));
+        Assert.Equal(effort is not null and not "none", followup.RootElement.TryGetProperty("reasoning_effort", out actual));
+        if (effort is not null and not "none") Assert.Equal(effort, actual.GetString());
     }
 
     [Fact]
