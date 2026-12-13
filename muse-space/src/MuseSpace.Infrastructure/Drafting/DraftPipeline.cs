@@ -80,6 +80,7 @@ public sealed class DraftPipeline
                     ct.ThrowIfCancellationRequested();
                 (context.FailureCode, context.AbortReason) = ex switch
                 {
+                    Llm.DeepSeekBalanceException balance => ("MODEL_BALANCE", balance.Message),
                     Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException =>
                         ("CHAPTER_CHANGED", "生成期间章节已修改，请在当前版本上重试。"),
                     ChapterDraftTraceWriteException =>

@@ -65,8 +65,11 @@ public sealed class DeepSeekLlmClient
             throw new InvalidOperationException("Failed to call DeepSeek API.", ex);
         }
 
+        using var completed = response;
         if (!response.IsSuccessStatusCode)
         {
+            if (response.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+                throw new DeepSeekBalanceException();
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
             _logger.LogError("DeepSeek returned {StatusCode}: {Body}",
                 (int)response.StatusCode, errorBody);
@@ -122,11 +125,13 @@ public sealed class DeepSeekLlmClient
         {
             Content = JsonContent.Create(request)
         };
-        var response = await _httpClient.SendAsync(
+        using var response = await _httpClient.SendAsync(
             httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
+            if (response.StatusCode == System.Net.HttpStatusCode.PaymentRequired)
+                throw new DeepSeekBalanceException();
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
             _logger.LogError("DeepSeek stream returned {StatusCode}: {Body}",
                 (int)response.StatusCode, errorBody);
@@ -192,3 +197,6 @@ public sealed class DeepSeekLlmClient
         return false;
     }
 }
+
+internal sealed class DeepSeekBalanceException()
+    : InvalidOperationException("DeepSeek 账户余额不足，请联系管理员确认余额，恢复后再试。");

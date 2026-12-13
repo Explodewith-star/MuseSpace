@@ -117,6 +117,13 @@ public sealed partial class SemanticJudge
             capture?.Invoke(result.Content);
             verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved);
         }
+        catch (Llm.DeepSeekBalanceException)
+        {
+            // Another evidence pass cannot resolve an account error.
+            if (reviews is not null)
+                reviews[^1] = reviews[^1] with { Status = "Unavailable" };
+            throw;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             if (reviews is not null)

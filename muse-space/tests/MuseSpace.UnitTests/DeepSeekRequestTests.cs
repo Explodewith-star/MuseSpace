@@ -3,6 +3,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Infrastructure.Llm;
+using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Drafting.Steps;
 using Xunit;
 
 namespace MuseSpace.UnitTests;
@@ -52,6 +55,52 @@ public class DeepSeekRequestTests
             NullLogger<DeepSeekLlmClient>.Instance);
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.ChatAsync("写作", "素材"));
         Assert.Empty(handler.Body);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyBalanceStopsTheDraftWithoutExposingResponseOrRetrying(bool review)
+    {
+        var handler = new EmptyBalance();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
+        var provider = new DeepSeekLlmClient(http, Options.Create(new DeepSeekOptions()), NullLogger<DeepSeekLlmClient>.Instance);
+        var client = new BalanceClient(provider);
+        IDraftPipelineStep step = review
+            ? new SemanticJudgeStep(new SemanticJudge(client, NullLogger<SemanticJudge>.Instance), NullLogger<SemanticJudgeStep>.Instance)
+            : new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance);
+        var ctx = new DraftPipelineContext
+        {
+            Contract = new ChapterContract { MustIncludePoints = ["抵达"] },
+            RenderedSystemPrompt = "写作", RenderedUserPrompt = "材料",
+            DraftText = review ? "抵达。" : null
+        };
+        await new DraftPipeline([step], NullLogger<DraftPipeline>.Instance).RunAsync(ctx, default);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal("MODEL_BALANCE",ctx.FailureCode);
+        Assert.Contains("余额不足",ctx.AbortReason);
+        Assert.DoesNotContain("raw-provider-body",ctx.AbortReason);
+        Assert.Equal(DraftState.Failed, ctx.State);
+        Assert.Equal(review ? "抵达。" : null,ctx.DraftText);
+    }
+
+    private sealed class BalanceClient(DeepSeekLlmClient provider) : ILlmClient
+    {
+        public Task<LlmChatResult> ChatAsync(string systemPrompt,string userPrompt,CancellationToken cancellationToken = default)
+            => provider.ChatAsync(systemPrompt,userPrompt,cancellationToken);
+        public IAsyncEnumerable<string> ChatWithHistoryStreamAsync(string systemPrompt,IReadOnlyList<LlmHistoryMessage> history,
+            string userMessage,CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class EmptyBalance : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.PaymentRequired)
+                { Content = new StringContent("raw-provider-body") });
+        }
     }
 
     private sealed class Capture : HttpMessageHandler
