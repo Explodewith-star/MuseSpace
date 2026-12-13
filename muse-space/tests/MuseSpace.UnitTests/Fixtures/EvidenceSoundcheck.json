@@ -1,0 +1,196 @@
+{
+  "Source": {
+    "TaskId": "synthetic-soundcheck",
+    "ChapterId": "last-row",
+    "Parent": null,
+    "Brief": "傍晚，文化馆礼堂。只有杨梨和父亲杨林。明晚这里要办一场纪念杨梨亡母的音乐会。\n开场曲是杨梨自己写的歌，明晚是她第一次公开发表自己的作品。\n杨林想把母亲生前哼唱的一段录音留在开场，父女俩只有这一次机会让母女的声音在台上合在一起。\n开场全黑，没有字幕，第一句歌词“你坐在第几排”是唱给台下人的问话，最后一排也得听清，两人早就约好了。\n父女起初在礼堂侧面的隔音控制室里，桌上有电脑、纸质播放单和笔。杨梨录好了自己的演唱。电脑里有两份定版音轨，分别是母亲哼唱先进、再叠入杨梨人声的合声版、只有杨梨歌声的独唱版。明晚直接播放录音，只能二选一，不能改动音轨。合声版能否听清第一句，必须在礼堂最后一排实际听过才知道。\n控制室有能看见座席的玻璃窗。写杨梨此刻亲历的事，不进入杨林内心。无人到来，不插叙，不跳到明晚。",
+    "Contract": {
+      "Actors": [
+        "杨梨",
+        "杨林"
+      ],
+      "InitiallyPresent": [
+        "杨梨",
+        "杨林"
+      ],
+      "FinallyPresent": [
+        "杨梨",
+        "杨林"
+      ],
+      "RequiredPoints": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "Actions": [
+        {
+          "Id": "raise",
+          "Actor": "杨梨",
+          "Point": 1,
+          "Move": "Inside",
+          "After": []
+        },
+        {
+          "Id": "front",
+          "Actor": "杨梨",
+          "Point": 2,
+          "Move": "Exit",
+          "After": [
+            "raise"
+          ]
+        },
+        {
+          "Id": "test",
+          "Actor": "杨林",
+          "Point": 2,
+          "Move": "Inside",
+          "After": [
+            "front"
+          ]
+        },
+        {
+          "Id": "see",
+          "Actor": "杨梨",
+          "Point": 3,
+          "Move": "Outside",
+          "After": [
+            "test"
+          ]
+        },
+        {
+          "Id": "back",
+          "Actor": "杨梨",
+          "Point": 4,
+          "Move": "Enter",
+          "After": [
+            "see"
+          ]
+        },
+        {
+          "Id": "settle",
+          "Actor": "杨梨",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "back"
+          ]
+        },
+        {
+          "Id": "offer",
+          "Actor": "杨林",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "settle"
+          ]
+        },
+        {
+          "Id": "accept",
+          "Actor": "杨梨",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "offer"
+          ]
+        }
+      ],
+      "Observation": "see",
+      "Decision": "settle"
+    },
+    "Instructions": {
+      "raise": {
+        "Text": "在控制室的电脑上把合声版调到开头，暂停待播。"
+      },
+      "front": {
+        "Text": "离开控制室，沿过道走到礼堂最后一排，坐下举手示意。"
+      },
+      "test": {
+        "Text": "留在控制室，等女儿示意才播放合声版。"
+      },
+      "see": {
+        "Text": "在最后一排听合声版的第一句。"
+      },
+      "back": {
+        "Text": "回到控制室，亲口告诉父亲在最后一排听到了什么。"
+      },
+      "settle": {
+        "Text": "据此明确告诉父亲明晚选哪个版本。"
+      },
+      "offer": {
+        "Text": "按女儿的选择，把选定的文件放进电脑上空白的正式播放列表。"
+      },
+      "accept": {
+        "Text": "核对屏幕，在纸质播放单上写下最终版本名，停在控制室内。"
+      }
+    },
+    "TargetCharacters": 800
+  },
+  "Design": {
+    "Motives": [
+      {
+        "Actor": "杨梨",
+        "Want": "让听众听清她开口问的那一句",
+        "Risk": "再也没有和母亲合唱的机会"
+      },
+      {
+        "Actor": "杨林",
+        "Want": "开场就让观众听到妻子的声音",
+        "Risk": "遮掉女儿写的词"
+      }
+    ],
+    "Beats": [
+      {
+        "Actions": [
+          "raise"
+        ],
+        "CompletedPoints": [
+          1
+        ]
+      },
+      {
+        "Actions": [
+          "front",
+          "test",
+          "see"
+        ],
+        "CompletedPoints": [
+          2,
+          3
+        ]
+      },
+      {
+        "Actions": [
+          "back",
+          "settle",
+          "offer",
+          "accept"
+        ],
+        "CompletedPoints": [
+          4
+        ]
+      }
+    ],
+    "Fork": {
+      "Question": {
+        "Action": "see",
+        "Observer": "杨梨",
+        "Subject": "最后一排能否听清合声版的第一句歌词"
+      },
+      "First": {
+        "Value": "masked",
+        "Observation": "母亲的哼唱盖过了女儿的声音，只听见末尾一个排字。",
+        "Decision": "选独唱版。",
+        "CostBearer": "杨林",
+        "Cost": "明晚开场放不出妻子的声音了。"
+      },
+      "Second": {
+        "Value": "clear",
+        "Observation": "母亲的哼唱底下，整句歌词听得一字不漏。",
+        "Decision": "选合声版。",
+        "CostBearer": "杨梨",
+        "Cost": "头一次公开发表自己的歌，开头先被听见的却是母亲的声音。"
+      }
+    }
+  }
+}
