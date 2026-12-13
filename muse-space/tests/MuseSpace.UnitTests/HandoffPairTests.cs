@@ -306,4 +306,75 @@ public sealed class HandoffPairTests
         Assert.Null(result.Text);
         Assert.Equal("handoff-state", result.Recheck!.Error);
     }
+
+    [Theory]
+    [InlineData(1, "114793bdfda8")]
+    [InlineData(2, "31daabe37f27")]
+    public async Task ReplayRecordedEditsOnTheSameSyntheticDraft(int number, string expectedHash)
+    {
+        using var drafts = JsonDocument.Parse(await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidencePairedEdits.json")));
+        var sample = drafts.RootElement[number - 1];
+        string Field(string key) => sample.GetProperty(key).GetString()!;
+        var text = Field("text");
+        var version = Version(text);
+        var from = Field("from");
+        var to = Field("to");
+        Citation Slot(string key) => new(version, sample.GetProperty(key + "P").GetInt32(), Field(key));
+        var pair = new HandoffPair(Slot("earlier"), Slot("later"));
+        var prior = JsonSerializer.Serialize(new { items = new[] {
+            new { id = "prior", signal = "Shown", paragraph = 2,
+                quote = number == 1 ? "陆秋核过末班车的座位表。" : "孙微念完了欠条上的数目。", reason = "已核" } } });
+        var initial = number == 1
+            ? Evidence((1, "Put", from), (6, "Take", to), (13, "Put", to))
+            : Evidence((1, "Put", from), (5, "Take", to), (11, "Put", to), (12, "Mention", ""));
+        var audit = await SceneReader.InspectAsync(version, text, [
+            new("prior", ReaderRule.Action, Field("prior")),
+            new("transfer", ReaderRule.Action, Field("description"), "prior", TransferItem: Field("item"),
+                Handoff: new([from, to], from, from, to, pair.Handoff))
+        ], (s, _, _) => Task.FromResult(s == SceneReader.Prompt ? prior : initial));
+        Assert.Equal("handoff-before", audit.Findings[^1].Issue);
+        var patch = number == 1
+            ? Patch(("earlier", "陆秋看着票夹，走到半开的窗边。"),
+                ("handoff", "贺敏把窗口的木牌翻到了背面，从窗台拿起票夹递出，陆秋接住。"))
+            : Patch(("earlier", "孙微只把案头的印泥盒看了一眼，抬手碰了碰盒盖，没拿。"),
+                ("handoff", "裘禾扶正了鼻梁上的眼镜，伸手从案头拿起印泥盒，递到孙微面前。孙微抬手接住。"));
+        var recorded = number == 1
+            ? Evidence((1, "Put", from), (6, "Mention", to), (12, "Take", from), (13, "Offer", from),
+                (14, "Accept", to), (16, "Put", to))
+            : Evidence((1, "Put", from), (5, "Mention", to), (6, "Touch", to), (11, "Take", from),
+                (12, "Offer", from), (13, "Accept", to), (14, "Put", to));
+        var preview = await SceneRevision.PreviewPairAsync(version, text, audit, pair,
+            (_, _, _) => Task.FromResult(patch),
+            (s, _, _) => Task.FromResult(s == SceneReader.Prompt ? prior : recorded));
+        Assert.Null(preview.Error);
+        Assert.NotNull(preview.Text);
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(preview.Text));
+        Assert.Equal(expectedHash, Convert.ToHexStringLower(hash)[..12]);
+    }
+
+    [Theory]
+    [InlineData(1, "handoff-state")]
+    [InlineData(2, "handoff-pending")]
+    public async Task RecordedNegativeCasesNeverEstablishReceipt(int number, string error)
+    {
+        using var drafts = JsonDocument.Parse(await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceActionParts.json")));
+        var sample = drafts.RootElement[number - 1];
+        string Field(string key) => sample.GetProperty(key).GetString()!;
+        string from = Field("from"), to = Field("to"), text = Field("text");
+        var prior = JsonSerializer.Serialize(new { items = new[] {
+            new { id = "prior", signal = "Shown", paragraph = 1, quote = Field("prior"), reason = "已核" } } });
+        // 597 incorrectly assigned NoReceipt to the giver. Do not let invalid evidence pass.
+        var events = number == 1
+            ? Evidence((1, "Put", from), (3, "Mention", to), (4, "Take", from), (5, "NoReceipt", from))
+            : Evidence((1, "Put", from), (3, "Touch", to), (4, "Take", from), (5, "Offer", from), (6, "NoReceipt", to));
+        var result = await SceneReader.InspectAsync(Version(text), text, [
+            new("prior", ReaderRule.Action, "报告"),
+            new("transfer", ReaderRule.Action, "交接", "prior", TransferItem: Field("item"),
+                Handoff: new([from, to], from, from, to, new(Version(Original), 1, End), ActionParts: true))
+        ], (s, _, _) => Task.FromResult(s == SceneReader.Prompt ? prior : events));
+        Assert.False(result.Clear);
+        Assert.Equal(error, result.Error);
+    }
 }
