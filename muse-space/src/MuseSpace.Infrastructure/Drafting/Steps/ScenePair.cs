@@ -56,7 +56,16 @@ internal static partial class ScenePair
         return AuthorRequirement.ForWriter(point);
     }
 
-    public static async Task<bool> PrepareAsync(DraftPipelineContext context, ILlmClient client, ITokenCounter counter, CancellationToken ct, bool rehearse = false)
+    internal static string? WriterBoundary(DraftPipelineContext context)
+    {
+        var original = context.Contract!.BoundaryInstruction;
+        if (!context.PromptVariables.TryGetValue("chapter_boundary", out var compiled) || string.IsNullOrWhiteSpace(compiled))
+            return original;
+        return string.IsNullOrWhiteSpace(original) || compiled.Contains(original, StringComparison.Ordinal)
+            ? compiled : $"{original}\n{compiled}";
+    }
+
+    private static (string Background, int Target) SceneBrief(DraftPipelineContext context)
     {
         var contract = context.Contract!;
         var goal = contract.SceneGoal ?? "";
@@ -76,8 +85,15 @@ internal static partial class ScenePair
             目标：{goal}
             冲突：{contract.Conflict}
             情绪：{contract.EmotionCurve}
-            边界：{contract.BoundaryInstruction}
+            边界：{WriterBoundary(context)}
             """;
+        return (background, target);
+    }
+
+    public static async Task<bool> PrepareAsync(DraftPipelineContext context, ILlmClient client, ITokenCounter counter, CancellationToken ct, bool rehearse = false)
+    {
+        var contract = context.Contract!;
+        var (background, target) = SceneBrief(context);
         var points = contract.MustIncludePoints;
         if (rehearse)
         {

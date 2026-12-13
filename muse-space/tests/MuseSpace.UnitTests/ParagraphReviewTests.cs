@@ -208,6 +208,83 @@ public sealed partial class ChapterDraftValidationTests
         }
     }
 
+    [Fact]
+    public async Task ScenePairKeepsTheCompiledAuthorBoundary()
+    {
+        var ctx = Sample();
+        ctx.PromptVariables["chapter_boundary"] = "隔离边界：不得由现象断定原因。";
+        var client = new ScriptedClient(OpeningJson);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx, default));
+        Assert.Contains("不得由现象断定原因", Assert.Single(client.Prompts));
+        Assert.Contains("不得由现象断定原因", ctx.RenderedUserPrompt);
+        Assert.DoesNotContain("绝密线索", ctx.RenderedUserPrompt);
+    }
+
+    private static ScenePlanStep SequenceStep(ScriptedClient client) => new(new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["Drafting:ScenePlan"] = "sequence" })
+        .Build(), client, new TestTokenCount());
+
+    [Fact]
+    public async Task SequenceUsesOriginalIndexesAndDoesNotGenerateItsOwnFacts()
+    {
+        var ctx = Sample();
+        ctx.DraftText = null;
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            SceneGoal = "追索来历，约1800字。", Conflict = "两人争执要不要开窗",
+            MustIncludePoints = ["阿青又名小莲", "阿青打开木窗", "【章末逐字】天亮了。",
+                "小陈走出船舱后返回，最后舱内仍只有小陈和阿青两人", "阿青发现票根"] };
+        ctx.RenderedUserPrompt = "写手模板";
+        ctx.PromptVariables["chapter_boundary"] = "不得由现象断定原因";
+        var client = new ScriptedClient("""{"scene_text":"天亮了。"}""");
+        var step = SequenceStep(client);
+        Assert.True(step.ShouldExecute(ctx));
+        Assert.True(await step.ExecuteAsync(ctx, default));
+        Assert.Empty(client.Prompts);
+        var u = ctx.RenderedUserPrompt!;
+        Assert.Contains("可公开背景", u);
+        Assert.Contains("不得由现象断定原因", u);
+        Assert.DoesNotContain("绝密线索", u);
+        Assert.Contains("两人争执要不要开窗", u);
+        Assert.Contains("1800字", u);
+        Assert.Contains("小莲", u);
+        Assert.Contains("阿青打开木窗", u);
+        Assert.Contains("小陈返回船舱", u);
+        Assert.Contains("5. 阿青发现票根", u);
+        Assert.Contains("4. 小陈走出船舱", u);
+        Assert.Contains("3. 正文必须", u);
+        Assert.True(u.IndexOf("5. 阿青", StringComparison.Ordinal) < u.IndexOf("4. 小陈", StringComparison.Ordinal));
+        Assert.True(u.IndexOf("4. 小陈", StringComparison.Ordinal) < u.IndexOf("3. 正文", StringComparison.Ordinal));
+        Assert.Equal(u, ctx.Trace!.WriterInput!.UserPrompt);
+        Assert.True(await new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Single(client.Prompts);
+        Assert.Equal("天亮了。", ctx.DraftText);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void SequenceSkipsReferenceAndEmptyRequirements(bool reference, bool empty)
+    {
+        var ctx = Sample();
+        ctx.RenderedUserPrompt = "原输入";
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            ReferenceText = reference ? "作者参考" : null, MustIncludePoints = empty ? [] : ["走到门口"] };
+        Assert.False(SequenceStep(new ScriptedClient()).ShouldExecute(ctx));
+    }
+
+    [Fact]
+    public async Task SequenceRejectsExcessBudgetWithoutChangingInputOrCallingWriter()
+    {
+        var ctx = Sample();
+        ctx.RenderedUserPrompt = "原输入";
+        ctx.Budget = TokenBudget.CreateDefault(8001,8000);
+        var client = new ScriptedClient();
+        Assert.False(await SequenceStep(client).ExecuteAsync(ctx, default));
+        Assert.Equal("INPUT_TOO_LARGE", ctx.FailureCode);
+        Assert.Equal("原输入", ctx.RenderedUserPrompt);
+        Assert.Empty(client.Prompts);
+    }
+
     private static ScenePlanStep CreatePairStep(ScriptedClient client) => new(new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?> { ["Drafting:ScenePlan"] = "true",
             ["Drafting:ScenePair"] = "true" }).Build(), client, new TestTokenCount());

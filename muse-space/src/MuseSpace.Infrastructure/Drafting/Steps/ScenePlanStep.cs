@@ -14,14 +14,20 @@ public sealed class ScenePlanStep(IConfiguration configuration, ILlmClient clien
     public int Order => 45;
 
     public bool ShouldExecute(DraftPipelineContext context) =>
-        (configuration["Drafting:ScenePlan"] is "true" or "rehearsal") && context.Contract?.GenerationMode == GenerationMode.Original
-        && !string.IsNullOrWhiteSpace(context.RenderedUserPrompt);
+        context.Contract is { GenerationMode: GenerationMode.Original } chapter &&
+        !string.IsNullOrWhiteSpace(context.RenderedUserPrompt) &&
+        (configuration["Drafting:ScenePlan"] is "true" or "rehearsal" ||
+         configuration["Drafting:ScenePlan"] == "sequence" && chapter.MustIncludePoints.Count > 0 &&
+         string.IsNullOrWhiteSpace(chapter.ReferenceText));
 
     private sealed record Beat(string? Turn, int[]? Points);
     private sealed record Plan(string? Motive, Beat?[]? Beats, string? Consequence);
 
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
+        if (configuration["Drafting:ScenePlan"] == "sequence")
+            return !ShouldExecute(context) || ScenePair.PrepareSequence(context, counter);
+
         var rehearse = configuration["Drafting:ScenePlan"] == "rehearsal";
         if ((rehearse || configuration["Drafting:ScenePair"] == "true") &&
             context.Contract is { GenerationMode: GenerationMode.Original } chapter &&
@@ -46,7 +52,7 @@ public sealed class ScenePlanStep(IConfiguration configuration, ILlmClient clien
             目标：{contract.SceneGoal}
             冲突：{contract.Conflict}
             情绪：{contract.EmotionCurve}
-            边界：{contract.BoundaryInstruction}
+            边界：{ScenePair.WriterBoundary(context)}
             必写项共 {contract.MustIncludePoints.Count} 条。编号只指下表，每项分配给唯一一个节拍：
             {points}
             只返回含 motive、beats 和 consequence 的规划 JSON。每个 turn 限 120 字。
