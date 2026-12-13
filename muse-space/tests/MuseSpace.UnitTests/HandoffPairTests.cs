@@ -227,4 +227,69 @@ public sealed class HandoffPairTests
             }
         }
     }
+
+    private static string Parts(string? one, string? two) => JsonSerializer.Serialize(new
+    {
+        events = new object[]
+        {
+            new { line = 1, kind = "Put", actor = "姜平" },
+            new { line = 3, kind = "Touch", actor = "姚星" },
+            new { line = 5, kind = "Take", actor = "姜平", part = one },
+            new { line = 5, kind = "Offer", actor = "姜平", part = two },
+            new { line = 6, kind = "Accept", actor = "姚星" },
+            new { line = 7, kind = "Put", actor = "姚星" }
+        }
+    });
+
+    private static async Task<ScenePreview> CheckParts(string? first, string? second)
+    {
+        var audit = await Read();
+        var patch = Patch(("earlier", Wait), ("handoff", "姜平点点头，拿起木鱼递给姚星。姚星接住了。"));
+        return await SceneRevision.PreviewPairAsync(audit.Version, Original, audit, Pair(Original),
+            (_, _, _) => Task.FromResult(patch), (s, _, _) =>
+            {
+                if (s == SceneReader.Prompt) return Task.FromResult(Prior);
+                Assert.Equal(SceneCustody.ActionPrompt, s);
+                return Task.FromResult(Parts(first, second));
+            });
+    }
+
+    [Fact]
+    public async Task ContiguousActionPartsAreBoundToSeparateSpansOfTheNewVersion()
+    {
+        var result = await CheckParts("姜平点点头，拿起木鱼", "递给姚星。");
+        Assert.Null(result.Error);
+        var audit = result.Recheck!;
+        var doc = new EvidenceDocument("t", "chapter", audit.Version.Parent, result.Text!);
+        var actions = audit.Findings[^1].Custody!.Events;
+        Assert.True(doc.TryBind(actions[2].Evidence, out var take));
+        Assert.True(doc.TryBind(actions[3].Evidence, out var offer));
+        Assert.Equal(take.Start + take.Length, offer.Start);
+        Assert.Equal(CustodyKind.Take, actions[2].Kind);
+        Assert.Equal(CustodyKind.Offer, actions[3].Kind);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("姜平点点头，拿起木鱼", null)]
+    [InlineData("姜平点点头，拿起木鱼", "木鱼递给姚星。")]
+    [InlineData("姜平点点头，拿起木鱼", "递给姚星")]
+    [InlineData("递给姚星。", "姜平点点头，拿起木鱼")]
+    [InlineData("姜平点点头，拿起木鱼", "递给旁人。")]
+    [InlineData("姜平点点头，拿起木鱼", "姜平点点头，拿起木鱼")]
+    [InlineData("拿起木鱼", "递给姚星。")]
+    [InlineData("", "姜平点点头，拿起木鱼递给姚星。")]
+    public async Task RejectIncompleteOrOverlappingPartitions(string? first, string? second)
+    {
+        var result = await CheckParts(first, second);
+        Assert.Null(result.Text);
+        Assert.Equal("handoff-part", result.Recheck!.Error);
+    }
+
+    [Fact]
+    public async Task SingleSentenceModeDoesNotAcceptPartitionedEvidence()
+    {
+        var result = await Read(Original, Parts("姜平", "点点头。"));
+        Assert.Equal("handoff-event", result.Error);
+    }
 }

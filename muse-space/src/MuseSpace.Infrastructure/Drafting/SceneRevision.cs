@@ -156,8 +156,10 @@ internal static class SceneRevision
 
         var next = new EvidenceVersion(current.Task, current.Chapter, current.TextHash,
             ChapterStoryText.Fingerprint(updated));
-        var recheck = await SceneReader.InspectAsync(next, updated, [.. audit.Findings.Select(f => f.Goal)],
-            review, cancellation);
+        var goals = audit.Findings.Select(f => f.Goal).ToArray();
+        if (pair is not null)
+            goals[^1] = goals[^1] with { Handoff = goals[^1].Handoff! with { ActionParts = true } };
+        var recheck = await SceneReader.InspectAsync(next, updated, [.. goals], review, cancellation);
         if (pair is not null)
         {
             if (!recheck.Clear) return new(null, recheck, "recheck");
