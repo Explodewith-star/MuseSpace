@@ -4,7 +4,8 @@ using System.Text;
 namespace MuseSpace.Infrastructure.Drafting;
 
 internal sealed record SectionRelease(string BackgroundLine, string Action, string DeferredEvent);
-internal sealed record SectionChoice(string ActionId, string Subject, string First, string Second)
+internal sealed record SectionChoice(string ActionId, string Subject, string First, string Second,
+    bool RequireDecisionEvidence = false)
 {
     private const string Unset = "尚未选定";
     private const string Other = "已选定其他结果或已选定但没说是哪一个";
@@ -13,11 +14,17 @@ internal sealed record SectionChoice(string ActionId, string Subject, string Fir
     {
         if (step is null || string.IsNullOrWhiteSpace(ActionId) || ActionId != step.Proposal.Id ||
             string.IsNullOrWhiteSpace(Subject)) return null;
-        ImmutableArray<string> options = [First, Second, Other, Unset];
+        string absent = RequireDecisionEvidence ? "未写本人定案" : Unset;
+        ImmutableArray<string> options = [First, Second, Other, absent];
         if (options.Any(o => string.IsNullOrWhiteSpace(o) || o != o.Trim() || o == "待核") ||
             options.Distinct().Count() != options.Length) return null;
-        return new("selection", ReaderRule.Convey, "选择者还未定案", Probe: new(
-            $"截至本段结束，{step.Actor}最终选定的{Subject}是哪一个？", options, Unset));
+        var question = RequireDecisionEvidence
+            ? $"本段实际写出了{step.Actor}对{Subject}的哪项定案行为？只认本人明确选定、叙述明写已决定或本人已落实。"
+                + "只写评判标准、观察结果、可能胜出或他人提议时，选未写本人定案。"
+            : $"截至本段结束，{step.Actor}最终选定的{Subject}是哪一个？";
+        return new("selection", ReaderRule.Convey,
+            RequireDecisionEvidence ? "未写本人定案行为" : "选择者还未定案",
+            Probe: new(question, options, absent));
     }
 }
 

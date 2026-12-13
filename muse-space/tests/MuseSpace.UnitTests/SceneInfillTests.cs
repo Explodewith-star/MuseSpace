@@ -212,4 +212,32 @@ public sealed class SceneInfillTests
             { Additional = [Goals[2].Probe!] };
         Assert.Empty(new SectionQuestions("due", [duplicate]).Bind([Goals[2]], null));
     }
+
+    [Theory]
+    [InlineData("未写本人定案", true)]
+    [InlineData("甲版", false)]
+    [InlineData("乙版", false)]
+    [InlineData("已选定其他结果或已选定但没说是哪一个", false)]
+    [InlineData("待核", false)]
+    public async Task DecisionEvidenceQuestionDoesNotExposeOutcome(string answer, bool clear)
+    {
+        var choice = new SectionChoice("decide", "海报", "甲版", "乙版", RequireDecisionEvidence: true);
+        var requests = new List<string>();
+        foreach (var outcome in new[] { "甲版", "乙版" })
+        {
+            var goal = choice.Before(new("顾芸", "决定版本。", 4, new("decide", Decision:outcome)));
+            var audit = await SceneReader.InspectAsync(V, Text, [goal!], (_, u, _) =>
+            {
+                requests.Add(u);
+                Assert.Contains("顾芸", u);
+                Assert.Contains("观察结果", u);
+                Assert.DoesNotContain("expected", u);
+                return Task.FromResult(JsonSerializer.Serialize(new { items = new[] {
+                    new { id="selection", answer, line=1, reason="模拟" }
+                }}));
+            });
+            Assert.Equal(clear, audit.Clear);
+        }
+        Assert.Equal(requests[0], requests[1]);
+    }
 }

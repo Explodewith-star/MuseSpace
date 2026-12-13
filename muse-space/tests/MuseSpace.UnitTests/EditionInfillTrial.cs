@@ -70,7 +70,7 @@ internal static class EditionInfillTrial
     }
 
     internal static Task<SceneTrialResult> ContinueAsync(Story book, string preview,
-        Func<string, string, CancellationToken, Task<string>> ask)
+        Func<string, string, CancellationToken, Task<string>> ask, bool requireEvidence = false)
     {
         var revision = SceneChoice.Revision(book.Source, book.Design);
         return SceneTrial.RunBoundAsync(book.Source, book.Design,
@@ -85,7 +85,7 @@ internal static class EditionInfillTrial
                     [new(lines[0], "take"), new(lines[1], "take"), new(lines[2], "take"),
                      new(lines[3], "take"), new(lines[4], "front")], 700, 1000,
                     (s,u,t) => ++section == 1 ? Task.FromResult(preview) : ask(s,u,t), ask, ct,
-                    choice: Choice, questions: new("take", [.. book.Questions]));
+                    choice: Choice with { RequireDecisionEvidence = requireEvidence }, questions: new("take", [.. book.Questions]));
                 return run.Text ?? "";
             });
     }
