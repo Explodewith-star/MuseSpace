@@ -134,4 +134,43 @@ public sealed class SceneInfillTests
         Assert.Equal(2, calls);
         Assert.Null(draft.Draft);
     }
+
+    [Fact]
+    public async Task HoldingDisputedTextDoesNotWaiveTheRecheck()
+    {
+        var audit = await SceneReader.InspectAsync(V, Text, Goals,
+            (_, _, _) => Task.FromResult(Answer(0, "明晚")));
+        var holds = ImmutableDictionary<string, Citation>.Empty.Add("due", audit.Findings[2].Anchor);
+        foreach (var bad in new[] { holds.SetItem("due", Site.Anchor),
+            holds.Add("get", audit.Findings[0].Anchor), holds.Add("missing", Site.Anchor) })
+            Assert.Null((await SceneInfill.PreviewAsync(Text, audit, [Site], Never, Never, hold: bad)).Text);
+
+        foreach (var choice in new[] { "明晚", "今晚" })
+        {
+            var preview = await SceneInfill.PreviewAsync(Text, audit, [Site], (_,u,_) =>
+            {
+                Assert.DoesNotContain("due", u);
+                return Task.FromResult(Reply(Added));
+            }, (_,u,_) =>
+            {
+                Assert.Contains("due", u);
+                return Task.FromResult(Answer(1, choice));
+            }, hold: holds);
+            Assert.Equal(choice == "今晚", preview.Text != null);
+        }
+    }
+
+    [Theory]
+    [InlineData("取出", "没写", true)]
+    [InlineData("没写", "取出", false)]
+    [InlineData("取出", "没写 ", false)]
+    [InlineData("取出", null, false)]
+    public async Task MatchEchoedChoicesInOrder(string first, string? second, bool accepted)
+    {
+        var reply = JsonSerializer.Serialize(new { items = new[] {
+            new { id="get", answer="取出", line=1, reason="模拟", options=new[] { first, second } }
+        }});
+        var audit = await SceneReader.InspectAsync(V, Text, [Goals[0]], (_,_,_) => Task.FromResult(reply));
+        Assert.Equal(accepted, audit.Clear);
+    }
 }

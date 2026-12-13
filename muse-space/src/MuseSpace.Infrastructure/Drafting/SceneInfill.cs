@@ -26,7 +26,7 @@ internal static class SceneInfill
         ImmutableArray<ApprovedAddition> sites,
         Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, ImmutableDictionary<string, Citation>? hold = null)
     {
         cancellation.ThrowIfCancellationRequested();
         var v = audit.Version;
@@ -51,6 +51,13 @@ internal static class SceneInfill
                 goal.After != null && pending.ContainsKey(goal.After)) continue;
             if (finding.Issue != "unmet" || !pending.TryAdd(goal.Id, goal)) return Stop("unresolved");
         }
+        // A contested reading can be kept out of the editor's instructions.
+        // It still has to pass the full independent check on the new text.
+        if (hold != null)
+            foreach (var (id, anchor) in hold)
+                if (!pending.Remove(id, out var disputed) || disputed.Rule != ReaderRule.Convey ||
+                    !audit.Findings.Any(f => f.Goal.Id == id && f.Anchor == anchor))
+                    return Stop("hold");
         if (pending.Count != sites.Length) return Stop("coverage");
         var offsets = new SortedDictionary<int, ApprovedAddition>();
         foreach (var site in sites)

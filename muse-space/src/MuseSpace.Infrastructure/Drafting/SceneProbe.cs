@@ -10,7 +10,8 @@ internal sealed record ReaderProbe(string Question, ImmutableArray<string> Optio
 
 internal static class SceneProbe
 {
-    private sealed record Choice(string Id, string Answer, int Line, string Reason, JsonElement Question = default);
+    private sealed record Choice(string Id, string Answer, int Line, string Reason,
+        JsonElement Question = default, JsonElement Options = default);
     private sealed record Response(Choice[] Items);
     internal sealed record Sentence(int Paragraph, string Text);
 
@@ -71,6 +72,10 @@ internal static class SceneProbe
             if (row is null || !expected.Remove(row.Id, out var probe) ||
                 (row.Question.ValueKind != JsonValueKind.Undefined &&
                  (row.Question.ValueKind != JsonValueKind.String || row.Question.GetString() != probe.Question)) ||
+                (row.Options.ValueKind != JsonValueKind.Undefined &&
+                 (row.Options.ValueKind != JsonValueKind.Array || row.Options.GetArrayLength() != probe.Options.Length ||
+                  row.Options.EnumerateArray().Where((option, i) => option.ValueKind != JsonValueKind.String ||
+                      option.GetString() != probe.Options[i]).Any())) ||
                 (row.Answer != "待核" && !probe.Options.Contains(row.Answer)) || row.Line < 1 || row.Line > lines.Length)
                 return null;
             var anchor = lines[row.Line - 1];
