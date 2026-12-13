@@ -3,6 +3,7 @@ using System.Text;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
+internal sealed record SectionRelease(string BackgroundLine, string Action, string DeferredEvent);
 internal sealed record SectionAttempt(int Number, string Text, ReaderAudit? Review);
 internal sealed record SectionResult(ImmutableArray<SectionAttempt> Attempts, string? Text, string? Stop);
 
@@ -18,18 +19,26 @@ internal static class SceneSections
         """;
 
     private static (string Prompt, ImmutableArray<ReaderGoal> Goals) Prepare(
-        SceneDisclosureLayout layout, WritingBeat beat, string prefix)
+        SceneDisclosureLayout layout, WritingBeat beat, string prefix, ImmutableArray<SectionRelease> releases)
     {
         var prompt = new StringBuilder("开场情况\n").Append(layout.Background);
+        var goals = ImmutableArray.CreateBuilder<ReaderGoal>();
+        foreach (var release in releases)
+        {
+            // Only the reader sees a forbidden event. Do not leak its wording to the writer.
+            if (beat.Steps.Any(s => s.Proposal.Id == release.Action))
+                prompt.Append('\n').Append(release.BackgroundLine);
+            else
+                goals.Add(new($"d{goals.Count}", ReaderRule.Defer, release.DeferredEvent));
+        }
         if (prefix.Length > 0) prompt.Append("\n已有正文\n").Append(prefix);
         prompt.Append($"\n本次新增约{beat.TargetCharacters}个汉字。依次完成：");
-        var goals = ImmutableArray.CreateBuilder<ReaderGoal>();
         string? prior = null;
         foreach (var step in beat.Steps)
         {
             var plan = step.Proposal;
             if (layout.ByAction.TryGetValue(plan.Id, out var lines))
-                foreach (var fact in lines)
+                foreach (var fact in lines.Where(line => !releases.Any(r => r.BackgroundLine == line)))
                 {
                     prompt.Append("\n让读者读出：").Append(fact);
                     goals.Add(new($"g{goals.Count}", ReaderRule.Convey, fact));
@@ -49,13 +58,16 @@ internal static class SceneSections
         IEnumerable<SceneDisclosure> approved, int minHan, int maxHan,
         Func<string, string, CancellationToken, Task<string>> write,
         Func<string, string, CancellationToken, Task<string>> read,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, ImmutableArray<SectionRelease> releases = default)
     {
         cancellation.ThrowIfCancellationRequested();
         if (minHan < 1 || maxHan < minHan || input.Beats.IsDefaultOrEmpty ||
             input.Beats.Any(b => b.Steps.IsDefaultOrEmpty || b.TargetCharacters < 1))
             return new([], null, "limits");
-        var layout = SceneDisclosureLayout.Arrange(input, revision, approved);
+        if (releases.IsDefault) releases = [];
+        if (releases.Any(r => r is null || string.IsNullOrWhiteSpace(r.DeferredEvent))) return new([], null, "release");
+        var layout = SceneDisclosureLayout.Arrange(input, revision, approved.Concat(
+            releases.Select(r => new SceneDisclosure(r.BackgroundLine, r.Action))));
         if (layout is null) return new([], null, "disclosure");
 
         var attempts = ImmutableArray.CreateBuilder<SectionAttempt>();
@@ -66,7 +78,8 @@ internal static class SceneSections
         {
             cancellation.ThrowIfCancellationRequested();
             var number = attempts.Count + 1;
-            var (prompt, goals) = Prepare(layout, beat, prefix);
+            var (prompt, goals) = Prepare(layout, beat, prefix, releases);
+            releases = releases.Where(r => !beat.Steps.Any(s => s.Proposal.Id == r.Action)).ToImmutableArray();
             var text = await write(Writer, prompt, cancellation);
             cancellation.ThrowIfCancellationRequested();
             attempts.Add(new(number, text, null));

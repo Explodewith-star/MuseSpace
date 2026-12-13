@@ -73,23 +73,76 @@ public sealed class SceneSectionsTests
             {
                 var lines = input.Brief.Split('\n');
                 var result = await SceneSections.WriteAsync(input, SceneDisclosureLayout.Revision(input),
-                    [new(lines[0], "raise"), new(lines[1], "raise"), new(lines[2], "front")],
+                    [new(lines[0], "raise"), new(lines[1], "raise"), new(lines[2], "raise"),
+                     new(lines[3], "raise"), new(lines[4], "front"), new(lines[5], "front")],
                     700, 1000, (_, prompt, _) =>
                     {
                         calls++;
                         Assert.Contains(lines[0], prompt);
                         Assert.Contains(lines[1], prompt);
-                        Assert.DoesNotContain(lines[2], prompt);
+                        Assert.Contains(lines[2], prompt);
+                        Assert.Contains(lines[3], prompt);
+                        Assert.DoesNotContain(lines[4], prompt);
+                        Assert.DoesNotContain("白布", prompt);
+                        Assert.DoesNotContain("浇花壶", prompt);
                         Assert.DoesNotContain(story.Design.Fork.First.Observation, prompt);
                         Assert.DoesNotContain(story.Design.Fork.Second.Observation, prompt);
                         return Task.FromResult("她看着样伞。");
-                    }, (_, _, _) => Task.FromResult("{\"items\":[]}"), ct);
+                    }, (_, _, _) => Task.FromResult("{\"items\":[]}"), ct, releases: [new(lines[6], "front", "本段已经写出了样伞淋水后白布的颜色结果，包括没有染色。")]);
                 Assert.Equal("coverage", result.Stop);
                 return result.Text ?? "";
             });
         Assert.Null(draft.Draft);
         Assert.Contains("empty-draft", draft.Errors);
         Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("Shown", 1)]
+    [InlineData("Implied", 1)]
+    [InlineData("Unsure", 1)]
+    [InlineData("Missing", 2)]
+    public async Task WithholdSetupAndCheckEarlyOutcomeOnlyBeforeRelease(string signal, int expected)
+    {
+        var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, prompt, _) =>
+            {
+                Assert.DoesNotContain("取水结果", prompt);
+                Assert.Equal(++calls == 2, prompt.Contains("院内有口井"));
+                return Task.FromResult(calls == 1 ? First : Last);
+            },
+            (_, prompt, _) =>
+            {
+                if (++checks == 2)
+                {
+                    Assert.DoesNotContain("取水结果", prompt);
+                    return Task.FromResult("{}");
+                }
+                Assert.Contains("取水结果", prompt);
+                var items = new[]{
+                    new { id="d0", signal, paragraph=1, quote="姐妹二人", reason="模拟" },
+                    new { id="g1", signal="Shown", paragraph=1, quote="姐妹二人", reason="模拟" },
+                    new { id="g2", signal="Shown", paragraph=1, quote="姐姐推门", reason="模拟" }
+                };
+                return Task.FromResult(JsonSerializer.Serialize(new {items}));
+            }, releases: [new("院内有口井。", "lift", "取水结果")]);
+        Assert.Equal(expected, checks);
+        Assert.Equal(expected, calls);
+        Assert.Null(result.Text);
+        Assert.Equal(expected == 2, result.Attempts[0].Review!.Clear);
+    }
+
+    [Theory]
+    [InlineData("两人是姐妹。", "lift", "取水结果")]
+    [InlineData("院内有口井。", "wrong", "取水结果")]
+    [InlineData("院内有口井。", "lift", "")]
+    public async Task InvalidReleaseStopsBeforeWriter(string line, string id, string subject)
+    {
+        var result = await SceneSections.WriteAsync(Input, Version, Facts, 1, 100,
+            (_, _, _) => throw new InvalidOperationException(),
+            (_, _, _) => throw new InvalidOperationException(), releases: [new(line, id, subject)]);
+        Assert.Null(result.Text);
+        Assert.Empty(result.Attempts);
     }
 
     [Fact]
