@@ -149,4 +149,39 @@ public sealed class SceneReaderTests
         Assert.False(SceneRevision.CopiesContext(before + "好。", span, before + "好。"));
         Assert.False(SceneRevision.CopiesContext(before, span, before + next));
     }
+
+    [Theory]
+    [InlineData("她顿一下，把操杆拿起来，在手里掂了掂。", "操杆", true)]
+    [InlineData("她顿一下，把绳圈拿起来。", "操杆", false)]
+    [InlineData("她伸手又缩回。", "竹笛", false)]
+    [InlineData("少年把竹笛拿起来。", "竹笛", true)]
+    public async Task SingleSentenceRepairCannotResolveEarlierItemReference(string gap, string item, bool stop)
+    {
+        var text = item + "放在案上。她说明了结果。" + gap + "两人相望。";
+        var version = new EvidenceDocument("new", "scene", null, text).Version;
+        var goals = ImmutableArray.Create(new ReaderGoal("report", ReaderRule.Action, "说明结果"),
+            new ReaderGoal("give", ReaderRule.Action, "完成交接", "report", TransferItem: item));
+        const string reply = """
+            {"items":[
+             {"id":"report","signal":"Shown","paragraph":1,"quote":"她说明了结果。","reason":"已说"},
+             {"id":"give","signal":"Missing","paragraph":1,"quote":"两人相望。","reason":"未交接"}]}
+            """;
+        var audit = await SceneReader.InspectAsync(version, text, goals, (_, _, _) => Task.FromResult(reply));
+        Assert.Equal(stop, SceneRevision.HandoffNeedsContext(text, audit.Findings[1], audit));
+        var preview = await SceneRevision.PreviewAsync(version, text, audit,
+            (_, _, _) => stop ? throw new InvalidOperationException() : Task.FromResult("{\"edits\":[]}"), Never);
+        Assert.Equal(stop ? "handoff-context" : "edits", preview.Error);
+    }
+
+    [Theory]
+    [InlineData("“收尾照旧。”", "许葵说，“我打下手。”", "“收尾照旧。”许葵说，“娘，我打下手。”", true)]
+    [InlineData("“走吧。”", "他问：“要去哪里？”", "“你说，要去哪里？”", true)]
+    [InlineData("“走吧。”", "他问：“要去哪里？”", "“今天走吧。”", false)]
+    [InlineData("“好。”", "“好。”", "“那就好。”", false)]
+    [InlineData("“我打下手。”", "“我打下手。”", "“今晚我打下手。”", false)]
+    [InlineData("“走吧。”", "外面下雨了。她说：“我打下手。”", "“我打下手。”", false)]
+    public void FlagOnlyNewEchoOfImmediateDialogue(string before, string next, string after, bool expected)
+    {
+        Assert.Equal(expected, SceneRevision.EchoesNextLine(before + next, new(1, 0, before.Length), after));
+    }
 }

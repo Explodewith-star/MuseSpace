@@ -10,7 +10,7 @@ namespace MuseSpace.Infrastructure.Drafting;
 internal enum ReaderRule { Action, Convey, HintOnly, Defer, Forbidden }
 internal enum ReaderSignal { Shown, Implied, Missing, Conflict, Unsure }
 internal sealed record ReaderGoal(string Id, ReaderRule Rule, string Description, string? After = null,
-    ReaderProbe? Probe = null);
+    ReaderProbe? Probe = null, string? TransferItem = null);
 internal sealed record ReaderFinding(ReaderGoal Goal, ReaderSignal Signal, Citation Anchor, EvidenceSpan Span,
     string Reason, string? Issue);
 internal sealed record ReaderAudit(EvidenceVersion Version, ImmutableArray<ReaderFinding> Findings, string? Error)

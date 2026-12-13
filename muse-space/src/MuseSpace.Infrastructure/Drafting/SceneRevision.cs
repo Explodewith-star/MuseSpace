@@ -36,6 +36,33 @@ internal static class SceneRevision
             !before.AsSpan().Contains(sentence, StringComparison.Ordinal);
     }
 
+    // A one-sentence edit cannot also resolve a reference to the handoff item
+    // outside the permitted span. Flag scope only, never infer who holds it.
+    internal static bool HandoffNeedsContext(string text, ReaderFinding target, ReaderAudit audit)
+    {
+        if (target.Goal.TransferItem is not { } item) return false;
+        if (string.IsNullOrWhiteSpace(item) || target.Goal.After is null) return true;
+        var prior = audit.Findings.FirstOrDefault(f => f.Goal.Id == target.Goal.After);
+        if (prior is null || prior.Issue is not null || prior.Signal == ReaderSignal.Missing) return true;
+        var start = prior.Span.Start + prior.Span.Length;
+        return start > target.Span.Start ||
+            text.AsSpan(start, target.Span.Start - start).Contains(item, StringComparison.Ordinal);
+    }
+
+    // Keep short echoes for editorial review rather than silently deleting dialogue.
+    internal static bool EchoesNextLine(string text, EvidenceSpan span, string after)
+    {
+        var context = text.AsSpan(span.Start + span.Length).TrimStart();
+        int stop = context.IndexOfAny('。', '！', '？');
+        if (stop < 0 || stop + 1 >= context.Length || context[stop + 1] != '”') return false;
+        int open = context[..stop].LastIndexOf('“');
+        if (open < 0 || stop - open < 5) return false;
+        var ending = context[(open + 1)..(stop + 2)];
+        var before = text.AsSpan(span.Start, span.Length);
+        return after.Contains('“') && after.AsSpan().TrimEnd().EndsWith(ending, StringComparison.Ordinal)
+            && !before.TrimEnd().EndsWith(ending, StringComparison.Ordinal);
+    }
+
     public static async Task<ScenePreview> PreviewAsync(EvidenceVersion current, string text, ReaderAudit audit,
         Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review,
@@ -59,6 +86,7 @@ internal static class SceneRevision
             if (!document.TryBind(item.Anchor, out var span) || item.Span != span || span.Start < end ||
                 text.IndexOf(quote, StringComparison.Ordinal) != text.LastIndexOf(quote, StringComparison.Ordinal))
                 return Stop("anchor");
+            if (HandoffNeedsContext(text, item, audit)) return Stop("handoff-context");
             end = span.Start + span.Length;
         }
 
@@ -81,6 +109,8 @@ internal static class SceneRevision
 
         if (response.Edits.Any(e => CopiesContext(text, targets.Single(t => t.Goal.Id == e.Id).Span, e.After)))
             return Stop("copied-context");
+        if (response.Edits.Any(e => EchoesNextLine(text, targets.Single(t => t.Goal.Id == e.Id).Span, e.After)))
+            return Stop("dialogue-context");
         var changes = response.Edits.Select(e => new
         {
             before = targets.Single(t => t.Goal.Id == e.Id).Anchor.Quote, after = e.After

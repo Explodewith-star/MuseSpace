@@ -133,7 +133,8 @@
           "未交接"
         ],
         "expected": "交操杆"
-      }
+      },
+      "transferItem": "操杆"
     }
   ],
   "cross": [
@@ -165,7 +166,8 @@
           "未交接"
         ],
         "expected": "交船"
-      }
+      },
+      "transferItem": "船"
     }
   ]
 }
