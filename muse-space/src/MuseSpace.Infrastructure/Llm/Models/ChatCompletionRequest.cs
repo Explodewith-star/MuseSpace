@@ -10,6 +10,10 @@ public sealed class ChatCompletionRequest
     [JsonPropertyName("model")]
     public string Model { get; init; } = string.Empty;
 
+    [JsonPropertyName("reasoning_effort")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningEffort { get; init; }
+
     [JsonPropertyName("messages")]
     public List<ChatMessage> Messages { get; init; } = [];
 

@@ -267,6 +267,42 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Contains("最后舱内仍只有小陈和小何两人",ctx.RenderedUserPrompt);
     }
 
+    [Theory]
+    [InlineData("小陈走出船舱后返回，最后舱内仍只有小陈和小何两人", "小陈返回船舱")]
+    [InlineData("小何拒绝交出船票", "小何拒绝交出船票")]
+    public async Task ReserveDecisionAndFinalMovementForContinuation(string last, string proof)
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            SceneGoal = "赶船，约1800字。", MustIncludePoints = ["小陈打开舱门", "小何找到船票", last] };
+        var client = new ScriptedClient(OpeningJson);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx, default));
+        var first = Assert.Single(client.Prompts);
+        Assert.DoesNotContain("，。", first);
+        Assert.Contains("小陈打开舱门", first);
+        Assert.Contains("小何找到船票", first);
+        Assert.DoesNotContain(last, first);
+        Assert.Contains(proof, ctx.RenderedUserPrompt);
+        Assert.DoesNotContain("不再安排出入",ctx.RenderedSystemPrompt);
+    }
+
+    [Fact]
+    public async Task KeepAtomicEventsAndExactEndingDistinct()
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            MustIncludePoints = ["小陈又名阿渡", "小陈走出舱门后返回，最后舱内仍只有小陈和小何两人", "小何打开木窗", "【章末逐字】天亮了。"] };
+        var client = new ScriptedClient(OpeningJson);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx, default));
+        var first = Assert.Single(client.Prompts);
+        Assert.Contains("阿渡", first);
+        Assert.Contains("小何打开木窗", first);
+        Assert.DoesNotContain("走出舱门",first);
+        Assert.DoesNotContain("天亮了",first);
+        Assert.Contains("走出舱门",ctx.RenderedUserPrompt);
+        Assert.Contains("天亮了",ctx.RenderedUserPrompt);
+    }
+
     private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter
     {
         public int CountTokens(string text) => text.Length;
