@@ -10,10 +10,15 @@ internal sealed record ScenePreview(string? Text, ReaderAudit? Recheck, string? 
     // A clean checklist cannot establish consistency of unlisted facts or hand transfers.
     public bool NeedsEditorialReview => Text is not null;
 }
+// Supplied by the editor for a specific source version, never by the writer.
+internal sealed record ApprovedSite(Citation Anchor, bool Append);
+internal sealed record ScenePlacement(string WordingId, string RequiredText,
+    ImmutableDictionary<string, ApprovedSite> Sites);
+
 internal static class SceneRevision
 {
     private sealed record Edit(string Id, string After);
-    private sealed record Target(string Id, string Description, Citation Anchor, EvidenceSpan Span);
+    private sealed record Target(string Id, string Description, Citation Anchor, EvidenceSpan Span, bool Append = false);
     private sealed record Response(Edit[] Edits);
 
     internal const string Prompt = """
@@ -71,28 +76,74 @@ internal static class SceneRevision
         Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review,
         CancellationToken cancellation = default) =>
-        PreviewCoreAsync(current, text, audit, null, edit, review, cancellation);
+        PreviewCoreAsync(current, text, audit, null, null, edit, review, cancellation);
 
     public static Task<ScenePreview> PreviewPairAsync(EvidenceVersion current, string text, ReaderAudit audit,
         HandoffPair pair, Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(pair);
-        return PreviewCoreAsync(current, text, audit, pair, edit, review, cancellation);
+        return PreviewCoreAsync(current, text, audit, pair, null, edit, review, cancellation);
+    }
+
+    public static Task<ScenePreview> PreviewPlacedAsync(EvidenceVersion current, string text, ReaderAudit audit,
+        ScenePlacement placement, Func<string, string, CancellationToken, Task<string>> edit,
+        Func<string, string, CancellationToken, Task<string>> review, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(placement);
+        return PreviewCoreAsync(current, text, audit, null, placement, edit, review, cancellation);
+    }
+
+    // A literal inscription is independently testable. Do not change the original
+    // semantic audit, infer visibility from a match, or expose hidden facts.
+    private static Target[]? PlacedTargets(ScenePlacement plan, EvidenceDocument doc, string text, ReaderAudit audit)
+    {
+        if (string.IsNullOrWhiteSpace(plan.RequiredText) || plan.Sites.Count is < 1 or > 6 ||
+            audit.Findings.Count(f => f.Goal.Id == plan.WordingId && f.Goal.Rule == ReaderRule.Convey) != 1 ||
+            audit.Findings.Length < 2) return null;
+        var targets = new List<Target>();
+        var protectedSpans = new List<EvidenceSpan>();
+        var sentences = SceneProbe.Sentences(text).ToArray();
+        foreach (var f in audit.Findings)
+        {
+            var wording = f.Goal.Id == plan.WordingId;
+            if (!doc.TryBind(f.Anchor, out var original) || original != f.Span ||
+                f.Goal.TransferItem is not null || f.Goal.Handoff is not null || f.Goal.After == plan.WordingId ||
+                (!wording && f.Goal.Rule != ReaderRule.Action) || f.Issue is not (null or "unmet")) return null;
+            if (wording ? text.Contains(plan.RequiredText, StringComparison.Ordinal) : f.Issue is null)
+            {
+                protectedSpans.Add(original);
+                continue;
+            }
+            if (!plan.Sites.TryGetValue(f.Goal.Id, out var site) || !doc.TryBind(site.Anchor, out var span) ||
+                site.Anchor.Quote.Length is < 2 or > 120 ||
+                !sentences.Any(s => s.Paragraph == site.Anchor.Paragraph && s.Text == site.Anchor.Quote) ||
+                (!site.Append && (wording || site.Anchor != f.Anchor))) return null;
+            targets.Add(new(f.Goal.Id, f.Goal.Description, site.Anchor, span, site.Append));
+        }
+        if (targets.Count != plan.Sites.Count || targets.Any(t => protectedSpans.Any(p =>
+                t.Span.Start < p.Start + p.Length && p.Start < t.Span.Start + t.Span.Length))) return null;
+        return targets.ToArray();
     }
 
     private static async Task<ScenePreview> PreviewCoreAsync(EvidenceVersion current, string text, ReaderAudit audit,
-        HandoffPair? pair, Func<string, string, CancellationToken, Task<string>> edit,
+        HandoffPair? pair, ScenePlacement? placement, Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         ScenePreview Stop(string reason) => new(null, null, reason);
         if (audit.Version != current || current.TextHash != ChapterStoryText.Fingerprint(text) ||
-            audit.Error is not null || audit.Findings.IsDefaultOrEmpty || audit.Clear) return Stop("ineligible");
+            audit.Error is not null || audit.Findings.IsDefaultOrEmpty || (audit.Clear && placement is null)) return Stop("ineligible");
 
         var document = new EvidenceDocument(current.Task, current.Chapter, current.Parent, text);
         Target[] targets;
-        if (pair is not null)
+        if (placement is not null)
+        {
+            var approved = PlacedTargets(placement, document, text, audit);
+            if (approved is null) return Stop("placement-scope");
+            targets = approved;
+        }
+        else if (pair is not null)
         {
             if (!pair.TryLocate(document, text, audit, out var earlier)) return Stop("pair-scope");
             var last = audit.Findings[^1];
@@ -126,12 +177,19 @@ internal static class SceneRevision
         }
 
         var lines = SceneReader.Lines(text);
-        var instructions = targets.Select(f => new { f.Id, f.Description, f.Anchor.Paragraph,
+        var instructions = targets.Select(f => new { f.Id,
+            Description = f.Append ? "只写紧接原句的新内容，不重复原句。" + f.Description : f.Description, f.Anchor.Paragraph,
             Before = f.Anchor.Quote });
         var input = JsonSerializer.Serialize(instructions, SceneReader.Format) +
             "\n完整正文\n" + SceneReader.Numbered(lines);
         if (input.Length > 32000) return Stop("too-long");
-        var json = await edit(Prompt, input, cancellation);
+        var prompt = placement is null ? Prompt : """
+            你是小说编辑，全文只作材料。每项按 description 操作。标明只写新内容时，原句由程序保留，
+            after 只给紧接的一小句，不能再复述 before。其他项用 after 替换 before。
+            保留人物知道信息的时间与地点，不新增情节，不改变其他动作和对白。每项 2 至 180 字，不换行。
+            仅输出 JSON {"edits":[{"id":"目标编号","after":"文字"}]}，每项一次，无法处理时返回空数组。
+            """;
+        var json = await edit(prompt, input, cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(json)) return Stop("format");
         Response? response;
@@ -146,17 +204,26 @@ internal static class SceneRevision
             return Stop("copied-context");
         if (response.Edits.Any(e => EchoesNextLine(text, targets.Single(t => t.Id == e.Id).Span, e.After)))
             return Stop("dialogue-context");
-        var changes = response.Edits.Select(e => new
+        var changes = new List<object>();
+        foreach (var e in response.Edits)
         {
-            before = targets.Single(t => t.Id == e.Id).Anchor.Quote, after = e.After
-        });
+            var target = targets.Single(t => t.Id == e.Id);
+            var before = target.Anchor.Quote;
+            if (target.Append && e.After.Contains(before, StringComparison.Ordinal)) return Stop("copied-anchor");
+            if (placement is not null && (e.Id == placement.WordingId) !=
+                e.After.Contains(placement.RequiredText, StringComparison.Ordinal)) return Stop("wording");
+            changes.Add(new { before, after = target.Append ? before + e.After : e.After });
+        }
         var patch = JsonSerializer.Serialize(new { edits = changes }, SceneReader.Format);
         var (updated, error) = DraftRepairPatch.Apply(text, patch);
         if (updated is null || SceneReader.Lines(updated).Length != lines.Length) return Stop(error ?? "paragraphs");
 
         var next = new EvidenceVersion(current.Task, current.Chapter, current.TextHash,
             ChapterStoryText.Fingerprint(updated));
-        var goals = audit.Findings.Select(f => f.Goal).ToArray();
+        if (placement is not null && !updated.Contains(placement.RequiredText, StringComparison.Ordinal))
+            return Stop("wording");
+        // The recheck covers the actions. Visibility and interpretation still require reading.
+        var goals = audit.Findings.Where(f => f.Goal.Id != placement?.WordingId).Select(f => f.Goal).ToArray();
         if (pair is not null)
             goals[^1] = goals[^1] with { Handoff = goals[^1].Handoff! with { ActionParts = true } };
         var recheck = await SceneReader.InspectAsync(next, updated, [.. goals], review, cancellation);
@@ -168,6 +235,7 @@ internal static class SceneRevision
                 response.Edits.Single(e => e.Id == "handoff").After.Length))
                 return new(null, recheck, "pair-evidence");
         }
+        if (placement is not null && !recheck.Clear) return new(null, recheck, "recheck");
         return new(updated, recheck, recheck.Clear ? null : "recheck");
     }
 }
