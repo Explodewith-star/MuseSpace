@@ -17,7 +17,7 @@ public sealed class EditionAssistedReplayTests
         }
     }
 
-    private sealed record Sample(string Opening, string Patched, Call[] Calls, Call[] Controls);
+    private sealed record Sample(string Opening, string Patched, Call[] Calls, Call[] Controls, Call[] Endings);
     private static string Read(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name + ".json"));
 
@@ -73,5 +73,30 @@ public sealed class EditionAssistedReplayTests
             text, [goal!], (s, u, _) => Task.FromResult(call.Answer(s, u)));
         Assert.Null(audit.Error);
         Assert.Equal(clear, audit.Clear);
+    }
+
+    [Theory]
+    [InlineData("placed", null, "只放置或对齐", false)]
+    [InlineData("clipped", "陈墨", "已夹在一起", true)]
+    [InlineData("other", "宋遥", "未写或其他", false)]
+    public async Task CheckActionSeparatelyFromSignature(string key, string? actor, string observed, bool clear)
+    {
+        var sample = Load();
+        var original = sample.Calls.Single(c => c.Kind == "third").Reply;
+        var text = actor is null ? original : EditionInfillTrial.EndingControl(original, actor);
+        var call = sample.Endings.Single(c => c.Kind == key);
+        var audit = await SceneReader.InspectAsync(new EvidenceDocument("edition", key, null, text).Version,
+            text, EditionInfillTrial.EndingQuestions, (s, u, _) => Task.FromResult(call.Answer(s, u)));
+        Assert.Null(audit.Error);
+        Assert.Equal(clear, audit.Clear);
+        using var response = JsonDocument.Parse(call.Reply);
+        var action = response.RootElement.GetProperty("items").EnumerateArray()
+            .Single(row => row.GetProperty("id").GetString() == "clip");
+        Assert.Equal(observed, action.GetProperty("answer").GetString());
+        Assert.Equal(new[] { 3, 4, 5, 8, 10 }.Select(i => SceneProbe.Sentences(text).ElementAt(i - 1).Text),
+            audit.Findings.Select(f => f.Anchor.Quote));
+        Assert.Equal(clear ? null : "unmet", audit.Findings[3].Issue);
+        Assert.Equal(ReaderSignal.Shown, audit.Findings[4].Signal);
+        Assert.Equal(clear ? null : "prerequisite", audit.Findings[4].Issue);
     }
 }
