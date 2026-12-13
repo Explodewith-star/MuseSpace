@@ -156,8 +156,8 @@ public sealed class NarrativeEvidenceTests
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceReplay.json");
         var trials = JsonSerializer.Deserialize<Trial[]>(File.ReadAllText(path), JsonSerializerOptions.Web)!;
-        var pairs = ReadPairs("Development").Concat(ReadPairs("Holdout")).ToDictionary(x => x.Id);
-        Assert.Equal(24, trials.Length);
+        var pairs = ReadPairs("Development").Concat(ReadPairs("Holdout")).Concat(ReadPairs("Validation")).ToDictionary(x => x.Id);
+        Assert.Equal(40, trials.Length);
         var misses = new List<string>();
         Assert.Equal(trials.Length, trials.Select(t => t.Sample).Distinct().Count());
         Assert.Equal(Enumerable.Range(472, trials.Length), trials.Select(t => t.Call).Order());
@@ -173,6 +173,20 @@ public sealed class NarrativeEvidenceTests
             var analysis = NarrativeEvidence.Inspect(doc, readings);
             Assert.Null(analysis.Unverified);
             Assert.Equal([1, 2], analysis.Timeline.Select(e => e.Span.Paragraph).Distinct());
+            if (pair.Id == "V2")
+            {
+                var location = SceneItemProjection.Read(analysis, "门口位置");
+                Assert.Equal(ItemPosition.Unknown, location.Position);
+                Assert.NotNull(location.Pending);
+                Assert.Null(location.Basis);
+            }
+            if (pair.Id == "V4")
+            {
+                var camera = SceneItemProjection.Read(analysis, "相机");
+                Assert.Equal(first ? ItemPosition.Unknown : ItemPosition.Held, camera.Position);
+            }
+            if (pair.Id == "V5")
+                Assert.Equal(ItemPosition.Placed, SceneItemProjection.Read(analysis, "帆").Position);
             string expected = first ? trial.Sample[1] switch
             {
                 '1' or '8' => "UnsupportedClaim",
@@ -186,8 +200,12 @@ public sealed class NarrativeEvidenceTests
             if (actual != expected) misses.Add($"{trial.Sample}: {expected} => {actual}");
             if (trial.Sample[1] == '7')
             {
-                var completed = analysis.Completed.Where(e => e.Reading.Topic.Contains(
-                    trial.Sample[0] == 'R' ? "签字" : "宣誓", StringComparison.Ordinal));
+                var completed = analysis.Completed.Where(e => trial.Sample[0] switch
+                {
+                    'R' => e.Reading.Citation.Quote.Contains('签'),
+                    'H' => e.Reading.Citation.Quote.Contains('誓'),
+                    _ => e.Reading.Citation.Quote.Contains("交回", StringComparison.Ordinal)
+                });
                 Assert.Equal(first ? 1 : 2, completed.Select(e => e.Reading.Actor).Distinct().Count());
             }
         }
@@ -225,5 +243,28 @@ public sealed class NarrativeEvidenceTests
         ]);
         Assert.Null(result.Unverified);
         Assert.Equal(flag, result.Notes.Any(n => n.Concern == ReadingConcern.Scope));
+    }
+
+    [Fact]
+    public void ALabelAloneDoesNotEstablishPossession()
+    {
+        var doc = new EvidenceDocument("t", "c", null, "他在等。\n他捡了起来。\n他拿起雨伞。\n他将雨伞挂好。\n他扶着雨伞。");
+        Reading Event(int p, EventKind kind, string quote) => new(kind, "他", "雨伞", new(doc.Version, p, quote));
+        var initial = Event(1, Hold, "他在等");
+        var clipped = Event(2, Take, "他捡了起来");
+        var take = Event(3, Take, "他拿起雨伞");
+        var place = Event(4, Place, "他将雨伞挂好");
+        var touch = Event(5, Touch, "他扶着雨伞");
+        ItemReading InspectItem(params Reading[] rows) => SceneItemProjection.Read(NarrativeEvidence.Inspect(doc, rows), "雨伞");
+        Assert.Equal(ItemPosition.Unknown, InspectItem(initial).Position);
+        Assert.Equal(ItemPosition.Unknown, InspectItem(clipped).Position);
+        Assert.Equal(ItemPosition.Held, InspectItem(initial, clipped, take).Position);
+        var mounted = InspectItem(take, place, touch);
+        Assert.Equal(ItemPosition.Placed, mounted.Position);
+        Assert.Equal(place, mounted.Basis!.Reading);
+        Assert.Equal(touch, mounted.Contact!.Reading);
+        var conflict = InspectItem(place, touch with { Kind = Hold });
+        Assert.Equal(ItemPosition.Unknown, conflict.Position);
+        Assert.NotNull(conflict.Pending);
     }
 }
