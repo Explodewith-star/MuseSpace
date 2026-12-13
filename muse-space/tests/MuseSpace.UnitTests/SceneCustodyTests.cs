@@ -300,7 +300,7 @@ public sealed class SceneCustodyTests
         var after = Target + (done ? Done : "她等了等。");
         var result = await SceneRevision.PreviewAsync(Version(text), text, audit,
             (_, _, _) => Task.FromResult(JsonSerializer.Serialize(new { edits = new[] { new { id = "pass", after } } })),
-            (s, _, _) => Task.FromResult(s != SceneCustody.Prompt ? PriorOnly : done
+            (s, _, _) => Task.FromResult(!s.StartsWith(SceneCustody.Prompt, StringComparison.Ordinal) ? PriorOnly : done
                 ? Events((2, "Mention", ""), (4, "Offer", "林宁"), (5, "Accept", "程禾")) : Events((2, "Mention", ""))));
         Assert.NotNull(result.Recheck);
         Assert.Equal(done, result.Recheck.Clear);
@@ -364,7 +364,7 @@ public sealed class SceneCustodyTests
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceHandoffClauses.json");
         using var cases = JsonDocument.Parse(await File.ReadAllTextAsync(path));
-        Assert.Equal(4, cases.RootElement.GetArrayLength());
+        Assert.Equal(5, cases.RootElement.GetArrayLength());
         foreach (var sample in cases.RootElement.EnumerateArray())
         {
             string Get(string key) => sample.GetProperty(key).GetString()!;
@@ -373,7 +373,13 @@ public sealed class SceneCustodyTests
             var to = Get("to");
             var spec = new HandoffSpec([from, to], from, from, to, new(Version(text), 1, Get("anchor")));
             var goals = Goals.SetItem(1, Goals[1] with { TransferItem = Get("item"), Handoff = spec });
-            var events = Events((2, "Offer", from), (3, Get("expected") == "clear" ? "Accept" : "Mention", to));
+            var events = Get("expected") switch
+            {
+                "clear" => Events((2, "Offer", from), (3, "Accept", to)),
+                "handoff-pending" => Events((2, "Offer", from), (3, "NoReceipt", to)),
+                "handoff-attempt" => Events((2, "Offer", from), (3, "NoReceipt", to), (4, "Withdraw", from)),
+                _ => throw new InvalidOperationException()
+            };
             var result = await SceneReader.InspectAsync(Version(text), text, goals, (s, u, _) =>
             {
                 if (s == SceneReader.Prompt) return Task.FromResult(PriorOnly);
@@ -382,5 +388,28 @@ public sealed class SceneCustodyTests
             });
             Assert.Equal(Get("expected"), result.Clear ? "clear" : result.Error);
         }
+    }
+
+    [Theory]
+    [InlineData("程禾", true)]
+    [InlineData("林宁", false)]
+    public async Task NoReceiptDoesNotCancelTheOfferOrAllowTheGiverToRefuseIt(string actor, bool valid)
+    {
+        var text = Report + "林宁递出铜尺。" + actor + "没有接。程禾想了想才接住铜尺。" + Target;
+        var result = await ReadBounded(text, Events((2, "Offer", "林宁"), (3, "NoReceipt", actor),
+            (4, "Accept", "程禾")));
+        Assert.Equal(valid, result.Clear);
+        if (!valid) Assert.Equal("handoff-state", result.Error);
+    }
+
+    [Fact]
+    public async Task WithdrawalPreventsLaterAcceptanceWithoutANewOffer()
+    {
+        var text = Report + "林宁递出铜尺。程禾摇头。林宁收回铜尺。程禾接住铜尺。" + Target;
+        var result = await ReadBounded(text, Events((2, "Offer", "林宁"), (3, "NoReceipt", "程禾"),
+            (4, "Withdraw", "林宁"), (5, "Accept", "程禾")));
+        Assert.Equal("handoff-state", result.Error);
+        var orphan = await ReadBounded(Report + "程禾没接铜尺。" + Target, Events((2, "NoReceipt", "程禾")));
+        Assert.Equal("handoff-state", orphan.Error);
     }
 }

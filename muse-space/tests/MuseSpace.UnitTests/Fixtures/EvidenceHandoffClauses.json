@@ -38,5 +38,15 @@
     "anchor": "两人点头。",
     "text": "她报完数。李昭把信封递过去，莫霖把手缩了回去。两人点头。",
     "expected": "handoff-pending"
+  },
+  {
+    "id": "E5",
+    "from": "阮秋",
+    "to": "贺霜",
+    "item": "银扣",
+    "prior": "她报完数。",
+    "anchor": "两人点头。",
+    "text": "她报完数。阮秋递出银扣，贺霜没有伸手，阮秋便收回了银扣。两人点头。",
+    "expected": "handoff-attempt"
   }
 ]

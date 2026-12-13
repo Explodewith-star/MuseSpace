@@ -8,7 +8,7 @@ namespace MuseSpace.Infrastructure.Drafting;
 // Trusted design data. Empty InitialHolder means explicitly unheld, not unknown.
 internal sealed record HandoffSpec(ImmutableArray<string> Actors, string InitialHolder, string From, string To,
     Citation? ApprovedEdit = null);
-internal enum CustodyKind { Mention, Touch, Take, Put, Offer, Accept, Withdraw, Unclear }
+internal enum CustodyKind { Mention, Touch, Take, Put, Offer, Accept, Withdraw, Unclear, NoReceipt }
 internal sealed record CustodyEvent(CustodyKind Kind, string Actor, Citation Evidence);
 internal sealed record CustodyCheck(string? Problem, Citation? At, ImmutableArray<CustodyEvent> Events);
 
@@ -141,6 +141,12 @@ internal static class SceneCustody
             本次按原文片段编号，一句可能有多行。以上每句一项改为每行至多一项。结合前后文和整句语气，
             仅凭换行不能认定动作发生。假想、否定和未发生的动作不能列为已做。
             """ : Prompt;
+        if (spec.ApprovedEdit is not null)
+            prompt += """
+
+                另有 NoReceipt（对方没接、拒收或缩回自己的手），actor 填未接的人。它不表示物品被收回。
+                Withdraw 仅用于递出者实际收回递出的物品，actor 填递出者。没有写收回物品就不能补出 Withdraw。
+                """;
         var json = await ask(prompt, input.ToString(), cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(json)) return Invalid("handoff-format");
@@ -154,6 +160,7 @@ internal static class SceneCustody
         foreach (var row in response.Events)
         {
             if (row is null || row.Line <= last || row.Line > lines.Length ||
+                (row.Kind == CustodyKind.NoReceipt && spec.ApprovedEdit is null) ||
                 !(spec.Actors.Contains(row.Actor) ||
                   (row.Actor == "" && row.Kind is CustodyKind.Mention or CustodyKind.Unclear)))
                 return Invalid("handoff-event");
@@ -217,6 +224,9 @@ internal static class SceneCustody
                     break;
                 case CustodyKind.Offer when holder == entry.Actor && offer is null:
                     offer = entry;
+                    break;
+                case CustodyKind.NoReceipt when offer is not null && holder != entry.Actor:
+                    // A refusal alone is not evidence the giver retracted the item.
                     break;
                 case CustodyKind.Withdraw when offer is not null && holder == entry.Actor:
                     offer = null;
