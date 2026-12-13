@@ -30,7 +30,8 @@ internal static partial class ScenePair
     private static string Instruction(string point, bool rehearse = false)
     {
         if (AuthorRequirement.RequiredAlias(point) is { } alias)
-            return $"{point}（叙述用本名，别人以“{alias}”称呼，本人回应）";
+            return rehearse ? $"{point}（开篇即由他人喊出“{alias}”，本人回应，叙述用本名）"
+                : $"{point}（叙述用本名，别人以“{alias}”称呼，本人回应）";
         if (AuthorRequirement.IsOpening(point))
             return $"{point}（在急促动作开始之前用“{point.TrimEnd('。', '！')}”起句，让动作引发变化）";
         if (AuthorRequirement.RetryVerb(point) == "接住")

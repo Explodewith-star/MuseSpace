@@ -37,6 +37,11 @@ public sealed partial class ChapterDraftValidationTests
     [InlineData("小姚打开木门", "小姚把木门朝外推开。", "小姚把木门朝外推开", null, true)]
     [InlineData("小姚打开木门", "小唐把木门朝外推开。", "小唐把木门朝外推开", null, false)]
     [InlineData("小姚打开木门", "木门被小姚推开。", "木门被小姚推开", null, true)]
+    [InlineData("小姚打开木门", "小姚走到门口，把木门打开。", "小姚走到门口，把木门打开。", null, true)]
+    [InlineData("小姚打开木门", "小姚走到门口，将木门推开。", "将木门推开", null, true)]
+    [InlineData("小姚打开木门", "小唐让小姚走到门口，把木门打开。", "把木门打开", null, false)]
+    [InlineData("小姚打开木门", "小姚走到门口，小唐把木门打开。", "小唐把木门打开", null, false)]
+    [InlineData("小姚打开木门", "小姚走到门口，想把木门打开。", "想把木门打开", null, false)]
     [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏停在桌上。小姚拾起来又抛出，第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", false)]
     [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏沿着桌边滚动，她第二次接住了茶盏。", "小姚没接住茶盏", "第二次接住了茶盏", true)]
     [InlineData("小姚打开木门", "小姚打开了门。", "小姚打开了门", null, false)]
@@ -233,6 +238,23 @@ public sealed partial class ChapterDraftValidationTests
     }
 
     [Theory]
+    [InlineData("他走出去，反手带上了门。", false)]
+    [InlineData("他没走出去。", true)]
+    [InlineData("他把门打开，却没有走出去。", true)]
+    [InlineData("他说：“他走出去，反手带上了门。”", true)]
+    public async Task BalanceCannotOmitAnExitBeforeTheClosingCount(string between,bool pass)
+    {
+        string[] quotes = ["舱内两人","小陈出门。","小陈回屋","舱里又只剩小陈和小何两人"];
+        var full = ReviewForFirstPoint(JsonSerializer.Serialize(quotes)).Replace("\"basis\":\"direct\"",
+            """ "basis":"balance","scope":"alive_here","changes":["exit","enter"] """);
+        var result = await new SemanticJudge(new ScriptedClient(full,full),NullLogger<SemanticJudge>.Instance)
+            .JudgeAsync(new ChapterContract { MustIncludePoints = ["小陈走出船舱后返回，最后舱内仍只有小陈和小何两人"] },
+                $"舱内两人。小陈出门。小陈回屋。{between}舱里又只剩小陈和小何两人。",default);
+        Assert.Equal(pass,result.Passed);
+        Assert.Equal(!pass,result.ReviewUnavailable);
+    }
+
+    [Theory]
     [InlineData("小陈出门时把门带严。小何独自坐在桌边。", false)]
     [InlineData("小何出门，脚步远了。", false)]
     [InlineData("小陈说：“明天小何出门时记得锁门。”", true)]
@@ -356,6 +378,32 @@ public sealed partial class ChapterDraftValidationTests
             Assert.Contains("阿青打开木门",prompt);
             Assert.Contains("天亮了",prompt);
         });
+    }
+
+    [Theory]
+    [InlineData("""{"yes":"保住座位","no":"留给迟到的人","turn":"把票留在桌上","layout":"另换场地","beats":["擅改事件"]}""",true)]
+    [InlineData("""{"yes":"保住座位","no":"保住座位","turn":"停下"}""",false)]
+    [InlineData("""{"yes":"保住座位","turn":"停下"}""",false)]
+    public async Task AuthorConflictCannotBeReplacedByRehearsal(string response, bool ok)
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            Conflict = "两人争论要不要让座。", PlanSummary = "两人在候车室。", MustIncludePoints = ["阿青打开木门"] };
+        ctx.RenderedUserPrompt = "写作";
+        var flags = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Drafting:ScenePlan"] = "rehearsal" }).Build();
+        var client = new ScriptedClient(response);
+        Assert.Equal(ok,await new ScenePlanStep(flags, client, new TestTokenCount()).ExecuteAsync(ctx,default));
+        Assert.Contains("两人争论要不要让座。",Assert.Single(client.Prompts));
+        if (!ok) return;
+        var prompt = ctx.RenderedUserPrompt!;
+        Assert.DoesNotContain("另换场地",prompt);
+        Assert.DoesNotContain("擅改事件",prompt);
+        Assert.DoesNotContain("绝密线索",prompt);
+        Assert.Contains("保住座位",prompt);
+        Assert.Contains("阿青打开木门",prompt);
+        Assert.True(prompt.LastIndexOf("两人争论要不要让座。",StringComparison.Ordinal) >
+                    prompt.IndexOf("把票留在桌上",StringComparison.Ordinal));
     }
 
     private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter

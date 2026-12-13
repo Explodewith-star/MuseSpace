@@ -211,6 +211,12 @@ internal static partial class DraftQuantityCheck
         }
         if (expectedAfterReturn is int expected)
         {
+            // The closing count cannot establish a return if the reviewer skipped another
+            // crossing between the last event and the claimed final state.
+            var lastChangeEnd = positions[^2] + evidence[^2].Length;
+            if (lastChangeEnd < positions[^1] &&
+                LaterParticipantEvent(text[..positions[^1]], lastChangeEnd, requirement, evidence[^1], expected))
+                return "最后一次变化与结尾人数之间还有出入或不同人数，请按发生顺序补齐引文。";
             if (LaterParticipantEvent(text, offset, requirement, evidence[^1], expected))
                 return "末次人数引文之后还有出入或不同人数，请核对真正结尾的在场者和全部变化。";
             if (!returnedAfterExit) return "未按计划顺序列出离开和返回，请核对出入事件。";

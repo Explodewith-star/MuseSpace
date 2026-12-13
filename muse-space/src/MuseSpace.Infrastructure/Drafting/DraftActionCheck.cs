@@ -99,6 +99,11 @@ internal static partial class DraftActionCheck
     [GeneratedRegex(@"(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:伸手|伸出手|转身|上前|抬手|弯腰|点头|停下|起身|走近|回头)[，,]$")]
     private static partial Regex PreviousSubject();
 
+    // A bare 把/将 may share the actor of the immediately preceding movement.
+    // Require a complete independent clause to exclude directives and embedded names.
+    [GeneratedRegex(@"(?:^|[。！？；\n])(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:走到|来到|走近)(?:门口|门边|窗边|门前|窗前)[，,]$")]
+    private static partial Regex Approach();
+
     [GeneratedRegex(@"^(?:这|那|这一切|那一切)(?:都)?(?:只是|不过是)(?:[他她我]的)?(?:想象|幻觉|梦境|错觉|一场梦)(?:[。！\n]|$)")]
     private static partial Regex Imagined();
 
@@ -207,6 +212,12 @@ internal static partial class DraftActionCheck
                     var performer = leadIn.EndsWith('把') || leadIn.EndsWith('将') ? leadIn[..^1]
                         : middle.StartsWith('被') ? middle[1..] : "";
                     var offset = spanStart + span.LastIndexOf(part, StringComparison.Ordinal);
+                    if (unique && (leadIn is "把" or "将") && middle.Length == 0 && offset > 0)
+                    {
+                        var from = Math.Max(0, offset - 32);
+                        var approach = Approach().Match(draft[from..offset]);
+                        if (approach.Success) performer = approach.Groups["who"].Value;
+                    }
                     if (move.Value is not ("打开" or "推开" or "拉开" or "拽开" or "掀开" or "开启")
                         || NotCompleted().IsMatch(middle) || names.Resolve(Adverb().Replace(performer, ""), offset) != names.Resolve(who, offset))
                         return "物件在动作之前，未确认指定执行者实际打开，请补充主体和动作依据。";
