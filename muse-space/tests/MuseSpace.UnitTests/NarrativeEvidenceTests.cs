@@ -147,4 +147,83 @@ public sealed class NarrativeEvidenceTests
             [Row(Dilemma, "他们争论"), Row(Inspect, "检查过"), Row(Decide, "决定等"), Row(Inspect, "又去看")]);
         Assert.Equal(ReadingConcern.MissingLink, Assert.Single(result.Notes).Concern);
     }
+
+    private sealed record Extract(int P, string Quote, string Kind, string Actor, string Topic);
+    private sealed record Trial(string Sample, int Call, string Hash, Extract[] Events);
+
+    [Fact]
+    public void ReplayFrozenExtractions()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceReplay.json");
+        var trials = JsonSerializer.Deserialize<Trial[]>(File.ReadAllText(path), JsonSerializerOptions.Web)!;
+        var pairs = ReadPairs("Development").Concat(ReadPairs("Holdout")).ToDictionary(x => x.Id);
+        Assert.Equal(24, trials.Length);
+        var misses = new List<string>();
+        Assert.Equal(trials.Length, trials.Select(t => t.Sample).Distinct().Count());
+        Assert.Equal(Enumerable.Range(472, trials.Length), trials.Select(t => t.Call).Order());
+        foreach (var trial in trials)
+        {
+            var pair = pairs[trial.Sample[..2]];
+            bool first = trial.Sample[2] == 'f';
+            var body = pair.Opening + "\n" + (first ? pair.First : pair.Second);
+            var doc = new EvidenceDocument($"run-{trial.Call}", trial.Sample, null, body);
+            Assert.Equal(trial.Hash, doc.Version.TextHash);
+            var readings = trial.Events.Select(e => new Reading(Enum.Parse<EventKind>(e.Kind), e.Actor, e.Topic,
+                new Citation(doc.Version, e.P, e.Quote)));
+            var analysis = NarrativeEvidence.Inspect(doc, readings);
+            Assert.Null(analysis.Unverified);
+            Assert.Equal([1, 2], analysis.Timeline.Select(e => e.Span.Paragraph).Distinct());
+            string expected = first ? trial.Sample[1] switch
+            {
+                '1' or '8' => "UnsupportedClaim",
+                '2' => "SourceMismatch",
+                '3' => "Scope",
+                '4' => "MissingTransfer",
+                '6' => "MissingLink",
+                _ => ""
+            } : "";
+            var actual = string.Join(",", analysis.Notes.Select(n => n.Concern));
+            if (actual != expected) misses.Add($"{trial.Sample}: {expected} => {actual}");
+            if (trial.Sample[1] == '7')
+            {
+                var completed = analysis.Completed.Where(e => e.Reading.Topic.Contains(
+                    trial.Sample[0] == 'R' ? "签字" : "宣誓", StringComparison.Ordinal));
+                Assert.Equal(first ? 1 : 2, completed.Select(e => e.Reading.Actor).Distinct().Count());
+            }
+        }
+        Assert.Empty(misses);
+    }
+
+    [Theory]
+    [InlineData("我亲眼见到了那封信", true)]
+    [InlineData("后来进了屋，我亲眼见到了那封信", false)]
+    [InlineData("我走到桌前，亲眼看到了那封信", false)]
+    [InlineData("我看见窗外在下雨", false)]
+    public void ChangeOfSourceNeedsAnIndependentBasis(string line, bool flag)
+    {
+        var doc = new EvidenceDocument("job", "ch", null, "老韩说有信。\n" + line);
+        var result = NarrativeEvidence.Inspect(doc, [
+            new Reading(Report, "我", "信", new(doc.Version, 1, "老韩说有信")),
+            new Reading(Observe, "我", !line.Contains("雨") ? "信" : "天气", new(doc.Version, 2, line))
+        ]);
+        Assert.Null(result.Unverified);
+        Assert.Equal(flag, result.Notes.Any(n => n.Concern == ReadingConcern.SourceMismatch));
+    }
+
+    [Theory]
+    [InlineData("仅有阿宁与程明值守", "也许是值守的某个人留下的", true)]
+    [InlineData("仅有阿宁与程明值守", "也许是程明留下的", false)]
+    [InlineData("只有一扇窗开着", "大概是哪位忘了关", false)]
+    [InlineData("他们说阿宁和程明在场", "也许是谁忘了关", false)]
+    [InlineData("只有我和老赵参加例会", "谁说我不能请假", false)]
+    public void RestrictionsCanAlsoOccurInReportedSpeech(string report, string guess, bool flag)
+    {
+        var doc = new EvidenceDocument("job", "ch", null, report + "\n" + guess);
+        var result = NarrativeEvidence.Inspect(doc, [
+            new Reading(Report, "甲", "安排", new(doc.Version, 1, report)),
+            new Reading(Guess, "甲", "猜测", new(doc.Version, 2, guess))
+        ]);
+        Assert.Null(result.Unverified);
+        Assert.Equal(flag, result.Notes.Any(n => n.Concern == ReadingConcern.Scope));
+    }
 }

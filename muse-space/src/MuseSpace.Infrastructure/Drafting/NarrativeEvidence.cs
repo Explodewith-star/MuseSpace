@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
@@ -22,12 +23,23 @@ internal sealed record SceneAnalysis(
     EvidenceVersion Version, ImmutableArray<LocatedReading> Timeline, ImmutableArray<ReadingNote> Notes,
     string? Unverified)
 {
-    public const string RuleVersion = "scene-evidence-v1";
+    public const string RuleVersion = "scene-evidence-v2";
     public IEnumerable<LocatedReading> Completed => Timeline.Where(e => e.Reading.Kind == EventKind.Complete);
 }
 
-internal static class NarrativeEvidence
+internal static partial class NarrativeEvidence
 {
+    // A quotation can support more than one dimension. These cues only raise
+    // review questions, never create a member, an observed fact or an action.
+    [GeneratedRegex(@"(?:只有|仅有|唯有|仅限)[\p{IsCJKUnifiedIdeographs}]{1,6}(?:和|与|及|、)[\p{IsCJKUnifiedIdeographs}]{1,6}", RegexOptions.NonBacktracking)]
+    private static partial Regex LimitedList();
+
+    [GeneratedRegex(@"(?:可能|兴许|也许|大概|或许|没准|说不定|估计|怕是).{0,24}(?:谁|哪位|哪个人|某个人|某位)", RegexOptions.NonBacktracking)]
+    private static partial Regex UnspecifiedPerson();
+
+    [GeneratedRegex(@"^(?:我|他|她|本人)?(?:是)?(?:亲眼|亲耳|亲身|亲自)", RegexOptions.NonBacktracking)]
+    private static partial Regex PersonalAttestation();
+
     // The caller groups normalized topics. Evidence must be bound to the same
     // immutable version before comparing any states, even when only one row is bad.
     public static SceneAnalysis Inspect(EvidenceDocument document, IEnumerable<Reading> candidates,
@@ -52,6 +64,7 @@ internal static class NarrativeEvidence
 
         var notes = ImmutableArray.CreateBuilder<ReadingNote>();
         var knowledge = new Dictionary<(string Actor, string Topic), LocatedReading>();
+        var reportedLimits = new Dictionary<string, LocatedReading>();
         var groups = new Dictionary<string, LocatedReading>();
         var objects = new Dictionary<string, LocatedReading>();
         var decisions = new Dictionary<string, Choice>();
@@ -72,7 +85,27 @@ internal static class NarrativeEvidence
             switch (kind)
             {
                 case EventKind.Observe:
+                    if (knowledge.TryGetValue(key, out var prior) &&
+                        prior.Reading.Kind is EventKind.Report or EventKind.NoView &&
+                        item.Span.Paragraph - prior.Span.Paragraph <= 1 &&
+                        PersonalAttestation().IsMatch(item.Reading.Citation.Quote))
+                    {
+                        notes.Add(new(ReadingConcern.SourceMismatch, prior, item));
+                        break; // Do not promote a change of source just because the model chose Observe.
+                    }
+                    knowledge[key] = item;
+                    break;
                 case EventKind.Report:
+                    if (LimitedList().IsMatch(item.Reading.Citation.Quote))
+                        reportedLimits[actor] = item;
+                    knowledge[key] = item;
+                    break;
+                case EventKind.Guess:
+                    if (reportedLimits.TryGetValue(actor, out var restriction) &&
+                        item.Span.Paragraph - restriction.Span.Paragraph <= 1 &&
+                        UnspecifiedPerson().IsMatch(item.Reading.Citation.Quote))
+                        notes.Add(new(ReadingConcern.Scope, restriction, item));
+                    break;
                 case EventKind.NoView:
                     knowledge[key] = item;
                     break;
