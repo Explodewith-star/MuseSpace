@@ -1,0 +1,196 @@
+{
+  "Source": {
+    "TaskId": "synthetic-umbrella",
+    "ChapterId": "courtyard",
+    "Parent": null,
+    "Brief": "林梅是林杏的姐姐。明早姐妹俩要到河埠头赶一年一度的雨水集。\n花伞是林梅第一次在伞面上画自己的画拿去卖，她盼着有人肯为这笔画多掏钱。\n林杏怕买主被染花衣裳。姐妹说好了，试伞一洇色就只卖素伞。\n傍晚，伞铺里只有林梅和林杏。门外是天井，门槛边的檐下有装满水的浇花壶，铺内有空竹篓，两捆扎好的货分别是平日最好卖的素伞和花伞，篓子只能装下一捆。试验单用一把刚做好的样伞，跟整捆花伞画法一样，样伞不卖。白布平摊在天井紧靠门槛的矮凳上，用来接伞沿的水。只有淋过水看白布，才知道红颜料会不会洇出来。\n只写林梅当下能感知的事，不进妹妹内心，不插叙，不引入第三个人，不跳到次日，不额外造事故。",
+    "Contract": {
+      "Actors": [
+        "林梅",
+        "林杏"
+      ],
+      "InitiallyPresent": [
+        "林梅",
+        "林杏"
+      ],
+      "FinallyPresent": [
+        "林梅",
+        "林杏"
+      ],
+      "RequiredPoints": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "Actions": [
+        {
+          "Id": "raise",
+          "Actor": "林梅",
+          "Point": 1,
+          "Move": "Inside",
+          "After": []
+        },
+        {
+          "Id": "front",
+          "Actor": "林梅",
+          "Point": 2,
+          "Move": "Exit",
+          "After": [
+            "raise"
+          ]
+        },
+        {
+          "Id": "test",
+          "Actor": "林杏",
+          "Point": 2,
+          "Move": "Inside",
+          "After": [
+            "front"
+          ]
+        },
+        {
+          "Id": "see",
+          "Actor": "林梅",
+          "Point": 3,
+          "Move": "Outside",
+          "After": [
+            "test"
+          ]
+        },
+        {
+          "Id": "back",
+          "Actor": "林梅",
+          "Point": 4,
+          "Move": "Enter",
+          "After": [
+            "see"
+          ]
+        },
+        {
+          "Id": "settle",
+          "Actor": "林梅",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "back"
+          ]
+        },
+        {
+          "Id": "offer",
+          "Actor": "林杏",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "settle"
+          ]
+        },
+        {
+          "Id": "accept",
+          "Actor": "林梅",
+          "Point": 4,
+          "Move": "Inside",
+          "After": [
+            "offer"
+          ]
+        }
+      ],
+      "Observation": "see",
+      "Decision": "settle"
+    },
+    "Instructions": {
+      "raise": {
+        "Text": "在铺里把画着红鱼的样伞撑开。"
+      },
+      "front": {
+        "Text": "走进天井，把撑开的样伞举到白布上方。"
+      },
+      "test": {
+        "Text": "留在门槛内，从檐下拿起浇花壶，往姐姐举着的伞面浇水。"
+      },
+      "see": {
+        "Text": "看清从伞沿滴下的水在白布上留下的痕迹。"
+      },
+      "back": {
+        "Text": "把样伞留在天井，回到铺里，亲口告诉妹妹白布上是什么样。"
+      },
+      "settle": {
+        "Text": "说定明早带哪一捆货。"
+      },
+      "offer": {
+        "Text": "把姐姐选中的那一捆放进竹篓。"
+      },
+      "accept": {
+        "Text": "在铺里亲手扣好装了货的篓盖。"
+      }
+    },
+    "TargetCharacters": 800
+  },
+  "Design": {
+    "Motives": [
+      {
+        "Actor": "林梅",
+        "Want": "把亲手画的花伞拿去卖",
+        "Risk": "错过一年一次的雨水集"
+      },
+      {
+        "Actor": "林杏",
+        "Want": "不让买主穿上染了色的衣裳",
+        "Risk": "没法把素伞带去卖"
+      }
+    ],
+    "Beats": [
+      {
+        "Actions": [
+          "raise"
+        ],
+        "CompletedPoints": [
+          1
+        ]
+      },
+      {
+        "Actions": [
+          "front",
+          "test",
+          "see"
+        ],
+        "CompletedPoints": [
+          2,
+          3
+        ]
+      },
+      {
+        "Actions": [
+          "back",
+          "settle",
+          "offer",
+          "accept"
+        ],
+        "CompletedPoints": [
+          4
+        ]
+      }
+    ],
+    "Fork": {
+      "Question": {
+        "Action": "see",
+        "Observer": "林梅",
+        "Subject": "伞沿滴下的水在白布上是否留下红色"
+      },
+      "First": {
+        "Value": "red",
+        "Observation": "水迹中央出现红色。",
+        "Decision": "只带素伞。",
+        "CostBearer": "林梅",
+        "Cost": "今年集上试卖不成自己画的伞。"
+      },
+      "Second": {
+        "Value": "clean",
+        "Observation": "白布只有透明水迹，没有一丝红。",
+        "Decision": "只带花伞。",
+        "CostBearer": "林杏",
+        "Cost": "平日最好卖的那捆素伞只能留在铺里。"
+      }
+    }
+  }
+}

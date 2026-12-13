@@ -1,0 +1,169 @@
+using System.Text.Json;
+using MuseSpace.Infrastructure.Drafting;
+
+namespace MuseSpace.UnitTests;
+
+public sealed class SceneSectionsTests
+{
+    private static readonly SceneWritingInput Input = new("两人是姐妹。\n院内有口井。", [],
+        [new(10, [new("姐姐", "推门。", 1, new("go"))]),
+         new(10, [new("妹妹", "提水。", 2, new("lift", Result: "桶里有水。")),
+                  new("姐姐", "决定。", 3, new("decide", BasedOn:"lift", Decision:"洗衣。", Cost:"费时。"))])], []);
+    private static readonly string Version = SceneDisclosureLayout.Revision(Input);
+    private static readonly SceneDisclosure[] Facts = [new("两人是姐妹。", "go")];
+    private const string First = "姐妹二人站着。姐姐推门。";
+    private const string Last = "妹妹提水。姐姐决定洗衣。";
+    private int calls;
+    private int checks;
+    private readonly CancellationTokenSource cancel = new();
+
+    private Task<SectionResult> Run(string first = First, string last = Last, int min = 10, int max = 40,
+        string version = "", string? fail = null) =>
+        SceneSections.WriteAsync(Input, version == "" ? Version : version, Facts, min, max,
+            (system, prompt, _) =>
+            {
+                Assert.Equal(SceneSections.Writer, system);
+                Assert.Contains("院内有口井", prompt);
+                if (++calls == 1)
+                {
+                    Assert.Contains("两人是姐妹", prompt);
+                    Assert.DoesNotContain("提水", prompt);
+                    Assert.DoesNotContain("洗衣", prompt);
+                    Assert.DoesNotContain("费时", prompt);
+                    if (fail == "cancel-write") cancel.Cancel();
+                    return Task.FromResult(first);
+                }
+                Assert.Contains(first, prompt);
+                Assert.DoesNotContain("让读者读出", prompt);
+                Assert.Contains("桶里有水", prompt);
+                Assert.Contains("洗衣", prompt);
+                Assert.Contains("费时", prompt);
+                return Task.FromResult(last);
+            },
+            (system, prompt, _) =>
+            {
+                Assert.Equal(SceneReader.Prompt, system);
+                var initial = ++checks == 1;
+                if (!initial) Assert.DoesNotContain(First, prompt);
+                if (fail == "cancel-read") cancel.Cancel();
+                if (fail == "format") return Task.FromResult("{}");
+                string[] quotes = initial ? ["姐妹二人", "姐姐推门"] : ["妹妹提水", "姐姐决定洗衣"];
+                if (!initial && fail == "order") Array.Reverse(quotes);
+                if (!initial && fail == "stale") quotes[0] = "姐姐推门";
+                var items = quotes.Select((quote, i) => new { id="g" + i,
+                    signal=fail == "missing" && i == 0 ? "Missing" : "Shown",
+                    paragraph=1, quote, reason="模拟取证" });
+                return Task.FromResult(JsonSerializer.Serialize(new {items}));
+            }, cancel.Token);
+
+    [Theory]
+    [InlineData("red")]
+    [InlineData("clean")]
+    public async Task RealBoundInputStopsAtUnprovenOpening(string branch)
+    {
+        var story = JsonSerializer.Deserialize<SceneChoiceTests.Story>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "EvidenceUmbrella.json")),
+            new JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } })!;
+        var revision = SceneChoice.Revision(story.Source, story.Design);
+        var draft = await SceneTrial.RunBoundAsync(story.Source, story.Design,
+            [new(revision, story.Design.Fork.Question, branch, DesignStatus.Confirmed)],
+            (_, _) => Task.FromResult<ScenePlanReview?>(new ScenePlanReview(
+                PlanFinding.Supported, PlanFinding.Supported, PlanFinding.Supported, "模拟")),
+            async (input, ct) =>
+            {
+                var lines = input.Brief.Split('\n');
+                var result = await SceneSections.WriteAsync(input, SceneDisclosureLayout.Revision(input),
+                    [new(lines[0], "raise"), new(lines[1], "raise"), new(lines[2], "front")],
+                    700, 1000, (_, prompt, _) =>
+                    {
+                        calls++;
+                        Assert.Contains(lines[0], prompt);
+                        Assert.Contains(lines[1], prompt);
+                        Assert.DoesNotContain(lines[2], prompt);
+                        Assert.DoesNotContain(story.Design.Fork.First.Observation, prompt);
+                        Assert.DoesNotContain(story.Design.Fork.Second.Observation, prompt);
+                        return Task.FromResult("她看着样伞。");
+                    }, (_, _, _) => Task.FromResult("{\"items\":[]}"), ct);
+                Assert.Equal("coverage", result.Stop);
+                return result.Text ?? "";
+            });
+        Assert.Null(draft.Draft);
+        Assert.Contains("empty-draft", draft.Errors);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task OnlyReviewedPrefixIsCarriedAndJoinedOnce()
+    {
+        var result = await Run();
+        Assert.Null(result.Stop);
+        Assert.Equal(First + "\n\n" + Last, result.Text);
+        Assert.Equal(2, checks);
+        Assert.All(result.Attempts, a => Assert.True(a.Review!.Clear));
+        Assert.Equal(result.Attempts[0].Review!.Version.TextHash, result.Attempts[1].Review!.Version.Parent);
+    }
+
+    [Theory]
+    [InlineData("missing", "unmet", 1)]
+    [InlineData("format", "format", 1)]
+    [InlineData("stale", "citation:g0", 2)]
+    [InlineData("order", "unmet", 2)]
+    public async Task FailedReviewDoesNotDeliverOrContinue(string fail, string stop, int attempts)
+    {
+        var result = await Run(fail: fail);
+        Assert.Equal(stop, result.Stop);
+        Assert.Null(result.Text);
+        Assert.Equal(attempts, result.Attempts.Length);
+        Assert.Equal(attempts, calls);
+        Assert.Equal(attempts, checks);
+    }
+
+    [Theory]
+    [InlineData("cancel-read")]
+    [InlineData("cancel-write")]
+    public async Task NoNextCallAfterCancellation(string fail)
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(fail: fail));
+        Assert.Equal(1, calls);
+        Assert.Equal(fail == "cancel-read" ? 1 : 0, checks);
+    }
+
+    [Fact]
+    public async Task RejectBeforeWriting()
+    {
+        Assert.Equal("disclosure", (await Run(version: "old")).Stop);
+        Assert.Equal("limits", (await Run(min: 41)).Stop);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ReachingWordCountOnFirstBeatDoesNotFinishScene()
+    {
+        var result = await Run(first: new string('文', 700), min: 700, max: 1000);
+        Assert.Null(result.Text);
+        Assert.Equal(1, calls);
+        Assert.Equal("citation:g0", result.Stop);
+    }
+
+    [Theory]
+    [InlineData("", "empty")]
+    [InlineData(First, "repeated")]
+    [InlineData(First + Last, "repeated")]
+    [InlineData(Last, "too-short")]
+    public async Task RejectBeforeLastReview(string last, string stop)
+    {
+        var result = await Run(last: last, min: 35);
+        Assert.Null(result.Text);
+        Assert.Equal(stop, result.Stop);
+        Assert.Equal(1, checks);
+    }
+
+    [Fact]
+    public async Task NoBudgetForAnotherBeat()
+    {
+        var result = await Run(first: new string('汉', 40));
+        Assert.Equal("too-long", result.Stop);
+        Assert.Equal(1, calls);
+        Assert.Equal(0, checks);
+    }
+}
