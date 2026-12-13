@@ -72,6 +72,9 @@ public sealed class DraftPipelineContext
     /// <summary>LLM 生成的草稿正文</summary>
     public string? DraftText { get; set; }
 
+    // Not a chapter, saved draft or source for downstream facts.
+    public string? OpeningScene { get; set; }
+
     /// <summary>LLM 自我摘要（经过 Grounding 校正后的）</summary>
     public string? DraftSummary { get; set; }
 

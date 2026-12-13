@@ -24,6 +24,13 @@ public sealed partial class ChapterDraftValidationTests
     }
 
     [Theory]
+    [InlineData("小姚打开木门", "小姚说了句“小心”，转过身，打开了通往院子的木门。", "打开了通往院子的木门", null, true)]
+    [InlineData("小姚打开木门", "小姚转过身，小唐打开木门。", "打开木门", null, false)]
+    [InlineData("小姚打开木门", "小唐让小姚转过身，打开木门。", "打开木门", null, false)]
+    [InlineData("小姚打开木门", "小姚看了一眼木门。小唐打开了门。", "小唐打开了门", null, false)]
+    [InlineData("小姚打开木门", "小唐听到小姚喊声后打开木门。", "小唐听到小姚喊声后打开木门", null, false)]
+    [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏转了半圈，停住不动了。她俯身握住茶盏。", "小姚没接住茶盏", "她俯身握住茶盏", false)]
+    [InlineData("小姚第一次伸手没接住茶盏，第二次接住了茶盏", "小姚没接住茶盏。茶盏还没停住，她俯身接住了茶盏。", "小姚没接住茶盏", "她俯身接住了茶盏", true)]
     [InlineData("小姚打开木门", "小唐出去了。他推开木门。", "他推开木门", null, false)]
     [InlineData("小姚打开木门", "小唐走到门口，拉开门闩，木门朝外推开，人跨出去。", "拉开门闩，木门朝外推开，人跨出去", null, false)]
     [InlineData("小姚打开木门", "木门上了锁。小姚打开了门。", "小姚打开了门", null, false)]
@@ -162,6 +169,67 @@ public sealed partial class ChapterDraftValidationTests
             Assert.Contains("仅用于查找",client.Prompts[1]);
             Assert.Equal(!recovered,result.ReviewUnavailable);
         }
+    }
+
+    private static ScenePlanStep CreatePairStep(ScriptedClient client) => new(new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["Drafting:ScenePlan"] = "true",
+            ["Drafting:ScenePair"] = "true" }).Build(), client, new TestTokenCount());
+
+    private const string OpeningJson = """{"motive":"找人","price":"错过末班车","scene_text":"阿青打开木门。她低头看了看手上那张刚买的车票。"}""";
+
+    [Fact]
+    public async Task ScenePairCarriesProseButDoesNotPublishHalfADraft()
+    {
+        var ctx = Sample();
+        ctx.DraftText = null;
+        ctx.RenderedUserPrompt = "写手模板";
+        ctx.RenderedSystemPrompt = "写作";
+        var client = new ScriptedClient(OpeningJson, """{"scene_text":"她把票塞到弟弟手里。","summary":"阿青让出车票。"}""");
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx,default));
+        Assert.Null(ctx.DraftText);
+        Assert.True(await new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Equal(2, client.Prompts.Count);
+        Assert.All(client.Prompts, p => { Assert.Contains("可公开背景",p); Assert.DoesNotContain("绝密线索",p); });
+        Assert.Contains("那张刚买的车票",client.Prompts.Last());
+        Assert.Equal("阿青打开木门。她低头看了看手上那张刚买的车票。\n\n她把票塞到弟弟手里。",ctx.DraftText);
+        Assert.Equal(ctx.DraftText,ctx.Trace!.OriginalDraft);
+        Assert.Equal("阿青让出车票。",ctx.DraftSummary);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"scene_text":"阿青打开木门。她低头看了看手上那张刚买的车票。"}""")]
+    [InlineData("""{"scene_text":""}""")]
+    public async Task ScenePairRejectsMalformedOrRepeatedContinuation(string reply)
+    {
+        var ctx = Sample();
+        ctx.DraftText = null;
+        ctx.RenderedUserPrompt = "允许";
+        ctx.RenderedSystemPrompt = "写作";
+        var client = new ScriptedClient(OpeningJson, reply);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx, default));
+        Assert.False(await new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Null(ctx.DraftText);
+    }
+
+    [Fact]
+    public async Task ScenePairReservesLiteralEndingAndRejectsBrokenOpening()
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original,
+            MustIncludePoints = ["阿青打开木门", "【章末逐字】天亮了。"] };
+        ctx.RenderedSystemPrompt = "写作";
+        ctx.RenderedUserPrompt = "允许";
+        var client = new ScriptedClient(OpeningJson);
+        Assert.True(await CreatePairStep(client).ExecuteAsync(ctx, default));
+        Assert.DoesNotContain("天亮了",Assert.Single(client.Prompts));
+        Assert.Contains("天亮了",ctx.RenderedUserPrompt);
+
+        var bad = Sample();
+        var invalid = new ScriptedClient("""{"price":"无","motive":"无"}""");
+        Assert.False(await CreatePairStep(invalid).ExecuteAsync(bad,default));
+        Assert.Equal("SCENE_PLAN_INVALID",bad.FailureCode);
+        Assert.Null(bad.OpeningScene);
     }
 
     private sealed class TestTokenCount : MuseSpace.Application.Abstractions.Llm.ITokenCounter

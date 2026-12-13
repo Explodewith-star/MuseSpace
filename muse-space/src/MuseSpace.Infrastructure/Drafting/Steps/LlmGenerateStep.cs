@@ -69,7 +69,13 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
             return false;
         }
 
-        var (sceneText, summary) = TryExtractDraftOutput(result.Content);
+        var (sceneText, summary) = TryExtractDraftOutput(result.Content, context.OpeningScene is not null);
+        if (context.OpeningScene is { } first && sceneText is not null)
+        {
+            var second = sceneText.Trim();
+            sceneText = second.Contains(first, StringComparison.Ordinal) || first.EndsWith(second, StringComparison.Ordinal)
+                ? null : first + "\n\n" + second;
+        }
         if (sceneText is null)
         {
             context.ShouldAbort = true;
@@ -91,12 +97,12 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
 
     // Accept bare prose from legacy writers. Never treat a broken envelope (including
     // summary and character metadata) as a chapter or feed it into review and repair.
-    private static (string? SceneText, string? Summary) TryExtractDraftOutput(string rawOutput)
+    private static (string? SceneText, string? Summary) TryExtractDraftOutput(string rawOutput, bool requireJson)
     {
         var json = StripMarkdownCodeFence(rawOutput);
         var fenced = rawOutput.TrimStart().StartsWith("```json", StringComparison.OrdinalIgnoreCase)
             || rawOutput.TrimStart().StartsWith("~~~json", StringComparison.OrdinalIgnoreCase);
-        if (!fenced && !json.StartsWith('{') && !json.StartsWith("[{", StringComparison.Ordinal)
+        if (!requireJson && !fenced && !json.StartsWith('{') && !json.StartsWith("[{", StringComparison.Ordinal)
             && !json.Contains("\"scene_text\"", StringComparison.Ordinal))
             return (rawOutput, null);
 

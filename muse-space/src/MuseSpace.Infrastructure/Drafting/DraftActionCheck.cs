@@ -23,6 +23,13 @@ internal static partial class DraftActionCheck
     [GeneratedRegex(@"(?:拾|捡|拣)(?:了)?(?:起|回)|(?:重新|再次|再|又)[^。！？\n]{0,12}(?:抛|扔|投出)")]
     private static partial Regex Relaunch();
 
+    [GeneratedRegex(@"(?<!没)(?<!没有)(?<!不)(?<!未)(?<!没能)(?:停住不动|停稳了|静止不动|落地不动)")]
+    private static partial Regex AtRest();
+
+    // Recover only an unbroken clause chain with a named speaker. Never search across sentences.
+    [GeneratedRegex(@"(?:^|[。！？\n])(?<who>[\p{IsCJKUnifiedIdeographs}]{2,4}?)说了?句?“[^“”\n]{1,20}”，(?:转过身|转身|回头|起身|伸手)，$")]
+    private static partial Regex SpeakerAction();
+
     [GeneratedRegex(@"(?:修理|维修|修补|修缮|修复|修[车船桥门窗]|擦拭|清洗|检查|收起|放下)")]
     private static partial Regex Maintenance();
 
@@ -71,8 +78,8 @@ internal static partial class DraftActionCheck
                 var from = draft.IndexOf(quotes[0], StringComparison.Ordinal);
                 var to = draft.IndexOf(quotes[1], from + quotes[0].Length, StringComparison.Ordinal);
                 var eventText = draft[from..(to + quotes[1].Length)];
-                if (Relaunch().IsMatch(eventText))
-                    return "两次尝试之间有拾取或重新抛出，请核对是否仍在同一运动过程中。";
+                if (Relaunch().IsMatch(eventText) || AtRest().IsMatch(eventText[..(to - from)]))
+                    return "两次尝试之间有停稳、拾取或重新抛出，请核对是否仍在同一运动过程中。";
             }
             var last = WithLead(draft, quotes[^1]);
             var action = last.LastIndexOf(verb, StringComparison.Ordinal);
@@ -121,7 +128,7 @@ internal static partial class DraftActionCheck
         return null;
     }
 
-    [GeneratedRegex(@"(?:轻轻|缓缓|悄悄|慢慢|用力|突然|终于|随即|再次|已经|已|又|才|就|便|也|正)$")]
+    [GeneratedRegex(@"(?:重新|真的|轻轻|缓缓|悄悄|慢慢|用力|突然|终于|随即|再次|已经|已|又|才|就|便|也|正)$")]
     private static partial Regex Adverb();
 
     [GeneratedRegex(@"^(?<actor>[\p{IsCJKUnifiedIdeographs}]{2,4}?)(?:替|帮|代替)[\p{IsCJKUnifiedIdeographs}]{2,4}$")]
@@ -234,11 +241,13 @@ internal static partial class DraftActionCheck
                 var before = draft[Math.Max(0, at - 16)..at];
                 var previous = PreviousSubject().Match(before);
                 if (previous.Success) subject = previous.Groups["who"].Value;
+                else if (opening && SpeakerAction().Match(draft[Math.Max(0, at - 48)..at]) is { Success: true } speaker)
+                    subject = speaker.Groups["who"].Value;
             }
             if (OnBehalfOf().Match(subject) is { Success: true } delegation)
                 subject = delegation.Groups["actor"].Value;
             var same = names.Resolve(who, at) == names.Resolve(subject, at);
-            if (opening && !same && !subject.Contains(who, StringComparison.Ordinal))
+            if (opening && !same && !subject.EndsWith(who, StringComparison.Ordinal))
                 return "开启动作缺少指定主体的明确依据，请补引姓名或已确认的别名。";
             if (!same && (subject.StartsWith(who + "的", StringComparison.Ordinal)
                 || (subject.Length is >= 2 and <= 6 && who.Length >= 2 && !subject.Contains(who, StringComparison.Ordinal)
