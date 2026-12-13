@@ -22,6 +22,19 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
         _logger = logger;
     }
 
+    // A missing event has no replacement span. Even for a contradiction, a shared
+    // noun or a repeated action is not evidence that both readers meant the same line.
+    private static bool SameSpan(string paragraph, string evidence, string text, string point)
+    {
+        static string WithoutStop(string value) => value.Trim().TrimEnd('。', '！', '？', '，', '；', '.', '!', '?', ',', ';');
+        var span = WithoutStop(paragraph);
+        if (span.Length < 2 || !span.Equals(WithoutStop(evidence), StringComparison.Ordinal)) return false;
+        if (AuthorRequirement.RequiredAlias(point) is { } alias && !span.Contains(alias, StringComparison.Ordinal))
+            return false;
+        var start = text.IndexOf(span, StringComparison.Ordinal);
+        return start >= 0 && start == text.LastIndexOf(span, StringComparison.Ordinal);
+    }
+
     public bool ShouldExecute(DraftPipelineContext context)
         => !string.IsNullOrWhiteSpace(context.DraftText) && context.Contract is not null;
 
@@ -60,8 +73,9 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             {
                 // The original whole-chapter reviewer and paragraph reader must cite the same action.
                 var located = review.Issues.Where(i => i.Kind == "conflict" && verdict.MustIncludeChecks.Any(p =>
-                    p.Index == i.Point && p.Met == false && p.EvidenceFound && p.EvidenceExcerpts?.Any(q =>
-                        q.Length >= 2 && (q.Contains(i.Quote, StringComparison.Ordinal) || i.Quote.Contains(q, StringComparison.Ordinal))) == true)).ToArray();
+                    p.Index == i.Point && p.Met == false && p.Finding == "contradicted" && p.EvidenceFound &&
+                    p.EvidenceExcerpts?.Any(q => SameSpan(i.Quote, q, context.DraftText!,
+                        context.Contract!.MustIncludePoints[i.Point - 1])) == true)).ToArray();
                 if (located.Length == 0 || !verdict.RepairIndexes().ToHashSet().SetEquals(located.Select(i => i.Point)))
                 {
                     context.ShouldAbort = context.RequiresReview = true;

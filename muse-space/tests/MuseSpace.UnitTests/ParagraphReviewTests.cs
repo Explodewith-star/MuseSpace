@@ -74,6 +74,37 @@ public sealed partial class ChapterDraftValidationTests
         Assert.Equal(TestChapter.Replace(WrongActor, RightActor), DraftRepairPatch.Apply(TestChapter, ActorPatch, scope).Text);
     }
 
+    [Theory]
+    [InlineData("missing", "阿远推开木门。", "阿远推开木门。")]
+    [InlineData("contradicted", "阿远推开木门。", "木门")]
+    [InlineData("contradicted", "木门", "阿远推开木门。")]
+    public async Task ParagraphReviewRejectsMissingOrPartialRepairAnchors(string finding, string paragraph, string whole)
+    {
+        var ctx = Sample();
+        var client = new ScriptedClient(Conflict.Replace(WrongActor, paragraph),
+            ReviewForFirstPoint(JsonSerializer.Serialize(new[] { whole })).Replace("supported", finding));
+        Assert.True(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        Assert.False(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.True(ctx.ShouldAbort);
+        Assert.Equal(TestChapter, ctx.DraftText);
+        Assert.Equal(2, client.Prompts.Count);
+    }
+
+    [Fact]
+    public async Task ParagraphReviewRejectsUnrelatedSentenceAsAliasConflict()
+    {
+        var ctx = Sample();
+        ctx.Contract = new ChapterContract { GenerationMode = Domain.Enums.GenerationMode.Original, MustIncludePoints = ["阿远又名阿松"] };
+        var client = new ScriptedClient(Conflict,
+            ReviewForFirstPoint("""["阿远推开木门。"]""").Replace("supported", "contradicted"));
+        var judge = new SemanticJudge(client, NullLogger<SemanticJudge>.Instance);
+        Assert.True(await new ParagraphReviewStep(Flags(), client).ExecuteAsync(ctx, default));
+        Assert.False(await new SemanticJudgeStep(judge, NullLogger<SemanticJudgeStep>.Instance).ExecuteAsync(ctx, default));
+        Assert.Equal("VALIDATION_REJECTED", ctx.FailureCode);
+        Assert.Equal(TestChapter, ctx.DraftText);
+    }
+
     private static DraftPipelineContext Sample() => new()
     {
         DraftText = TestChapter,
@@ -108,12 +139,13 @@ public sealed partial class ChapterDraftValidationTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task ParagraphReviewRepairMustSurviveBothChecks(bool correct, bool clean)
+    [InlineData(true, true, "阿远推开木门。")]
+    [InlineData(true, true, "阿远推开木门")]
+    [InlineData(false, true, "阿远推开木门。")]
+    [InlineData(true, false, "阿远推开木门。")]
+    public async Task ParagraphReviewRepairMustSurviveBothChecks(bool correct, bool clean, string evidence)
     {
-        var negative = ReviewForFirstPoint("""["阿远推开木门。"]""").Replace("supported", "contradicted");
+        var negative = ReviewForFirstPoint(JsonSerializer.Serialize(new[] { evidence })).Replace("supported", "contradicted");
         var positive = ReviewForFirstPoint("""["阿青推开木门。"]""");
         var ctx = Sample();
         var client = new ScriptedClient(Conflict, negative,
