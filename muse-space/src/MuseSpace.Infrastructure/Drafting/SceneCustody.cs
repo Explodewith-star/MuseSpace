@@ -14,7 +14,7 @@ internal sealed record CustodyCheck(string? Problem, Citation? At, ImmutableArra
 
 internal static class SceneCustody
 {
-    private sealed record Extract(int Line, CustodyKind Kind, string Actor, string? Part = null);
+    private sealed record Extract(int Line, CustodyKind Kind, string Actor);
     private sealed record Response(Extract[] Events);
     private static readonly JsonSerializerOptions Format = new(SceneReader.Format)
     {
@@ -38,9 +38,9 @@ internal static class SceneCustody
         kind 只用 Mention（只看、提及、未做），Touch（仅碰到），Take（从无人持有处拿起），Put（持有人放下），
         Offer（递出），Accept（对方实际接住），NoReceipt（接收方未接），Withdraw（递出方收回），Unclear（不确定）。
         actor 为动作执行者，取名单原名。仅 Mention 和 Unclear 可以为空。line 为 L 后的整数。
-        一行只有一个相关事件时不写 part。若同一行有多个相继发生的事件，按动作拆成连续片段，
-        各写一条，line 相同，每条加 part 字段，逐字复制自己那一段。把这一行所有 part 顺次拼起来必须正好是
-        去掉编号的该行原文，包括标点和不相关的前后文字，不能改、漏、重复。无法区分用 Unclear。
+        每个 L 是定位片段，同一句可能分为多行。按整句语气判断，换行本身不表示发生了动作。
+        每行至多一项，相关动作不能区分时填 Unclear。未递出不能算 Offer 或 NoReceipt，
+        只有已递出而接收方没接才是 NoReceipt。对没有发生的动作仅记 Mention。
         只返回 JSON 对象 {"events":[{"line":1,"kind":"Mention","actor":""}]}，无证据时返回空数组。
         """;
 
@@ -132,6 +132,38 @@ internal static class SceneCustody
         }
     }
 
+    // Candidate offsets only: neither the item nor a verb is proof of an event.
+    // Retain the entire sentence context, including negations and punctuation.
+    private static IEnumerable<Segment> ActionSegments(Segment segment, string item)
+    {
+        var value = segment.Text;
+        int at = value.IndexOf(item, StringComparison.Ordinal);
+        if (at < 0 || value.IndexOfAny(['“', '”', '「', '」', '"']) >= 0)
+        {
+            yield return segment;
+            yield break;
+        }
+
+        int boundary = at + item.Length;
+        if (boundary == value.Length || !StartsTransfer(value.AsSpan(boundary)))
+        {
+            int pause = value.AsSpan(boundary).IndexOfAny("，；,;");
+            boundary = pause < 0 ? value.Length : boundary + pause + 1;
+        }
+        if (value.Length - boundary < 2 || string.IsNullOrWhiteSpace(value[boundary..]))
+        {
+            yield return segment;
+            yield break;
+        }
+        yield return segment with { Text = value[..boundary] };
+        yield return segment with { Text = value[boundary..] };
+
+        static bool StartsTransfer(ReadOnlySpan<char> suffix) =>
+            suffix.StartsWith("递", StringComparison.Ordinal) ||
+            suffix.StartsWith("交给", StringComparison.Ordinal) ||
+            suffix.StartsWith("转交", StringComparison.Ordinal);
+    }
+
     private static async Task<CustodyCheck> ExtractAsync(EvidenceDocument document, string text,
         ReaderGoal goal, Func<string, string, CancellationToken, Task<string>> ask, CancellationToken cancellation)
     {
@@ -140,7 +172,8 @@ internal static class SceneCustody
         var item = goal.TransferItem!;
 
         if (text.Length > 32000) return Invalid("handoff-source");
-        var lines = Segments(text, item, spec).ToArray();
+        var segments = Segments(text, item, spec);
+        var lines = spec.ActionParts ? segments.SelectMany(s => ActionSegments(s, item)).ToArray() : segments.ToArray();
         var input = new StringBuilder(JsonSerializer.Serialize(new { item, spec.Actors }, Format));
         var required = new HashSet<int>();
         for (var i = 0; i < lines.Length; i++)
@@ -169,47 +202,23 @@ internal static class SceneCustody
         catch (JsonException) { return Invalid("handoff-format"); }
         if (response is null) return Invalid("handoff-format");
 
-        var events = ImmutableArray.CreateBuilder<CustodyEvent>();
         int last = 0;
-        for (int i = 0; i < response.Events.Length;)
+        var events = ImmutableArray.CreateBuilder<CustodyEvent>();
+        foreach (var row in response.Events)
         {
-            var first = response.Events[i];
-            if (first is null || first.Line <= last || first.Line > lines.Length) return Invalid("handoff-event");
-            var line = lines[first.Line - 1];
-            int end = i + 1;
-            while (end < response.Events.Length && response.Events[end]?.Line == first.Line) end++;
-            var split = end - i > 1;
-            if (split && !spec.ActionParts) return Invalid("handoff-event");
-
-            // No partial evidence can omit a qualifier, reuse one location or
-            // drift into another occurrence in the paragraph.
-            if (!document.TryBind(new(document.Version, line.Paragraph, line.Text), out var whole))
-                return Invalid("handoff-citation");
-            int offset = 0;
-            for (; i < end; i++)
-            {
-                var row = response.Events[i];
-                if ((!spec.ActionParts && row.Part is not null) ||
-                    (row.Kind == CustodyKind.NoReceipt && spec.ApprovedEdit is null) ||
-                    !(spec.Actors.Contains(row.Actor) ||
-                      (row.Actor == "" && row.Kind is CustodyKind.Mention or CustodyKind.Unclear)))
-                    return Invalid("handoff-event");
-                if (line.Lead is not null && row.Kind is not (CustodyKind.Mention or CustodyKind.Unclear)
-                    && line.Lead != row.Actor) return Invalid("handoff-actor");
-
-                var quote = row.Part ?? line.Text;
-                if ((split && (row.Part is null || quote.Trim().Length < 2)) ||
-                    !line.Text.AsSpan(offset).StartsWith(quote, StringComparison.Ordinal))
-                    return Invalid("handoff-part");
-                var citation = new Citation(document.Version, line.Paragraph, quote);
-                if (!document.TryBind(citation, out var bound) || bound.Start != whole.Start + offset)
-                    return Invalid("handoff-citation");
-                events.Add(new(row.Kind, row.Actor, citation));
-                offset += quote.Length;
-            }
-            if (offset != line.Text.Length) return Invalid("handoff-part");
-            required.Remove(first.Line);
-            last = first.Line;
+            if (row is null || row.Line <= last || row.Line > lines.Length ||
+                (row.Kind == CustodyKind.NoReceipt && spec.ApprovedEdit is null) ||
+                !(spec.Actors.Contains(row.Actor) ||
+                  (row.Actor == "" && row.Kind is CustodyKind.Mention or CustodyKind.Unclear)))
+                return Invalid("handoff-event");
+            var line = lines[row.Line - 1];
+            if (line.Lead is not null && row.Kind is not (CustodyKind.Mention or CustodyKind.Unclear)
+                && line.Lead != row.Actor) return Invalid("handoff-actor");
+            var citation = new Citation(document.Version, line.Paragraph, line.Text);
+            if (!document.TryBind(citation, out _)) return Invalid("handoff-citation");
+            required.Remove(row.Line);
+            events.Add(new(row.Kind, row.Actor, citation));
+            last = row.Line;
         }
         if (required.Count != 0) return Invalid("handoff-coverage");
         return new(null, null, events.ToImmutable());

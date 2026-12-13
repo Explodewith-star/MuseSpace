@@ -8,7 +8,7 @@ public sealed class HandoffPairTests
     private const string Begin = "姜平把木鱼搁在桌上。";
     private const string Report = "姚星报完数。";
     private const string Take = "姚星拿起了木鱼。";
-    private const string Wait = "姚星摸了摸木鱼，又把手缩了回去。";
+    private const string Wait = "姚星缩回了碰到木鱼的手。";
     private const string Middle = "“今天换我来。”";
     private const string End = "姜平点点头。";
     private const string Done = "姜平点点头。姜平拿起木鱼。姜平递出木鱼。姚星接过了木鱼。";
@@ -228,36 +228,33 @@ public sealed class HandoffPairTests
         }
     }
 
-    private static string Parts(string? one, string? two) => JsonSerializer.Serialize(new
-    {
-        events = new object[]
-        {
-            new { line = 1, kind = "Put", actor = "姜平" },
-            new { line = 3, kind = "Touch", actor = "姚星" },
-            new { line = 5, kind = "Take", actor = "姜平", part = one },
-            new { line = 5, kind = "Offer", actor = "姜平", part = two },
-            new { line = 6, kind = "Accept", actor = "姚星" },
-            new { line = 7, kind = "Put", actor = "姚星" }
-        }
-    });
+    private const string Chain = "姜平点点头，拿起木鱼递给姚星。姚星接住了。";
 
-    private static async Task<ScenePreview> CheckParts(string? first, string? second)
+    private static async Task<ScenePreview> CheckSegments(string events, string handoff = Chain)
     {
         var audit = await Read();
-        var patch = Patch(("earlier", Wait), ("handoff", "姜平点点头，拿起木鱼递给姚星。姚星接住了。"));
+        var patch = Patch(("earlier", Wait), ("handoff", handoff));
         return await SceneRevision.PreviewPairAsync(audit.Version, Original, audit, Pair(Original),
-            (_, _, _) => Task.FromResult(patch), (s, _, _) =>
+            (_, _, _) => Task.FromResult(patch), (s, u, _) =>
             {
                 if (s == SceneReader.Prompt) return Task.FromResult(Prior);
                 Assert.Equal(SceneCustody.ActionPrompt, s);
-                return Task.FromResult(Parts(first, second));
+                var parts = u.Split('\n').Skip(1).Select(l => l[(l.IndexOf(' ') + 1)..]);
+                Assert.Equal(Begin + Report + Wait + Middle + handoff + Tail, string.Concat(parts));
+                return Task.FromResult(events);
             });
     }
 
-    [Fact]
-    public async Task ContiguousActionPartsAreBoundToSeparateSpansOfTheNewVersion()
+    [Theory]
+    [InlineData(Chain)]
+    [InlineData("姜平点点头，拿起木鱼，递给姚星。姚星接住了。")]
+    [InlineData("姜平拿起木鱼交给姚星。姚星接住了。")]
+    [InlineData("姜平拿起木鱼转交姚星。姚星接住了。")]
+    [InlineData("姜平拿起木鱼；一转身递了出去。姚星接住了。")]
+    public async Task ActionSegmentsKeepTheirPositionsAndExactText(string changed)
     {
-        var result = await CheckParts("姜平点点头，拿起木鱼", "递给姚星。");
+        var result = await CheckSegments(Evidence((1, "Put", "姜平"), (3, "Touch", "姚星"),
+            (5, "Take", "姜平"), (6, "Offer", "姜平"), (7, "Accept", "姚星"), (8, "Put", "姚星")), changed);
         Assert.Null(result.Error);
         var audit = result.Recheck!;
         var doc = new EvidenceDocument("t", "chapter", audit.Version.Parent, result.Text!);
@@ -265,31 +262,48 @@ public sealed class HandoffPairTests
         Assert.True(doc.TryBind(actions[2].Evidence, out var take));
         Assert.True(doc.TryBind(actions[3].Evidence, out var offer));
         Assert.Equal(take.Start + take.Length, offer.Start);
-        Assert.Equal(CustodyKind.Take, actions[2].Kind);
-        Assert.Equal(CustodyKind.Offer, actions[3].Kind);
+        Assert.Equal(changed, actions[2].Evidence.Quote + actions[3].Evidence.Quote + actions[4].Evidence.Quote);
     }
 
     [Theory]
-    [InlineData(null, null)]
-    [InlineData("姜平点点头，拿起木鱼", null)]
-    [InlineData("姜平点点头，拿起木鱼", "木鱼递给姚星。")]
-    [InlineData("姜平点点头，拿起木鱼", "递给姚星")]
-    [InlineData("递给姚星。", "姜平点点头，拿起木鱼")]
-    [InlineData("姜平点点头，拿起木鱼", "递给旁人。")]
-    [InlineData("姜平点点头，拿起木鱼", "姜平点点头，拿起木鱼")]
-    [InlineData("拿起木鱼", "递给姚星。")]
-    [InlineData("", "姜平点点头，拿起木鱼递给姚星。")]
-    public async Task RejectIncompleteOrOverlappingPartitions(string? first, string? second)
+    [InlineData(5, 5)]
+    [InlineData(6, 5)]
+    [InlineData(5, 99)]
+    [InlineData(5, 7)]
+    [InlineData(0, 6)]
+    public async Task RejectInventedRepeatedOrOutOfOrderLocations(int take, int offer)
     {
-        var result = await CheckParts(first, second);
+        var result = await CheckSegments(Evidence((1, "Put", "姜平"), (3, "Touch", "姚星"),
+            (take, "Take", "姜平"), (offer, "Offer", "姜平"), (7, "Accept", "姚星"), (8, "Put", "姚星")));
         Assert.Null(result.Text);
-        Assert.Equal("handoff-part", result.Recheck!.Error);
+        Assert.Equal("handoff-event", result.Recheck!.Error);
     }
 
     [Fact]
-    public async Task SingleSentenceModeDoesNotAcceptPartitionedEvidence()
+    public async Task TouchAndWithdrawalOfTheHandDoNotMoveTheItem()
     {
-        var result = await Read(Original, Parts("姜平", "点点头。"));
-        Assert.Equal("handoff-event", result.Error);
+        const string earlier = "姚星摸了摸木鱼，又把手缩了回去。";
+        var audit = await Read();
+        var result = await SceneRevision.PreviewPairAsync(audit.Version, Original, audit, Pair(Original),
+            (_, _, _) => Task.FromResult(Patch(("earlier", earlier), ("handoff", Done))),
+            (s, u, _) =>
+            {
+                if (s == SceneReader.Prompt) return Task.FromResult(Prior);
+                Assert.Contains("L3 姚星摸了摸木鱼，\nL4 又把手缩了回去。", u);
+                return Task.FromResult(Evidence((1, "Put", "姜平"), (3, "Touch", "姚星"),
+                    (4, "Mention", "姚星"), (7, "Take", "姜平"), (8, "Offer", "姜平"),
+                    (9, "Accept", "姚星"), (10, "Put", "姚星")));
+            });
+        Assert.Equal(Begin + Report + earlier + Middle + Done + Tail, result.Text);
+    }
+
+    [Fact]
+    public async Task NewBoundaryIsNotProofOfAnOffer()
+    {
+        var result = await CheckSegments(Evidence((1, "Put", "姜平"), (3, "Touch", "姚星"),
+            (5, "Take", "姜平"), (6, "Mention", "姜平"), (7, "Mention", "姚星"), (8, "Put", "姚星")),
+            "姜平拿起木鱼，没有递给姚星。姚星等着。");
+        Assert.Null(result.Text);
+        Assert.Equal("handoff-state", result.Recheck!.Error);
     }
 }
