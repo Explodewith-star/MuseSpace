@@ -13,6 +13,7 @@ internal sealed record ScenePreview(string? Text, ReaderAudit? Recheck, string? 
 internal static class SceneRevision
 {
     private sealed record Edit(string Id, string After);
+    private sealed record Target(string Id, string Description, Citation Anchor, EvidenceSpan Span);
     private sealed record Response(Edit[] Edits);
 
     internal const string Prompt = """
@@ -66,25 +67,54 @@ internal static class SceneRevision
             && !before.TrimEnd().EndsWith(ending, StringComparison.Ordinal);
     }
 
-    public static async Task<ScenePreview> PreviewAsync(EvidenceVersion current, string text, ReaderAudit audit,
+    public static Task<ScenePreview> PreviewAsync(EvidenceVersion current, string text, ReaderAudit audit,
         Func<string, string, CancellationToken, Task<string>> edit,
         Func<string, string, CancellationToken, Task<string>> review,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default) =>
+        PreviewCoreAsync(current, text, audit, null, edit, review, cancellation);
+
+    public static Task<ScenePreview> PreviewPairAsync(EvidenceVersion current, string text, ReaderAudit audit,
+        HandoffPair pair, Func<string, string, CancellationToken, Task<string>> edit,
+        Func<string, string, CancellationToken, Task<string>> review, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(pair);
+        return PreviewCoreAsync(current, text, audit, pair, edit, review, cancellation);
+    }
+
+    private static async Task<ScenePreview> PreviewCoreAsync(EvidenceVersion current, string text, ReaderAudit audit,
+        HandoffPair? pair, Func<string, string, CancellationToken, Task<string>> edit,
+        Func<string, string, CancellationToken, Task<string>> review, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         ScenePreview Stop(string reason) => new(null, null, reason);
         if (audit.Version != current || current.TextHash != ChapterStoryText.Fingerprint(text) ||
             audit.Error is not null || audit.Findings.IsDefaultOrEmpty || audit.Clear) return Stop("ineligible");
 
-        // Do not forward reviewer rationales or hidden goals. A blocked dependent action
-        // is checked again after the earlier action is fixed, never edited speculatively.
-        var targets = audit.Findings.Where(f => f.Issue is not (null or "prerequisite")).ToArray();
-        if (targets.Length is < 1 or > 6 || targets.Any(f => f.Issue != "unmet" ||
-                f.Goal.Rule is not (ReaderRule.Action or ReaderRule.Convey))) return Stop("manual-review");
-        var bounded = audit.Findings.FirstOrDefault(f => f.Goal.Handoff?.ApprovedEdit is not null);
-        if (bounded is not null && (targets.Length != 1 || targets[0] != bounded ||
-            bounded.Anchor != bounded.Goal.Handoff!.ApprovedEdit)) return Stop("handoff-scope");
         var document = new EvidenceDocument(current.Task, current.Chapter, current.Parent, text);
+        Target[] targets;
+        if (pair is not null)
+        {
+            if (!pair.TryLocate(document, text, audit, out var earlier)) return Stop("pair-scope");
+            var last = audit.Findings[^1];
+            var spec = last.Goal.Handoff!;
+            var item = last.Goal.TransferItem;
+            targets = [
+                new("earlier", $"让{spec.To}只看或碰{item}，不拿走。保留物件名称。", pair.EarlierTake, earlier),
+                new("handoff", $"在此处写出{spec.From}拿起{item}、递出、{spec.To}接住。保留原句其他必要行为。{last.Goal.Description}",
+                    pair.Handoff, last.Span)];
+        }
+        else
+        {
+            // Do not forward reviewer rationales or hidden goals.
+            var open = audit.Findings.Where(f => f.Issue is not (null or "prerequisite")).ToArray();
+            if (open.Length is < 1 or > 6 || open.Any(f => f.Issue != "unmet" ||
+                    f.Goal.Rule is not (ReaderRule.Action or ReaderRule.Convey))) return Stop("manual-review");
+            var bounded = audit.Findings.FirstOrDefault(f => f.Goal.Handoff?.ApprovedEdit is not null);
+            if (bounded is not null && (open.Length != 1 || open[0] != bounded ||
+                bounded.Anchor != bounded.Goal.Handoff!.ApprovedEdit)) return Stop("handoff-scope");
+            if (open.Any(f => HandoffNeedsContext(text, f, audit))) return Stop("handoff-context");
+            targets = [.. open.Select(f => new Target(f.Goal.Id, f.Goal.Description, f.Anchor, f.Span))];
+        }
         var end = 0;
         foreach (var item in targets.OrderBy(t => t.Span.Start))
         {
@@ -92,12 +122,11 @@ internal static class SceneRevision
             if (!document.TryBind(item.Anchor, out var span) || item.Span != span || span.Start < end ||
                 text.IndexOf(quote, StringComparison.Ordinal) != text.LastIndexOf(quote, StringComparison.Ordinal))
                 return Stop("anchor");
-            if (HandoffNeedsContext(text, item, audit)) return Stop("handoff-context");
             end = span.Start + span.Length;
         }
 
         var lines = SceneReader.Lines(text);
-        var instructions = targets.Select(f => new { f.Goal.Id, f.Goal.Description, f.Anchor.Paragraph,
+        var instructions = targets.Select(f => new { f.Id, f.Description, f.Anchor.Paragraph,
             Before = f.Anchor.Quote });
         var input = JsonSerializer.Serialize(instructions, SceneReader.Format) +
             "\n完整正文\n" + SceneReader.Numbered(lines);
@@ -108,18 +137,18 @@ internal static class SceneRevision
         Response? response;
         try { response = JsonSerializer.Deserialize<Response>(SceneReader.Unwrap(json), SceneReader.Format); }
         catch (JsonException) { return Stop("format"); }
-        var pending = targets.ToDictionary(t => t.Goal.Id, StringComparer.Ordinal);
+        var pending = targets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         if (response is null || response.Edits.Length != targets.Length ||
             response.Edits.Any(e => e is null || !pending.Remove(e.Id) || e.After.Length is < 2 or > 180 ||
                 e.After.IndexOfAny(['\r', '\n', '\u0085', '\u2028', '\u2029']) >= 0)) return Stop("edits");
 
-        if (response.Edits.Any(e => CopiesContext(text, targets.Single(t => t.Goal.Id == e.Id).Span, e.After)))
+        if (response.Edits.Any(e => CopiesContext(text, targets.Single(t => t.Id == e.Id).Span, e.After)))
             return Stop("copied-context");
-        if (response.Edits.Any(e => EchoesNextLine(text, targets.Single(t => t.Goal.Id == e.Id).Span, e.After)))
+        if (response.Edits.Any(e => EchoesNextLine(text, targets.Single(t => t.Id == e.Id).Span, e.After)))
             return Stop("dialogue-context");
         var changes = response.Edits.Select(e => new
         {
-            before = targets.Single(t => t.Goal.Id == e.Id).Anchor.Quote, after = e.After
+            before = targets.Single(t => t.Id == e.Id).Anchor.Quote, after = e.After
         });
         var patch = JsonSerializer.Serialize(new { edits = changes }, SceneReader.Format);
         var (updated, error) = DraftRepairPatch.Apply(text, patch);
@@ -129,6 +158,14 @@ internal static class SceneRevision
             ChapterStoryText.Fingerprint(updated));
         var recheck = await SceneReader.InspectAsync(next, updated, [.. audit.Findings.Select(f => f.Goal)],
             review, cancellation);
+        if (pair is not null)
+        {
+            if (!recheck.Clear) return new(null, recheck, "recheck");
+            if (!pair.Confirm(document, audit, updated, recheck,
+                response.Edits.Single(e => e.Id == "earlier").After.Length,
+                response.Edits.Single(e => e.Id == "handoff").After.Length))
+                return new(null, recheck, "pair-evidence");
+        }
         return new(updated, recheck, recheck.Clear ? null : "recheck");
     }
 }
