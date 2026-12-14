@@ -5,6 +5,7 @@
     <Project Path="src/MuseSpace.Contracts/MuseSpace.Contracts.csproj" />
     <Project Path="src/MuseSpace.Domain/MuseSpace.Domain.csproj" />
     <Project Path="src/MuseSpace.Infrastructure/MuseSpace.Infrastructure.csproj" />
+    <Project Path="src/MuseSpace.ModelGateway/MuseSpace.ModelGateway.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MuseSpace.UnitTests/MuseSpace.UnitTests.csproj" />

@@ -44,3 +44,40 @@ jobs:
           MUSESPACE_TEST_BROWSER=1 MUSESPACE_TEST_DRAFT_OUTPUTS=1 bash scripts/cloud-sandbox.sh --smoke
           test ! -e muse-space/data/files/.storage-id
           test -z "$(git status --porcelain -- muse-space/data)"
+
+  gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      gateway-postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: gateway_infra_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture-only-gateway-db
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d gateway_infra_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the isolated fake-only gateway
+        run: |
+          dotnet restore muse-space/src/MuseSpace.ModelGateway --source https://api.nuget.org/v3/index.json
+          dotnet build muse-space/src/MuseSpace.ModelGateway -c Release --no-restore
+      - name: Run multi-client gateway and PostgreSQL recovery smoke
+        env:
+          PGPORT: ${{ job.services.gateway-postgres.ports[5432] }}
+          PGUSER: postgres
+          PGPASSWORD: fixture-only-gateway-db
+        run: |
+          command -v psql
+          python3 -B muse-space/tests/ModelGateway/smoke.py
