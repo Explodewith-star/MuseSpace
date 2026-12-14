@@ -78,6 +78,14 @@ app.MapGet("/v1/pm/summary", async (HttpContext context, GatewayStore store, Fak
     var budget = await store.Budget(ct);
     return budget is null ? Results.NotFound() : Results.Ok(new { budget, fakeInvocationsThisProcess = supplier.Invocations });
 });
+app.MapGet("/v1/pm/batches/{id:guid}", async (HttpContext context, Guid id, GatewayStore store, CancellationToken ct) =>
+{
+    var actor = identities.Resolve(context);
+    if (actor is null) return Results.Unauthorized();
+    if (actor != "pm") return Results.StatusCode(403);
+    var budget = await store.BatchBudget(id, ct);
+    return budget is null ? Results.NotFound() : Results.Ok(budget);
+});
 app.MapGet("/v1/pm/audit", async (HttpContext context, long? after, GatewayStore store, CancellationToken ct) =>
 {
     var actor = identities.Resolve(context);
@@ -159,18 +167,32 @@ internal sealed class GatewayStore(NpgsqlDataSource source)
             available = r.GetInt32(0) - r.GetInt32(1) - r.GetInt32(2)
         } : null;
     }
+    public async Task<object?> BatchBudget(Guid id, CancellationToken ct)
+    {
+        await using var command = Query("""
+            SELECT approved,consumed,reserved,pending FROM gateway.batch WHERE id=$1
+            """, id);
+        await using var r = await command.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? new
+        {
+            id, approved = r.GetInt32(0), consumed = r.GetInt32(1), reserved = r.GetInt32(2),
+            pendingReconciliation = r.GetInt32(3), available = r.GetInt32(0) - r.GetInt32(1) - r.GetInt32(2)
+        } : null;
+    }
     public async Task<List<object>> Audit(long after, CancellationToken ct)
     {
         await using var command = Query("""
-            SELECT event_id,request_id,event,at,number,consumed_delta,reserved_delta,pending_delta
+            SELECT event_id,request_id,event,actor,from_state,to_state,at,number,consumed_delta,reserved_delta,pending_delta,db_principal
             FROM gateway.audit WHERE event_id>$1 ORDER BY event_id LIMIT 100
             """, after);
         await using var r = await command.ExecuteReaderAsync(ct);
         var rows = new List<object>();
         while (await r.ReadAsync(ct))
-            rows.Add(new { eventId = r.GetInt64(0), requestId = r.GetGuid(1), transition = r.GetString(2),
-                at = r.GetDateTime(3), number = r.IsDBNull(4) ? (long?)null : r.GetInt64(4),
-                consumedDelta = r.GetInt32(5), reservedDelta = r.GetInt32(6), pendingDelta = r.GetInt32(7) });
+            rows.Add(new { eventId = r.GetInt64(0), requestId = r.IsDBNull(1) ? (Guid?)null : r.GetGuid(1),
+                transition = r.GetString(2), actor = r.GetString(3),
+                fromState = r.IsDBNull(4) ? null : r.GetString(4), toState = r.GetString(5),
+                at = r.GetDateTime(6), number = r.IsDBNull(7) ? (long?)null : r.GetInt64(7),
+                consumedDelta = r.GetInt32(8), reservedDelta = r.GetInt32(9), pendingDelta = r.GetInt32(10), databasePrincipal = r.GetString(11) });
         return rows;
     }
     public async Task<(Guid Id, long Fence)?> Claim(CancellationToken ct)

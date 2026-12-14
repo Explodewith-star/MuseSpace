@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -21,7 +22,8 @@ PG_USER = os.environ["PGUSER"]
 PG_DB = "gateway_infra_test"
 APP_PW = secrets.token_hex(24)
 DLL = APP / "bin/Release/net10.0/MuseSpace.ModelGateway.dll"
-SHA = hashlib.sha256(b"frozen synthetic input").hexdigest()
+CONTENT = b"frozen synthetic input"
+SHA = hashlib.sha256(CONTENT).hexdigest()
 TOKENS = {role: secrets.token_hex(32) for role in ("windows", "linux", "pm")}
 SLOTS = [f"00000000-0000-0000-0000-{i:012d}" for i in range(1, 6)]
 B1, B2 = "10000000-0000-0000-0000-000000000001", "10000000-0000-0000-0000-000000000002"
@@ -66,13 +68,19 @@ def submit(actor, key, slot, digest=SHA):
 
 @contextmanager
 def service(dispatch):
-    env = {**os.environ, "GATEWAY_LOOPBACK_PORT": str(PORT),
+    allowed = ("PATH", "HOME", "DOTNET_ROOT", "DOTNET_CLI_HOME", "DOTNET_NOLOGO",
+               "DOTNET_CLI_TELEMETRY_OPTOUT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR")
+    env = {name: os.environ[name] for name in allowed if name in os.environ}
+    env.update({"GATEWAY_LOOPBACK_PORT": str(PORT),
            "GATEWAY_TEST_DB": f"Host={HOST};Port={PG_PORT};Database={PG_DB};Username=gateway_app;Password={APP_PW}",
-           "GATEWAY_DISPATCH_FAKE": str(int(dispatch))}
+           "GATEWAY_DISPATCH_FAKE": str(int(dispatch))})
     for role, token in TOKENS.items():
         env[f"GATEWAY_{role.upper()}_TOKEN"] = token
     app = subprocess.Popen(["dotnet", str(DLL)], env=env)
     try:
+        if sys.platform.startswith("linux"):
+            child_env_keys = {entry.split(b"=", 1)[0] for entry in Path(f"/proc/{app.pid}/environ").read_bytes().split(b"\0")}
+            assert not child_env_keys.intersection({b"PGPASSWORD", b"PGPASSFILE", b"PGUSER"}), "fixture administrator credential inherited"
         for _ in range(60):
             if app.poll() is not None:
                 raise RuntimeError("The gateway exited during startup.")
@@ -112,7 +120,17 @@ def summary():
 
 
 # A nonempty or misdirected database must not be modified by the smoke script.
-assert sql("SELECT current_database() || ':' || (to_regnamespace('gateway') IS NULL)::text") == f"{PG_DB}:true"
+EMPTY_DATABASE = """
+SELECT current_database() = 'gateway_infra_test'
+   AND EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=(session_user::regrole)::oid)
+   AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','pg_toast','public','information_schema'))
+   AND NOT EXISTS (SELECT 1 FROM pg_depend WHERE refclassid='pg_namespace'::regclass AND refobjid='public'::regnamespace)
+   AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname<>'plpgsql')
+"""
+assert sql(EMPTY_DATABASE) == "t", "fixture must use a dedicated empty database"
+if "--check-empty" in sys.argv:
+    print("Dedicated empty database confirmed.")
+    raise SystemExit(0)
 psql("-f", str(APP / "Migrations/001-gateway.sql"))
 # A distinct credential can execute the reviewed state machine, not edit budget,
 # approve new slots, seed, change schema or impersonate the database owner.
@@ -120,7 +138,7 @@ subprocess.run(["psql", "-h", HOST, "-p", str(PG_PORT), "-U", PG_USER, "-d", PG_
                "-Xq", "-v", "ON_ERROR_STOP=1", "-f", "-"], input=f"""
 CREATE ROLE gateway_app LOGIN PASSWORD '{APP_PW}';
 GRANT USAGE ON SCHEMA gateway TO gateway_app;
-GRANT SELECT ON gateway.budget,gateway.request,gateway.slot_access,gateway.audit TO gateway_app;
+GRANT SELECT ON gateway.budget,gateway.batch,gateway.request,gateway.slot_access,gateway.audit TO gateway_app;
 GRANT EXECUTE ON FUNCTION gateway.submit(text,text,uuid,text),gateway.claim(),gateway.begin_send(uuid,bigint),
  gateway.settle(uuid,bigint,text),gateway.expire_intents() TO gateway_app;
 """, text=True, check=True, timeout=15)
@@ -130,7 +148,8 @@ assert sql("SELECT has_schema_privilege('gateway_app','gateway','CREATE')") == "
 sql(f"""
 INSERT INTO gateway.budget(approved,enabled) VALUES (3,true);
 INSERT INTO gateway.batch(id,approved) VALUES ('{B1}',2),('{B2}',2);
-INSERT INTO gateway.slot VALUES {','.join(f"('{s}','{B1 if i < 3 else B2}','{SHA}')" for i, s in enumerate(SLOTS))};
+INSERT INTO gateway.slot(id,batch_id,frozen_sha,synthetic_content) VALUES
+ {','.join(f"('{s}','{B1 if i < 3 else B2}','{SHA}',decode('{CONTENT.hex()}','hex'))" for i, s in enumerate(SLOTS))};
 INSERT INTO gateway.slot_access SELECT id,'windows' FROM gateway.slot;
 INSERT INTO gateway.slot_access VALUES ('{SLOTS[0]}','linux');
 """)
@@ -139,6 +158,9 @@ with service(dispatch=False):
     assert submit(None, "unauth", SLOTS[0])[0] == 401
     assert submit("pm", "unauth", SLOTS[0])[0] == 403
     assert request("/v1/pm/summary", "windows")[0] == 403
+    assert request(f"/v1/pm/batches/{B1}")[0] == 401
+    assert request(f"/v1/pm/batches/{B1}", "linux")[0] == 403
+    assert request(f"/v1/pm/batches/{SLOTS[0]}", "pm")[0] == 404
     assert submit("linux", "other", SLOTS[1])[0] == 404
     assert submit("windows", "drift", SLOTS[0], "0" * 64)[0] == 409
     pair = race(("windows", "w", SLOTS[0]), ("linux", "l", SLOTS[0]))
@@ -157,6 +179,10 @@ with service(dispatch=False):
         other = next(data["requestId"] for code, data in pair if code == 202)
         assert request(f"/v1/requests/{other}", "linux")[0] == 404
     assert summary()["budget"]["reserved"] == 3
+    for batch, reserved in ((B1, 2), (B2, 1)):
+        assert request(f"/v1/pm/batches/{batch}", "pm") == (200, {
+            "id": batch, "approved": 2, "reserved": reserved, "consumed": 0,
+            "pendingReconciliation": 0, "available": 2 - reserved})
     assert sql("SELECT count(*) FROM gateway.request") == "3"
     assert sql("SELECT count(*) FROM gateway.audit WHERE event='reserved'") == "3"
 
@@ -170,30 +196,56 @@ with service(dispatch=False):
     sql("UPDATE gateway.budget SET enabled=false")
     assert sql(f"SELECT gateway.begin_send('{first}',{fresh}) IS NULL") == "t"
     sql("UPDATE gateway.budget SET enabled=true")
+    assert sql(f"SELECT gateway.begin_send('{first}',{fresh}) IS NULL") == "t", "route reopen retained an old lease"
+    again, successor = sql("SELECT * FROM gateway.claim()").split("|")
+    assert again == first and int(successor) > int(fresh)
+    fresh = successor
     number = int(sql(f"SELECT gateway.begin_send('{first}',{fresh})"))
     assert number == 1
     assert sql(f"SELECT gateway.begin_send('{first}',{fresh}) IS NULL") == "t"
+    held, held_token = sql("SELECT * FROM gateway.claim()").split("|")
     sql(f"UPDATE gateway.request SET intent_at=clock_timestamp()-interval '1 minute' WHERE id='{first}'")
+    assert sql("SELECT gateway.expire_intents()") == "1"
+    assert sql("SELECT count(*) FROM gateway.claim()") == "0"
+    assert sql(f"SELECT gateway.begin_send('{held}',{held_token}) IS NULL") == "t", "pending reconciliation did not fail closed"
 
 with service(dispatch=True):
+    time.sleep(.5)  # Hosted worker must not dispatch already queued requests while pending.
+    before = summary()
+    assert before["budget"]["pendingReconciliation"] == 1
+    assert before["budget"]["consumed"] == before["budget"]["lastIssuedNumber"] == 1
+    assert before["budget"]["reserved"] == 2 and before["fakeInvocationsThisProcess"] == 0
+    assert request(f"/v1/requests/{first}", "pm")[1]["state"] == "unknown"
+    assert sql(f"SELECT gateway.settle('{first}',{number + 1},'ok')") == "f"
+    assert summary()["budget"]["pendingReconciliation"] == 1
+    assert sql(f"SELECT gateway.settle('{first}',{number},'ok')") == "t"
+    assert sql(f"SELECT gateway.settle('{first}',{number},'ok')") == "t"
+    # A still-valid pre-pending lease is never sent while the gate is shut.
+    # Expire it here to allow the legitimate worker to reclaim immediately.
+    sql(f"UPDATE gateway.request SET lease_until=clock_timestamp()-interval '1 second' WHERE id='{held}' AND state='claimed'")
     for _ in range(60):
         view = summary()
         if view["budget"]["reserved"] == 0 and view["fakeInvocationsThisProcess"] == 2:
             break
         time.sleep(.1)
-    assert view["budget"]["consumed"] == 3 and view["budget"]["pendingReconciliation"] == 1
-    assert view["fakeInvocationsThisProcess"] == 2
-    assert request(f"/v1/requests/{first}", "pm")[1]["state"] == "unknown"
-    assert sql(f"SELECT gateway.settle('{first}',{number + 1},'ok')") == "f"
-    assert sql(f"SELECT gateway.settle('{first}',{number},'ok')") == "t"
-    assert sql(f"SELECT gateway.settle('{first}',{number},'ok')") == "t"
+    assert view["budget"]["consumed"] == 3
     final = summary()
     assert final["budget"]["pendingReconciliation"] == 0
     assert final["budget"]["lastIssuedNumber"] == 3 and final["budget"]["available"] == 0
     assert final["fakeInvocationsThisProcess"] == 2
     assert sql("SELECT count(*) FROM gateway.audit WHERE event='intent'") == "3"
     assert sql("SELECT count(*) FROM gateway.audit WHERE event='ok'") == "3"
-    assert request("/v1/pm/audit?after=0", "pm")[0] == 200
+    code, audit = request("/v1/pm/audit?after=0", "pm")
+    assert code == 200
+    toggles = [row for row in audit if row["transition"] == "route_toggled"]
+    assert [(r["fromState"], r["toState"]) for r in toggles] == [("enabled", "paused"), ("paused", "enabled")]
+    assert all(row["actor"] == PG_USER and row["requestId"] is None for row in toggles)
+    walked = [r for r in audit if r["requestId"] == first]
+    assert any(r["transition"] == "reserved" and r["actor"] in {"windows", "linux"} and r["toState"] == "queued" for r in walked)
+    assert any(r["actor"] == "dispatcher" and r["fromState"] == "intent" and r["toState"] == "unknown" for r in walked)
+    assert any(r["fromState"] == "unknown" and r["toState"] == "ok" and r["pendingDelta"] == -1
+               and r["databasePrincipal"] == PG_USER for r in walked)
+    assert any(r["transition"] == "ok" and r["databasePrincipal"] == "gateway_app" for r in audit)
     assert request("/v1/pm/audit?after=0", "linux")[0] == 403
 
 with service(dispatch=True):
@@ -233,4 +285,45 @@ try:
 finally:
     maintenance(f"ALTER DATABASE {PG_DB} ALLOW_CONNECTIONS true")
 
-print("Gateway smoke passed: cross-client dedupe, batch/global races, stale lease, pause, crash-after-intent, late ack, restart, DB unavailable fail-closed, PM read scope.")
+# Each denial returns exactly the original reservation to both budgets,
+# never acquires a number, and leaves only metadata in PM audit.
+B3 = "10000000-0000-0000-0000-000000000003"
+with service(dispatch=False):
+    sql(f"UPDATE gateway.budget SET approved=5; INSERT INTO gateway.batch(id,approved) VALUES ('{B3}',1)")
+    for i, reason in enumerate(("authorization_revoked", "frozen_input_changed",
+                                "frozen_input_changed", "frozen_input_changed"), 10):
+        slot = f"00000000-0000-0000-0000-{i:012d}"
+        sql(f"""
+            INSERT INTO gateway.slot(id,batch_id,frozen_sha,synthetic_content)
+                VALUES ('{slot}','{B3}','{SHA}',decode('{CONTENT.hex()}','hex'));
+            INSERT INTO gateway.slot_access VALUES ('{slot}','windows'),('{slot}','linux');
+        """)
+        code, payload = submit("windows", f"guard-{i}", slot)
+        assert code == 202
+        rid, fence = sql("SELECT * FROM gateway.claim()").split("|")
+        assert rid == payload["requestId"]
+        if i == 10:
+            # Another caller keeps access; the original request owner must still be checked.
+            sql(f"DELETE FROM gateway.slot_access WHERE slot_id='{slot}' AND principal='windows'")
+            assert request(f"/v1/requests/{rid}", "windows")[0] == 404
+        elif i == 11:
+            # Both stored SHA strings remain unchanged; only the approved bytes have drifted.
+            sql(f"UPDATE gateway.slot SET synthetic_content=decode('ffff','hex') WHERE id='{slot}'")
+        elif i == 12:
+            sql(f"UPDATE gateway.slot SET input_version=input_version+1 WHERE id='{slot}'")
+        else:
+            sql(f"UPDATE gateway.slot SET batch_id='{B1}' WHERE id='{slot}'")
+        assert sql(f"SELECT gateway.begin_send('{rid}',{fence}) IS NULL") == "t"
+        assert request(f"/v1/requests/{rid}", "pm") == (200, {"id": rid, "state": "cancelled", "number": None})
+        assert request(f"/v1/pm/batches/{B3}", "pm")[1]["available"] == 1
+        assert request(f"/v1/pm/batches/{B1}", "pm")[1]["consumed"] == 2
+        root = summary()
+        assert root["budget"]["lastIssuedNumber"] == root["budget"]["consumed"] == 4
+        assert root["budget"]["reserved"] == root["fakeInvocationsThisProcess"] == 0
+        events = request("/v1/pm/audit", "pm")[1]
+        denial = next(r for r in events if r["requestId"] == rid and r["transition"] == reason)
+        assert denial["actor"] == "dispatcher" and denial["fromState"] == "claimed" and denial["toState"] == "cancelled"
+        assert denial["reservedDelta"] == -1 and denial["number"] is None
+        assert CONTENT.decode() not in json.dumps(events) and SHA not in json.dumps(events)
+
+print("Gateway smoke passed: concurrency, route generations, revocation/byte/version/batch drift, pending gate and valid receipt, timeout/restart/outage, audit transitions, budget reads and isolated credentials.")

@@ -33,4 +33,13 @@ rm -- "$temp/password"
 "$PG17_BIN/pg_ctl" -D "$temp/db" -l "$temp/pg.log" \
   -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c dynamic_shared_memory_type=mmap" -w start
 "$PG17_BIN/createdb" -h 127.0.0.1 gateway_infra_test
-python3 -B muse-space/tests/ModelGateway/smoke.py
+smoke=muse-space/tests/ModelGateway/smoke.py
+python3 -B "$smoke" --check-empty
+psql -h 127.0.0.1 -d gateway_infra_test -Xq -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.fixture_preflight_marker(id integer)'
+if message=$(python3 -B "$smoke" --check-empty 2>&1) ||
+   ! grep -Fq 'fixture must use a dedicated empty database' <<<"$message"; then
+  echo "The dedicated database guard did not reject a nonempty fixture." >&2
+  exit 1
+fi
+psql -h 127.0.0.1 -d gateway_infra_test -Xq -v ON_ERROR_STOP=1 -c 'DROP TABLE public.fixture_preflight_marker'
+python3 -B "$smoke"
