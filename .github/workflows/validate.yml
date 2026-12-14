@@ -2,7 +2,7 @@ name: Validate MuseSpace
 
 on:
   push:
-    branches: ['codex/**']
+    branches: ['codex-staging', 'codex/**']
   pull_request:
     branches: [main]
 

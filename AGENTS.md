@@ -4,6 +4,8 @@
 
 [文档中心](muse-space/docs/README.md) · [重构计划](muse-space/docs/04-重构计划/README.md)
 
+**Codex 工作分支**　所有 Codex 会话统一在 `codex-staging` 开发、提交和推送。开始新任务或恢复交接前，先保护本地改动，再按[Git 分支与提交规范](muse-space/docs/05-研发工作规范/Git分支与提交规范.md)核对远端分支。
+
 **接管入口**　开始工作先读 [AI协作](muse-space/docs/13-AI协作/README.md)、[当前状态](muse-space/docs/13-AI协作/09-任务检查点/当前任务状态.json)和[最近交接](muse-space/docs/13-AI协作/07-会话交接/最新交接记录.md)。本地开发使用 `python -B muse-space/docs/13-AI协作/08-自动化/progress.py status --remote` 核对分支、工作区和心跳。先保护未提交改动。可信本地副本在心跳失效时执行同一工具的 `start`，临时 CI 和不可信检出不启动后台程序。
 
 - 任务开始、重要决定、关键节点、长操作前后、推送前及结束时执行[额度检查与交接规则](muse-space/docs/13-AI协作/07-会话交接/额度管理规范.md)。两个窗口取较低值。进入交接档后优先保全工作，不等额度耗尽。工具缺失时记为未知并人工检查。
