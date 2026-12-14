@@ -9,3 +9,6 @@
 - [GEN-P2-P0-1](GEN-P2-P0-1.md)
 - [GEN-P2-P0-2](GEN-P2-P0-2.md)
 - [INFRA-001：统一模型调用服务方案](INFRA-001.md)
+
+- [INFRA-002：隔离验收环境](INFRA-002.md)
+- [INFRA-003：审批后自动发布与回退](INFRA-003.md)
