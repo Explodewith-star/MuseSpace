@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -156,14 +157,14 @@ internal sealed class GatewayStore(NpgsqlDataSource source)
     public async Task<object?> Budget(CancellationToken ct)
     {
         await using var command = Query("""
-            SELECT approved,consumed,reserved,pending,last_number,enabled
+            SELECT approved,consumed,reserved,pending,last_number,enabled,evidence_frozen
             FROM gateway.budget WHERE singleton
             """);
         await using var r = await command.ExecuteReaderAsync(ct);
         return await r.ReadAsync(ct) ? new
         {
             approved = r.GetInt32(0), consumed = r.GetInt32(1), reserved = r.GetInt32(2),
-            pendingReconciliation = r.GetInt32(3), lastIssuedNumber = r.GetInt64(4), fakeEnabled = r.GetBoolean(5),
+            pendingReconciliation = r.GetInt32(3), lastIssuedNumber = r.GetInt64(4), fakeEnabled = r.GetBoolean(5) && !r.GetBoolean(6), evidenceFrozen = r.GetBoolean(6),
             available = r.GetInt32(0) - r.GetInt32(1) - r.GetInt32(2)
         } : null;
     }
@@ -182,7 +183,7 @@ internal sealed class GatewayStore(NpgsqlDataSource source)
     public async Task<List<object>> Audit(long after, CancellationToken ct)
     {
         await using var command = Query("""
-            SELECT event_id,request_id,event,actor,from_state,to_state,at,number,consumed_delta,reserved_delta,pending_delta,db_principal
+            SELECT event_id,request_id,event,actor,from_state,to_state,at,number,consumed_delta,reserved_delta,pending_delta,db_principal,decision_id,before_counts,after_counts
             FROM gateway.audit WHERE event_id>$1 ORDER BY event_id LIMIT 100
             """, after);
         await using var r = await command.ExecuteReaderAsync(ct);
@@ -192,7 +193,10 @@ internal sealed class GatewayStore(NpgsqlDataSource source)
                 transition = r.GetString(2), actor = r.GetString(3),
                 fromState = r.IsDBNull(4) ? null : r.GetString(4), toState = r.GetString(5),
                 at = r.GetDateTime(6), number = r.IsDBNull(7) ? (long?)null : r.GetInt64(7),
-                consumedDelta = r.GetInt32(8), reservedDelta = r.GetInt32(9), pendingDelta = r.GetInt32(10), databasePrincipal = r.GetString(11) });
+                consumedDelta = r.GetInt32(8), reservedDelta = r.GetInt32(9), pendingDelta = r.GetInt32(10), databasePrincipal = r.GetString(11),
+                decisionId = r.IsDBNull(12) ? (Guid?)null : r.GetGuid(12),
+                beforeCounts = r.IsDBNull(13) ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(r.GetString(13)),
+                afterCounts = r.IsDBNull(14) ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(r.GetString(14)) });
         return rows;
     }
     public async Task<(Guid Id, long Fence)?> Claim(CancellationToken ct)

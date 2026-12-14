@@ -1,12 +1,12 @@
 {
   "id": "INFRA-001",
-  "stage": "第一阶段假供应商切片返工，待同版 CI 和 PM 复验",
+  "stage": "首批独立通过；双人对账及获批新尝试候选待复验",
   "goal": "设计研发统一调用入口、权威台账、异常恢复与可核验迁移；生成主线 GEN-P2-P0-2 暂停实调。",
   "branch": "codex-staging",
   "base": "781b36b9ae52eff91c9c647bb41e9f02a10f7f6b",
   "updated": "2026-12-14",
   "record": "muse-space/docs/06-开发记录/进行中/INFRA-001.md",
-  "verification": "首批 e40553d 的 CI #107 两项成功，PM 复核业务一致性未过；Linux 已复现三项、修复并通过专项回归。历史 696/800、余 104、零在途。",
-  "next": "核查返工提交的 verify 与 gateway 两项同版 CI 和 PM 独立复验；复验通过前不开始双人对账等后续切片。",
+  "verification": "c1027f3 同版 CI #108 两项和 PM 三项业务复验通过；第二切片仅合成专项。历史 696/800、余 104、零在途。",
+  "next": "核同版 verify 和 gateway 及 PM 独立验证双人审批、冲突冻结、编号和空库保护；再进入合成历史和恢复演练。",
   "exceptions": {}
 }

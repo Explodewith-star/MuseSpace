@@ -34,6 +34,11 @@ rm -- "$temp/password"
   -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c dynamic_shared_memory_type=mmap" -w start
 "$PG17_BIN/createdb" -h 127.0.0.1 gateway_infra_test
 smoke=muse-space/tests/ModelGateway/smoke.py
+if optimized=$(python3 -OB "$smoke" --check-empty 2>&1) ||
+   ! grep -Fq 'Gateway smoke requires Python assertions' <<<"$optimized"; then
+  echo "The test runner accepted disabled assertions." >&2
+  exit 1
+fi
 python3 -B "$smoke" --check-empty
 psql -h 127.0.0.1 -d gateway_infra_test -Xq -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.fixture_preflight_marker(id integer)'
 if message=$(python3 -B "$smoke" --check-empty 2>&1) ||
@@ -42,4 +47,4 @@ if message=$(python3 -B "$smoke" --check-empty 2>&1) ||
   exit 1
 fi
 psql -h 127.0.0.1 -d gateway_infra_test -Xq -v ON_ERROR_STOP=1 -c 'DROP TABLE public.fixture_preflight_marker'
-python3 -B "$smoke"
+python3 -B "$smoke" "$@"

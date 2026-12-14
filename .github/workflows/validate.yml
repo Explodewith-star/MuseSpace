@@ -80,4 +80,10 @@ jobs:
           PGPASSWORD: fixture-only-gateway-db
         run: |
           command -v psql
-          python3 -B muse-space/tests/ModelGateway/smoke.py
+          script=muse-space/tests/ModelGateway/smoke.py
+          if output=$(PYTHONOPTIMIZE=1 python3 -B "$script" --check-empty 2>&1) ||
+             ! grep -Fq 'Gateway smoke requires Python assertions' <<<"$output"; then
+            echo 'Expected an explicit rejection when assertions are disabled.' >&2
+            exit 1
+          fi
+          python3 -B "$script"
