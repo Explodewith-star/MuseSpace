@@ -7,7 +7,12 @@ namespace MuseSpace.Infrastructure.Drafting;
 
 // Only an editor can designate an omission and its sentence boundary. A failed
 // question on its own is not authority to rewrite a sentence.
-internal sealed record ApprovedAddition(string Id, Citation Anchor, bool Before);
+internal sealed record ApprovedAddition(string Id, Citation Anchor, bool Before,
+    ImmutableArray<AdditionFact> Facts = default);
+
+// The caller selects literal parts of the approved goal and supplies blind questions.
+// The editor sees the details. The reader sees only questions, alternatives and prose.
+internal sealed record AdditionFact(string Role, string Detail, ReaderProbe Probe);
 
 internal static class SceneInfill
 {
@@ -71,9 +76,33 @@ internal static class SceneInfill
 
         int limit = Math.Min(300, text.Length / 3);
         if (limit < sites.Length * 2) return Stop("budget");
+        var goals = audit.Findings.Select(f => f.Goal).ToList();
+        var ids = goals.Select(g => g.Id).ToHashSet(StringComparer.Ordinal);
+        var factSites = new Dictionary<string, string>();
+        foreach (var site in sites.Where(s => !s.Facts.IsDefault))
+        {
+            var goal = pending[site.Id];
+            string[] roles = goal.Rule == ReaderRule.Convey ? ["关系"] : ["执行者", "对象", "结果"];
+            if (site.Facts.Length != roles.Length) return Stop("facts");
+            foreach (var role in roles)
+            {
+                var fact = site.Facts.FirstOrDefault(f => f?.Role == role);
+                if (fact is null || string.IsNullOrWhiteSpace(fact.Detail) ||
+                    !goal.Description.Contains(fact.Detail, StringComparison.Ordinal)) return Stop("facts");
+                var check = new ReaderGoal($"{site.Id}.{role}", goal.Rule, fact.Detail, Probe: fact.Probe);
+                if (!ids.Add(check.Id) || !SceneProbe.Valid(check)) return Stop("facts");
+                goals.Add(check);
+                factSites.Add(check.Id, site.Id);
+            }
+        }
         var targets = offsets.Values.Select(s => new { s.Id, pending[s.Id].Description,
             s.Anchor.Paragraph, s.Anchor.Quote, position = s.Before ? "原句前" : "原句后" });
-        var request = JsonSerializer.Serialize(targets, SceneReader.Format) +
+        var factDetails = sites.Where(s => !s.Facts.IsDefault)
+            .Select(s => new { s.Id, source = s.Anchor.Quote, facts = s.Facts.Select(f => new { f.Role, f.Detail }) });
+        var guidance = factSites.Count == 0 ? "" :
+            "\n按原句中的状态补足当拍事实，写清关系或动作完成后的结果。\n" +
+            JsonSerializer.Serialize(factDetails, SceneReader.Format);
+        var request = JsonSerializer.Serialize(targets, SceneReader.Format) + guidance +
             $"\n新增合计不超过{limit}字符\n完整正文\n" + SceneReader.Numbered(SceneReader.Lines(text));
         if (request.Length > 32000) return Stop("too-long");
         var json = await edit(Prompt, request, cancellation);
@@ -110,13 +139,16 @@ internal static class SceneInfill
         if (DraftRepairPatch.HasNewArtifact(text, updated)) return Stop("artifact");
         var version = new EvidenceVersion(v.Task, v.Chapter, v.TextHash, ChapterStoryText.Fingerprint(updated));
         var recheck = await SceneReader.InspectAsync(version, updated,
-            [.. audit.Findings.Select(f => f.Goal)], review, cancellation);
+            [.. goals], review, cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (!recheck.Clear) return new(null, recheck, "recheck");
         foreach (var f in recheck.Findings)
-            if (inserted.TryGetValue(f.Goal.Id, out int start) &&
-                (f.Span.Start != start || f.Anchor.Quote != additions[f.Goal.Id]))
+        {
+            var siteId = factSites.GetValueOrDefault(f.Goal.Id, f.Goal.Id);
+            if (inserted.TryGetValue(siteId, out int start) &&
+                (f.Span.Start != start || f.Anchor.Quote != additions[siteId]))
                 return new(null, recheck, "location");
+        }
         return new(updated, recheck, null);
     }
 }

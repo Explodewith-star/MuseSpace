@@ -31,6 +31,54 @@ public sealed class SceneInfillTests
     private static string Reply(string text) =>
         JsonSerializer.Serialize(new { additions = new[] { new { id = "get", text } } });
 
+    private static readonly ImmutableArray<AdditionFact> TakeFacts = [
+        new("执行者", "顾芸", new("谁取了？", ["顾芸", "别人"], "顾芸")),
+        new("对象", "表格", new("取了什么？", ["表格", "别物"], "表格")),
+        new("结果", "取出", new("取出了没有？", ["已取出", "没取出"], "已取出"))];
+
+    private static async Task<ReaderAudit> TakeAudit()
+    {
+        var goals = Goals.SetItem(0, Goals[0] with { Description = "顾芸从包里取出表格。" });
+        return await SceneReader.InspectAsync(V, Text, goals, (_, _, _) => Task.FromResult(Answer(0)));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate-role")]
+    [InlineData("unsupported-detail")]
+    [InlineData("invalid-probe")]
+    public async Task InvalidFactBriefStopsBeforeEditing(string defect)
+    {
+        var facts = defect switch
+        {
+            "missing" => TakeFacts.RemoveAt(2),
+            "duplicate-role" => TakeFacts.SetItem(2, TakeFacts[0]),
+            "unsupported-detail" => TakeFacts.SetItem(0, TakeFacts[0] with { Detail = "旁观者" }),
+            _ => TakeFacts.SetItem(2, TakeFacts[2] with { Probe = new("结果？", ["成功", "失败"], "未确认") })
+        };
+        var result = await SceneInfill.PreviewAsync(Text, await TakeAudit(), [Site with { Facts = facts }], Never, Never);
+        Assert.Equal("facts", result.Error);
+        Assert.Null(result.Text);
+    }
+
+    [Fact]
+    public async Task ExtraFactCannotBorrowEvidenceFromTheOriginalSentence()
+    {
+        var result = await SceneInfill.PreviewAsync(Text, await TakeAudit(), [Site with { Facts = TakeFacts }],
+            (_, _, _) => Task.FromResult(Reply(Added)),
+            (_, _, _) => Task.FromResult("""
+                {"items":[{"id":"get","line":1,"answer":"取出","reason":"取证"},
+                {"id":"put","line":2,"answer":"桌上","reason":"位置"},
+                {"id":"due","line":3,"answer":"今晚","reason":"时限"},
+                {"id":"get.执行者","line":2,"answer":"顾芸","reason":"借用旧句"},
+                {"id":"get.对象","line":1,"answer":"表格","reason":"对象"},
+                {"id":"get.结果","line":1,"answer":"已取出","reason":"结果"}]}
+                """));
+        Assert.Equal("location", result.Error);
+        Assert.Null(result.Text);
+        Assert.True(result.Recheck!.Clear);
+    }
+
     [Fact]
     public async Task PreservesAllOriginalCharactersAndRequiresOrderedEvidence()
     {
