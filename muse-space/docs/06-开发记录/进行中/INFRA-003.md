@@ -14,13 +14,15 @@
 
 负责人批准隔离开发和工作分支同步，PM 核定 OBS-01～10。运行基线为 `3709d48`，最小候选 A 为 `98555dcfaac50ccd637cbbdcd99f6b01ca50324b`。本批集成提交 B 的父级保留原 staging `f906b67` 和 A；B 不是首发制品，也不替代 A 同版 CI。没有迁移、业务流程、模型、后台任务或发布工作流改动。
 
-用户菜单「关于 MuseSpace」（也可直接打开 `/about`）分别展示 Web 构建值、API 的实际响应及一致性；不以更新日志版本替代。API 只返回 `revision`，无有效完整 SHA 时为 `null`，不缓存、不读取业务数据；界面区分未知、混版与接口失败。API 和 Web 分别复用已有部署构建变量。
+用户菜单「关于 MuseSpace」（也可直接打开 `/about`）分别展示 Web 构建值、API 的实际响应及一致性；不以更新日志版本替代。API 只返回 `revision`，无有效完整 SHA（包括全零占位值）时为 `null`，不缓存、不读取业务数据；界面区分未知、混版与接口失败。API 和 Web 分别复用已有部署构建变量。
 
-验收入口：对隔离 API 请求 `GET /api/version`，核完整 SHA、空值和 `Cache-Control: no-store`。Web 用 `VITE_BUILD_REVISION` 分别置为 40 个 a、40 个 b 执行生产模式构建并各自保存 `dist`；用 `CHROME_BIN` 和 `NODE_PATH` 指向隔离 Chromium 及独立安装的 playwright-core，再运行 `node muse-space-web/tests/verify-build-version.cjs <dist-a> <dist-b>`。此脚本用合成版本接口检查一致、混版、无效、不可用、项目导航及新构建复验，实际 API 单独测真 HTTP，不把合成版本当正式 Git SHA。
+验收入口：对隔离 API 请求 `GET /api/version`，核完整 SHA、空值和 `Cache-Control: no-store`。Web 用 `VITE_BUILD_REVISION` 分别置为 40 个 a、40 个 b、40 个零 执行生产模式构建并各自保存 `dist`；用 `CHROME_BIN` 和 `NODE_PATH` 指向隔离 Chromium 及独立安装的 playwright-core，再运行 `node muse-space-web/tests/verify-build-version.cjs <dist-a> <dist-b> <dist-zero>`。此脚本用合成版本接口检查一致、混版、无效、不可用、项目导航及新构建复验，实际 API 单独测真 HTTP，不把合成版本当正式 Git SHA。
 
 开发自测：A 与 B 代码树分别通过 API 构建、Web 生产模式构建、临时库上实际版本 HTTP（三组）及 Chromium 合成场景；B 另通过 698 项离线 .NET 测试、17 项 Python 回归、16 项协作检查。
 
-真实 SHA 制品构建、A 同版 CI、PM 独立 OBS 验收和现站验证尚待完成。未上传镜像、未发布、未重启，原始台账和第 697 次保持暂停。
+首轮集成 B `4a20b40` 的 [CI #112](https://github.com/Explodewith-star/MuseSpace/actions/runs/49478567873) 通过；PM 在 OBS-06-R1 独立复现两端全零误报一致，首轮未通过。修复候选 A2 `d04f0b097a7bda6973caa2d7fe47775f46532ecd` 从 A 派生；集成 B2 保留 B 与 A2。接口将全零视为无版本，界面将任一端全零显示为未知；新增两端分别全零及同时全零的回归。
+
+真实 SHA 制品构建、A2 同版 CI、B2 同版 CI、PM 独立复验和现站验证分开核对。未上传镜像、未发布、未重启，原始台账和第 697 次保持暂停。
 
 以下为立项方案及原始校验门槛，历史权限口径以当前阶段为准。
 

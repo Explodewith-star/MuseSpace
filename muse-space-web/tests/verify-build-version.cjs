@@ -1,4 +1,4 @@
-// Browser verification of two production-mode builds, with a disposable version endpoint.
+// Browser verification of three production-mode builds, with a disposable version endpoint.
 // Use playwright-core from a separate tooling directory via NODE_PATH.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -8,10 +8,12 @@ const { chromium } = require('playwright-core')
 
 const a = 'a'.repeat(40)
 const b = 'b'.repeat(40)
+const zero = '0'.repeat(40)
 async function verify() {
   let dist = path.resolve(process.argv[2])
   const second = path.resolve(process.argv[3])
-  let api = a
+  const zeroDist = path.resolve(process.argv[4])
+  let api = a.toUpperCase()
   let status = 200
   let calls = 0
   const server = http.createServer((req, res) => {
@@ -67,8 +69,24 @@ async function verify() {
     await page.goto(base + '/about')
     await observed(/^Web 与 API 版本一致$/)
     assert.equal(await page.getByTestId('web-revision').innerText(), b)
-    assert.equal(calls, 5)
-    console.log('Version UI passed: matching, mismatch, invalid, unavailable, navigation, fresh build.')
+    const unknown = () => observed('版本未知，无法判断是否一致')
+    api = zero
+    await refresh()
+    await unknown()
+    assert.equal(await page.getByTestId('web-revision').innerText(), b)
+    assert.equal(await page.getByTestId('api-revision').innerText(), '未知')
+    dist = zeroDist
+    api = b
+    await page.goto(base + '/about')
+    await unknown()
+    assert.equal(await page.getByTestId('web-revision').innerText(), '未知')
+    assert.equal(await page.getByTestId('api-revision').innerText(), b)
+    api = zero
+    await refresh()
+    await unknown()
+    assert.equal(await page.getByTestId('api-revision').innerText(), '未知')
+    assert.equal(calls, 8)
+    console.log('Version UI passed: matching, mismatch, invalid, unavailable, navigation, fresh build, all-zero sentinel on either or both sides.')
   } finally {
     await browser?.close()
     server.close()
