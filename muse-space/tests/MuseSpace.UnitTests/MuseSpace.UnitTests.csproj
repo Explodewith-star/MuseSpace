@@ -31,4 +31,7 @@
     <ProjectReference Include="..\..\src\MuseSpace.Contracts\MuseSpace.Contracts.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Fixtures/P1M2ReaderInputs.json;Fixtures/P1M2ReaderAnswers.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

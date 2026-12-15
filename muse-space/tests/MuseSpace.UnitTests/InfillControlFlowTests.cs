@@ -42,7 +42,7 @@ public sealed class InfillControlFlowTests
                 + "交接簿摊开，末栏还空着。窗边的值班铃响了一遍。外头的天已经暗下来，桌上的灯把几道细小的划痕照得很清楚。";
             if (relation)
                 return new(story, anchor, "吴乔和陆衡是兄妹。",
-                    [Fact("关系", "兄妹", "句子明确交代哪种关系？", "兄妹", "只是在同处工作")]);
+                    [Fact("关系", "兄妹", "句子明确交代哪种关系？", "兄妹", "只是在同处工作", "仅有称呼")]);
             return new(story, anchor, "吴乔把编号卡固定在记录板上，松手后仍留在板上。",
                 [Fact("执行者", "吴乔", "谁执行了固定动作？", "吴乔", "陆衡"),
                  Fact("对象", "编号卡", "处理的是哪件物品？", "编号卡", "湿箱便条"),
@@ -61,7 +61,7 @@ public sealed class InfillControlFlowTests
         {
             const string anchor = "邵禾把主幕的拉绳引到侧墙。";
             return new("座位还没开放，值班表挂在推门旁。方翎从幕布边退开半步。" + anchor
-                + "侧墙有一只空绳钩。门厅的广播尚未开始。天花板两排小灯亮着，台阶旁还堆着上一场没搬走的空椅子。", anchor, "邵禾把主幕拉绳固定在墙钩上，墙钩最终仍承担拉力。",
+                + "侧墙上有几道旧粉笔印。门厅的广播尚未开始。天花板两排小灯亮着，台阶旁还堆着上一场没搬走的空椅子。", anchor, "邵禾把主幕拉绳固定在墙钩上，墙钩最终仍承担拉力。",
                 [Fact("执行者", "邵禾", "末了由谁处理绳子？", "邵禾", "方翎"),
                  Fact("对象", "主幕拉绳", "处理的是哪根绳？", "主幕拉绳", "旁幕拉绳"),
                  Fact("结果", "墙钩最终仍承担拉力", "最终拉力在何处？", "墙钩承担", "仍在手中或已经解开")]);
@@ -102,7 +102,8 @@ public sealed class InfillControlFlowTests
     [InlineData("社区放映室", false, "邵禾把主幕拉绳搭到墙钩旁，掌心仍吃着幕布的分量。", "邵禾/主幕拉绳/仍在手中或已经解开", "结果")]
     [InlineData("社区放映室", false, "方翎把主幕拉绳绕过墙钩两圈，撑住整幅幕布的已不是他的手。", "方翎/主幕拉绳/墙钩承担", "执行者")]
     [InlineData("社区放映室", false, "邵禾把主幕拉绳绕上墙钩又解开，末了仍由她攥着。", "邵禾/主幕拉绳/仍在手中或已经解开", "结果")]
-    [InlineData("流动图书点", true, "陆衡像在家里那样叫了吴乔一声妹妹。", "兄妹", "")]
+    [InlineData("流动图书点", true, "吴乔接过哥哥陆衡递来的交接簿。", "兄妹", "")]
+    [InlineData("流动图书点", true, "陆衡像在家里那样叫了吴乔一声妹妹。", "仅有称呼", "关系")]
     [InlineData("流动图书点", true, "陆衡站在吴乔旁边，和她一起等开门。", "只是在同处工作", "关系")]
     public async Task FromApprovedOmissionToPreview(string scene, bool relation, string sentence,
         string readings, string failedRole)
