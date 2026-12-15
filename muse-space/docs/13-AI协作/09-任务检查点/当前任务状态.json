@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "INFRA-001 R4 恢复独立通过；跨端共享台账方案待审",
+  "stage": "INFRA-001 共享台账：同机双 OS 方案通过，待环境授权",
   "goal": "满足原计划首案八章开工条件后暂停并交负责人统一验收；不自行生成第一章。",
   "branch": "codex-staging",
-  "base": "76fd5d1f22e679d38735d8479f8973956751de3d",
+  "base": "391a839870d88b73c4a19683d48723d14e0199e6",
   "updated": "2026-12-15",
   "record": "muse-space/docs/06-开发记录/进行中/INFRA-001.md",
   "verification": "CI #121 三绿；PM 独立 PostgreSQL 17.12 两轮恢复，八项通过，重启后 HTTP 503 和零外发。",
-  "next": "先审 Windows/Linux 同一隔离权威台账验证的范围与边界，不启用新环境或权限。真实台账、第 697 次、生产和正文冻结。",
+  "next": "获批并确认无自动恢复其他容器后，才可用现有 Docker 实验 S1～S8；异机与真实托管须另验。真实台账、第 697 次、生产和正文冻结。",
   "exceptions": {}
 }
