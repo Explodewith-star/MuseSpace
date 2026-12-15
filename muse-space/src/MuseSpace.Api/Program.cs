@@ -102,6 +102,16 @@ try
     app.UseAuthorization();
     // 按当前用户加载 LLM 偏好（必须在 UseAuthentication 之后）
     app.UseMiddleware<LlmPreferenceMiddleware>();
+    var buildRevision = Environment.GetEnvironmentVariable("MUSESPACE_BUILD_REVISION");
+    var revision = buildRevision is { Length: 40 } && buildRevision.All(Uri.IsHexDigit)
+        ? buildRevision.ToLowerInvariant()
+        : null;
+    app.MapGet("/api/version", (HttpContext context) =>
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(new { revision });
+    }).AllowAnonymous().WithMetadata(new SkipLlmPreferenceAttribute());
+
     app.MapControllers();
     app.MapHub<NovelImportHub>("/hubs/novel-import");
     app.MapHub<AgentProgressHub>("/hubs/agent-progress");

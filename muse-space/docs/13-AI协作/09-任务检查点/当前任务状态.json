@@ -1,12 +1,12 @@
 {
   "id": "INFRA-003",
-  "stage": "现有站点旧版镜像对已只读核验；额度进入交接档，停在首次版本切换前",
+  "stage": "版本可观测性隔离小步：候选 A / 集成 B",
   "goal": "让 PM 在现有 MuseSpace 测试站使用并核对每阶段的最新同版候选，提交可复现的产品反馈。",
   "branch": "codex-staging",
-  "base": "6a4cbff321ac1e826440a6d262ccd518f24ded3e",
+  "base": "f906b67243f5affc2e871b8ceeddccdceec1f700",
   "updated": "2026-12-15",
   "record": "muse-space/docs/06-开发记录/进行中/INFRA-003.md",
-  "verification": "候选 CI #110 及 S2-01 隔离双镜像构建通过，无候选镜像上传。现网 3709d48 两个运行镜像均与 GHCR 的 linux/amd64 配置摘要一致。未切换、未重启。INFRA-001 第二切片已独立验收，CI #109 通过。",
-  "next": "按 PM 通知完成本次交接，不开新任务。恢复前复查两个额度窗口，确认确切交付 SHA、同版 CI 与门禁绑定、队列和数据库兼容性、备份与回退，再取得指定版本发布授权。真实调用 696/800、余 104、零在途，#697 暂停。",
+  "verification": "最小候选 A 98555dcfaac50ccd637cbbdcd99f6b01ca50324b 从 3709d48 派生。集成 B 保留 staging 历史及 A；只验证版本入口，不发布。",
+  "next": "分别核 A 的最小差异、B 同版 CI 与 PM 独立 OBS 验收；A 精确制品和上线前检查分开。现站、原始台账迁移和第 697 次保持暂停。",
   "exceptions": {}
 }

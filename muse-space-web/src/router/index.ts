@@ -16,6 +16,12 @@ const routes: RouteRecordRaw[] = [
   },
   ...projectRoutes,
   {
+    path: '/about',
+    name: 'About',
+    component: () => import('@/views/AboutView.vue'),
+    meta: { public: true },
+  },
+  {
     path: '/character-pool',
     name: 'CharacterPool',
     component: () => import('@/views/character-pool/index.vue'),
