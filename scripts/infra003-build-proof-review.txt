@@ -1,0 +1,292 @@
+# Reviewed one-off build-only proof. Not a deployment source.
+name: MuseSpace candidate build proof
+on:
+  push:
+    branches: ['proof/infra003-build-only']
+permissions: {}
+concurrency:
+  group: musespace-candidate-build-proof
+  cancel-in-progress: false
+jobs:
+  build-proof:
+    if: github.repository == 'Explodewith-star/MuseSpace' && github.ref == 'refs/heads/proof/infra003-build-only'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: proof-controller
+      - name: Prepare fixed self-contained proof helpers
+        run: |
+          set -euo pipefail
+          test "$(git -C proof-controller rev-parse HEAD)" = "$GITHUB_SHA"
+          cat > "$RUNNER_TEMP/muse_cd_gate.py" <<'MUSE_GATE_END'
+          """Read-only candidate gate for a proposed hosted image build. No registry or deployment writes."""
+          import json
+          import os
+          import re
+          import sys
+          from urllib.parse import urlencode
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          REPOSITORY = "Explodewith-star/MuseSpace"
+          REPOSITORY_ID = 1214027901
+          BRANCH = "codex-staging"
+          VERIFY_PATH = ".github/workflows/validate.yml"
+          API = f"https://api.github.com/repos/{REPOSITORY}"
+
+
+          class Deny(Exception):
+              pass
+
+
+          def require(ok, reason):
+              if not ok:
+                  raise Deny(reason)
+
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  # Never forward the workflow token to another location.
+                  raise Deny("unexpected API redirect")
+
+
+          def github(path):
+              token = os.environ.get("GH_TOKEN")
+              require(bool(token), "missing Actions read token")
+              response = build_opener(NoRedirect).open(Request(API + path, headers={
+                  "Authorization": "Bearer " + token,
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              }), timeout=20)
+              with response:
+                  raw = response.read(1_000_001)
+              require(len(raw) <= 1_000_000, "unexpected response size")
+              return json.loads(raw)
+
+
+          def identity(obj):
+              return type(obj) is dict and obj.get("id") == REPOSITORY_ID
+
+
+          def positive(v):
+              return type(v) is int and 0 < v < 2**63
+
+
+          def gate(sha, read=github):
+              require(type(sha) is str and re.fullmatch("[0-9a-f]{40}", sha) is not None,
+                      "expected a full 40-character candidate SHA")
+              head = read(f"/git/ref/heads/{BRANCH}")
+              require(head.get("ref") == f"refs/heads/{BRANCH}" and
+                      head.get("object", {}).get("type") == "commit" and
+                      head.get("object", {}).get("sha") == sha, "candidate is not current staging head")
+
+              query = urlencode({"branch": BRANCH, "head_sha": sha, "event": "push", "per_page": 10})
+              listing = read("/actions/workflows/validate.yml/runs?" + query)
+              runs = listing.get("workflow_runs")
+              require(type(runs) is list and len(runs) > 0, "no validation run for candidate")
+              # Use latest run, not an older success after a failed or pending rerun.
+              require(all(type(r) is dict and positive(r.get("run_number")) for r in runs),
+                      "invalid validation list")
+              run = max(runs, key=lambda r: r["run_number"])
+              rid, attempt, workflow_id = (run.get(k) for k in ("id", "run_attempt", "workflow_id"))
+              require(all(positive(n) for n in (rid, attempt, workflow_id)), "invalid run identity")
+              require(run.get("head_sha") == sha and run.get("head_branch") == BRANCH and
+                      run.get("event") == "push" and run.get("path") == VERIFY_PATH and
+                      identity(run.get("head_repository")) and identity(run.get("repository")) and
+                      run.get("status") == "completed" and run.get("conclusion") == "success",
+                      "latest validation is not successful for exact repository, ref and SHA")
+
+              jobs = read(f"/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
+              results = jobs.get("jobs")
+              require(type(results) is list and len(results) == jobs.get("total_count") == 2,
+                      "expected exactly the two required jobs")
+              names = set()
+              for j in results:
+                  require(type(j) is dict and j.get("name") in ("verify", "gateway") and
+                          j.get("run_id") == rid and j.get("head_sha") == sha and
+                          j.get("status") == "completed" and j.get("conclusion") == "success",
+                          "failed or mismatched validation job")
+                  names.add(j["name"])
+              require(names == {"verify", "gateway"}, "a required job is absent")
+
+              # Fail closed if a rerun or a new push raced the preceding checks.
+              latest = read(f"/actions/runs/{rid}")
+              require(all(latest.get(k) == run.get(k) for k in
+                          ("id", "run_attempt", "workflow_id", "head_sha", "status", "conclusion")),
+                      "validation state changed")
+              require(read(f"/git/ref/heads/{BRANCH}") == head, "staging branch moved")
+              return {"repository": REPOSITORY, "sha": sha, "branch": BRANCH,
+                      "ci_workflow_id": workflow_id, "ci_run_id": rid, "ci_attempt": attempt,
+                      "jobs": ["verify", "gateway"], "kind": "build-only-not-approved-for-deployment"}
+
+
+          if __name__ == "__main__":
+              try:
+                  require(len(sys.argv) == 2, "expected candidate SHA as the only argument")
+                  print(json.dumps(gate(sys.argv[1]), sort_keys=True))
+              except Deny as ex:
+                  print(str(ex), file=sys.stderr)
+                  sys.exit(2)
+              except (OSError, ValueError, TypeError, AttributeError):
+                  print("candidate check unavailable or malformed", file=sys.stderr)
+                  sys.exit(2)
+          MUSE_GATE_END
+                    cat > "$RUNNER_TEMP/muse_cd_oci_proof.py" <<'MUSE_OCI_END'
+          """Verify a local, single-platform OCI pair produced by the draft dry-run."""
+          import hashlib
+          import json
+          import re
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          REVISION = "org.opencontainers.image.revision"
+          DIGEST = r"sha256:[0-9a-f]{64}"
+          MAX = 1_000_000
+
+
+          def expect(valid, msg):
+              if not valid:
+                  raise ValueError(msg)
+
+
+          def small_json(fs, name, digest=None):
+              matches = [m for m in fs if m.name == name or m.name == "./" + name]
+              expect(len(matches) == 1 and matches[0].isfile() and
+                     0 < matches[0].size <= MAX, "OCI metadata absent, duplicated or oversized")
+              with fs.extractfile(matches[0]) as source:
+                  raw = source.read(MAX + 1)
+              expect(len(raw) <= MAX, "invalid OCI metadata length")
+              if digest is not None:
+                  expect("sha256:" + hashlib.sha256(raw).hexdigest() == digest, "OCI digest mismatch")
+              return json.loads(raw)
+
+
+          def descriptor(item, media_type):
+              digest = item.get("digest")
+              expect(item.get("mediaType") == media_type and type(digest) is str and
+                     re.fullmatch(DIGEST, digest), "unexpected OCI descriptor")
+              return digest
+
+
+          def web_asset_revision(fs, layers, revision):
+              # Inspect actual packaged assets, not just metadata or a second web build.
+              base = "usr/share/nginx/html/assets/"
+              shas = {}
+              for item in layers:
+                  d = item.get("digest")
+                  expect(type(d) is str and re.fullmatch(DIGEST, d) is not None, "invalid layer digest")
+                  name = "blobs/sha256/" + d[7:]
+                  members = [m for m in fs if m.name in (name, "./" + name)]
+                  expect(len(members) == 1 and members[0].isfile(), "missing OCI layer")
+                  # OCI gzip/plain layers both work with streaming autodetection.
+                  with fs.extractfile(members[0]) as stream, tarfile.open(fileobj=stream, mode="r|*") as layer:
+                      for f in layer:
+                          n = f.name.removeprefix("./")
+                          if n.startswith("usr/share/nginx/") and any(x.startswith(".wh.") for x in n.split("/")):
+                              raise ValueError("web asset whiteout requires manual inspection")
+                          if not n.startswith(base) or not re.fullmatch(r"[-A-Za-z0-9_.]+\.js", n[len(base):]):
+                              continue
+                          expect(f.isfile() and 0 < f.size <= 30_000_000, "invalid Web JS member")
+                          with layer.extractfile(f) as asset:
+                              shas[n] = (revision.encode() in asset.read())
+              expect(any(shas.values()), "injected Web revision not found in packaged JS")
+
+
+          def artifact(name, revision, expected_key):
+              def blob(digest):
+                  return "blobs/sha256/" + digest.split(":")[1]
+
+              with tarfile.open(name, mode="r:") as fs:
+                  index = small_json(fs, "index.json")
+                  expect(index.get("schemaVersion") == 2 and len(index.get("manifests", [])) == 1,
+                         "expected one platform manifest")
+                  d = descriptor(index["manifests"][0], "application/vnd.oci.image.manifest.v1+json")
+                  manifest = small_json(fs, blob(d), d)
+                  expect(manifest.get("schemaVersion") == 2 and len(manifest.get("layers", [])) > 0,
+                         "invalid image manifest")
+                  c = descriptor(manifest["config"], "application/vnd.oci.image.config.v1+json")
+                  conf = small_json(fs, blob(c), c)
+                  expect((conf.get("os"), conf.get("architecture")) == ("linux", "amd64"),
+                         "unexpected OS or architecture")
+                  expect(conf["config"]["Labels"].get(REVISION) == revision, "incorrect revision label")
+                  if expected_key == "api":
+                      expect("MUSESPACE_BUILD_REVISION=" + revision in conf["config"].get("Env", []),
+                             "API build revision absent")
+                  else:
+                      web_asset_revision(fs, manifest["layers"], revision)
+                  return d
+
+
+          def verify(source, api, web):
+              record = json.loads(Path(source).read_text())
+              sha = record["sha"]
+              expect(re.fullmatch("[0-9a-f]{40}", sha) is not None and
+                     record["kind"] == "build-only-not-approved-for-deployment", "wrong source")
+              a, w = artifact(api, sha, "api"), artifact(web, sha, "web")
+              expect(a != w, "unexpected duplicate image digest")
+              return {**record, "local_oci_manifests": {"api": a, "web": w},
+                      "registry_published": False, "deployed": False}
+
+
+          if __name__ == "__main__":
+              try:
+                  expect(len(sys.argv) == 4, "expected source and two OCI paths")
+                  print(json.dumps(verify(*sys.argv[1:]), sort_keys=True))
+              except (OSError, ValueError, TypeError, KeyError, AttributeError, tarfile.TarError) as ex:
+                  print(f"OCI proof not accepted: {type(ex).__name__}", file=sys.stderr)
+                  sys.exit(2)
+          MUSE_OCI_END
+      - name: Verify present staging SHA and exact validation attempt
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: 6a4cbff321ac1e826440a6d262ccd518f24ded3e
+        run: |
+          set -euo pipefail
+          python3 -B "$RUNNER_TEMP/muse_cd_gate.py" "$CANDIDATE_SHA" > "$RUNNER_TEMP/verified-ci-source.json"
+          jq -e '.ci_workflow_id == 450796804 and .ci_run_id == 49455319975 and .ci_attempt == 1' "$RUNNER_TEMP/verified-ci-source.json" >/dev/null
+          printf 'sha=%s\n' "$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+          path: candidate
+      - name: Build both candidates locally on the ephemeral runner
+        env:
+          CANDIDATE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          docker buildx create --name musespace-proof --driver docker-container
+          # OCI files exist only on this runner. No package push and no host credentials.
+          docker buildx build --builder musespace-proof --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$CANDIDATE_SHA" \
+            --build-arg "MUSESPACE_BUILD_REVISION=$CANDIDATE_SHA" \
+            --output "type=oci,dest=$RUNNER_TEMP/api.oci.tar" \
+            --file candidate/muse-space/deployment/Dockerfile candidate/muse-space
+          docker buildx build --builder musespace-proof --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$CANDIDATE_SHA" \
+            --build-arg "VITE_BUILD_REVISION=$CANDIDATE_SHA" \
+            --output "type=oci,dest=$RUNNER_TEMP/web.oci.tar" \
+            --file candidate/muse-space-web/Dockerfile candidate/muse-space-web
+          python3 -B "$RUNNER_TEMP/muse_cd_oci_proof.py" \
+            "$RUNNER_TEMP/verified-ci-source.json" "$RUNNER_TEMP/api.oci.tar" "$RUNNER_TEMP/web.oci.tar" \
+            > "$RUNNER_TEMP/build-proof.json"
+      - name: Recheck source before accepting the evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 -B "$RUNNER_TEMP/muse_cd_gate.py" "$CANDIDATE_SHA" > "$RUNNER_TEMP/rechecked-source.json"
+          cmp "$RUNNER_TEMP/verified-ci-source.json" "$RUNNER_TEMP/rechecked-source.json"
+          jq --arg controller "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID"             --arg attempt "$GITHUB_RUN_ATTEMPT"             '. + {controller_sha:$controller, build_run_id:($run|tonumber), build_attempt:($attempt|tonumber)}'             "$RUNNER_TEMP/build-proof.json" >> "$GITHUB_STEP_SUMMARY"
