@@ -106,3 +106,34 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: fixture-only-r4-db
         run: python3 -B muse-space/tests/ModelGateway/smoke.py --r4-synthetic
+
+  gateway-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    container:
+      image: postgres:17
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare dedicated PostgreSQL 17 rehearsal tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git openssl python3 util-linux
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the isolated fake-only gateway
+        run: |
+          dotnet restore muse-space/src/MuseSpace.ModelGateway --source https://api.nuget.org/v3/index.json
+          dotnet build muse-space/src/MuseSpace.ModelGateway -c Release --no-restore
+      - name: Restore an actual disposable backup and verify fail-closed behavior
+        run: |
+          dotnet_root=$(dirname "$(readlink -f "$(command -v dotnet)")")
+          runuser -u postgres -- env PATH="$dotnet_root:$PATH" DOTNET_ROOT="$dotnet_root" \
+            PG17_BIN=/usr/lib/postgresql/17/bin PG17_SHARE=/usr/share/postgresql/17 \
+            bash scripts/gateway-smoke-native.sh --r4-restore

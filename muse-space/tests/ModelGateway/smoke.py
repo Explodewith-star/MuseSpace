@@ -34,10 +34,10 @@ B1, B2 = "10000000-0000-0000-0000-000000000001", "10000000-0000-0000-0000-000000
 opener = build_opener(ProxyHandler({}))
 
 
-def psql(*args, user=PG_USER):
+def psql(*args, user=PG_USER, database=None):
     env = os.environ if user == PG_USER else {**os.environ, "PGPASSWORD": OPERATOR_PW[user]}
     return subprocess.check_output(
-        ["psql", "-h", HOST, "-p", str(PG_PORT), "-U", user, "-d", PG_DB,
+        ["psql", "-h", HOST, "-p", str(PG_PORT), "-U", user, "-d", database or PG_DB,
          "-XqAt", "-v", "ON_ERROR_STOP=1", *args],
         env=env, text=True, timeout=15,
     ).strip()
@@ -72,12 +72,12 @@ def submit(actor, key, slot, digest=SHA):
 
 
 @contextmanager
-def service(dispatch):
+def service(dispatch, database=None):
     allowed = ("PATH", "HOME", "DOTNET_ROOT", "DOTNET_CLI_HOME", "DOTNET_NOLOGO",
                "DOTNET_CLI_TELEMETRY_OPTOUT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR")
     env = {name: os.environ[name] for name in allowed if name in os.environ}
     env.update({"GATEWAY_LOOPBACK_PORT": str(PORT),
-           "GATEWAY_TEST_DB": f"Host={HOST};Port={PG_PORT};Database={PG_DB};Username=gateway_app;Password={APP_PW}",
+           "GATEWAY_TEST_DB": f"Host={HOST};Port={PG_PORT};Database={database or PG_DB};Username=gateway_app;Password={APP_PW}",
            "GATEWAY_DISPATCH_FAKE": str(int(dispatch))})
     for role, token in TOKENS.items():
         env[f"GATEWAY_{role.upper()}_TOKEN"] = token
@@ -137,6 +137,11 @@ if sql(EMPTY_DATABASE) != "t":
 if "--check-empty" in sys.argv:
     print("Dedicated empty database confirmed.")
     raise SystemExit(0)
+if "--r4-restore" in sys.argv:
+    directory = os.environ.get("GATEWAY_DISPOSABLE_CLUSTER")
+    if not directory or Path(sql("SHOW data_directory")).resolve() != Path(directory).resolve():
+        raise SystemExit("R4 restore requires a separately verified disposable cluster")
+
 for migration in sorted((APP / "Migrations").glob("*.sql")):
     psql("-f", str(migration))
 # A distinct credential can execute the reviewed state machine, not edit budget,
@@ -162,6 +167,11 @@ GRANT EXECUTE ON FUNCTION gateway.submit(text,text,uuid,text),gateway.claim(),ga
 assert sql("SELECT has_table_privilege('gateway_app','gateway.budget','UPDATE')") == "f"
 assert sql("SELECT has_table_privilege('gateway_app','gateway.slot','INSERT')") == "f"
 assert sql("SELECT has_schema_privilege('gateway_app','gateway','CREATE')") == "f"
+if "--r4-restore" in sys.argv:
+    from r4_restore import run
+    run(sql, psql, request, submit, service, SLOTS, (B1,B2), SHA, CONTENT,
+        HOST, PG_PORT, PG_USER, PG_DB, Path(directory).parent)
+    raise SystemExit(0)
 if "--r4-synthetic" in sys.argv:
     from r4_synthetic import run
     run(sql, psql, request, submit, service, SLOTS[0], B1, SHA, CONTENT)

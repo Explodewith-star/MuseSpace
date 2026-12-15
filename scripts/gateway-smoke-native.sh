@@ -13,6 +13,7 @@ export PATH="$PG17_BIN:$PATH"
 export PGUSER=postgres
 umask 077
 temp=$(mktemp -d)
+export GATEWAY_DISPOSABLE_CLUSTER="$temp/db"
 PGPORT=$(python3 -Ic 'import socket; s=socket.create_server(("127.0.0.1",0)); print(s.getsockname()[1])')
 PGPASSWORD=$(openssl rand -hex 24)
 export PGPORT PGPASSWORD
