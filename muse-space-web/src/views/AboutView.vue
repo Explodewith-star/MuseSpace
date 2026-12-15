@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 function validRevision(value: unknown): string | null {
-  return typeof value === 'string' && value.length === 40 && /^[a-f0-9]+$/i.test(value)
+  return typeof value === 'string' && value.length === 40 && /^[a-f0-9]+$/i.test(value) && value !== '0'.repeat(40)
     ? value.toLowerCase()
     : null
 }

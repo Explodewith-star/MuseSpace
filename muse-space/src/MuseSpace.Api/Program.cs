@@ -104,6 +104,7 @@ try
     app.UseMiddleware<LlmPreferenceMiddleware>();
     var buildRevision = Environment.GetEnvironmentVariable("MUSESPACE_BUILD_REVISION");
     var revision = buildRevision is { Length: 40 } && buildRevision.All(Uri.IsHexDigit)
+        && buildRevision.Any(ch => ch != '0')
         ? buildRevision.ToLowerInvariant()
         : null;
     app.MapGet("/api/version", (HttpContext context) =>
