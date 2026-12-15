@@ -219,6 +219,11 @@ onMounted(() => {
         <span>功能开关</span>
       </button>
 
+      <router-link to="/about" class="user-menu__item">
+        <i class="i-lucide-info" />
+        <span>关于 MuseSpace</span>
+      </router-link>
+
       <!-- 退出 -->
       <button class="user-menu__item user-menu__item--danger" @click="handleLogout">
         <i class="i-lucide-log-out" />
@@ -300,6 +305,11 @@ onMounted(() => {
       </div>
 
       <div class="user-menu__divider" />
+
+      <router-link to="/about" class="user-menu__item">
+        <i class="i-lucide-info" />
+        <span>关于 MuseSpace</span>
+      </router-link>
 
       <!-- 登录入口 -->
       <router-link to="/login" class="user-menu__item">
