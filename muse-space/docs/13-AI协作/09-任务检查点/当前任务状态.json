@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "P1-M2：PM-M2-03 实际审读包版本绑定",
+  "stage": "INFRA-001 R4：隔离合成历史导入与只读对账",
   "goal": "满足原计划首案八章开工条件后暂停并交负责人统一验收；不自行生成第一章。",
   "branch": "codex-staging",
-  "base": "15e9ac3d2dcc4a7cdd60865a820452dc4babc8f0",
+  "base": "65bba77995c55950a194325db786b5e90e3cbb21",
   "updated": "2026-12-15",
-  "record": "muse-space/docs/06-开发记录/进行中/GEN-P2-P0-2.md",
-  "verification": "PM 复现同稿换题误放。已冻结并校验正文、题目和统一规则组成的实际输入包；原 10 段和人工预期不变。",
-  "next": "核同版 CI 和 PM 独立复验；再按审批确认 INFRA-001 R4 合成历史对账的最小范围。未实调、未迁移、未上线。",
+  "record": "muse-space/docs/06-开发记录/进行中/INFRA-001.md",
+  "verification": "P1-M2 判分独立复验通过；负责人批准 R4 最小合成演练。隔离 PostgreSQL 实测重复不多计、冲突不覆盖、逐条对账、全程零假发送。",
+  "next": "核同版 CI 与 PM 独立复验；旧快照/备份恢复是下一段。真实台账、第 697 次调用、首案写作与生产仍未开启。",
   "exceptions": {}
 }

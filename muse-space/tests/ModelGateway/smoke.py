@@ -162,6 +162,10 @@ GRANT EXECUTE ON FUNCTION gateway.submit(text,text,uuid,text),gateway.claim(),ga
 assert sql("SELECT has_table_privilege('gateway_app','gateway.budget','UPDATE')") == "f"
 assert sql("SELECT has_table_privilege('gateway_app','gateway.slot','INSERT')") == "f"
 assert sql("SELECT has_schema_privilege('gateway_app','gateway','CREATE')") == "f"
+if "--r4-synthetic" in sys.argv:
+    from r4_synthetic import run
+    run(sql, psql, request, submit, service, SLOTS[0], B1, SHA, CONTENT)
+    raise SystemExit(0)
 sql(f"""
 INSERT INTO gateway.budget(approved,enabled) VALUES (3,true);
 INSERT INTO gateway.batch(id,approved) VALUES ('{B1}',2),('{B2}',2);
