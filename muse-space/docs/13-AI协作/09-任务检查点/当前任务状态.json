@@ -1,12 +1,12 @@
 {
-  "id": "INFRA-003",
-  "stage": "版本可观测性：OBS-06-R1 隔离修复 A2 / 集成 B2",
-  "goal": "让 PM 在现有 MuseSpace 测试站使用并核对每阶段的最新同版候选，提交可复现的产品反馈。",
+  "id": "GEN-P2-P0-2",
+  "stage": "P1-M2：三个新合成场景的离线对照",
+  "goal": "满足原计划首案八章开工条件后暂停并交负责人统一验收；不自行生成第一章。",
   "branch": "codex-staging",
-  "base": "4a20b40a665ea52867d4f759b5188b321c5d794c",
+  "base": "dadd8fe8e72b4f1ccab2844044a8145f4f538185",
   "updated": "2026-12-15",
-  "record": "muse-space/docs/06-开发记录/进行中/INFRA-003.md",
-  "verification": "PM 首轮发现全零误报。最小候选 A2 d04f0b097a7bda6973caa2d7fe47775f46532ecd 从 A 派生，B2 保留 B 与 A2；仅修复全零边界并补回归。",
-  "next": "核对 B2 同版 CI 并交 PM 独立复验。A2 同版 CI、精确制品、现站验收分开；现站、台账迁移和第 697 次保持暂停。",
+  "record": "muse-space/docs/06-开发记录/进行中/GEN-P2-P0-2.md",
+  "verification": "保留历史末拍失败；当前旧 48 与新 14 项离线回归均通过。未变更产品路径。",
+  "next": "核同版 CI 和 PM 独立复验；正式 12 稿盲测、P0-3 底本隔离和作者批准设计仍待。真实调用、台账与生产保持暂停。",
   "exceptions": {}
 }
