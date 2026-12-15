@@ -14,6 +14,11 @@ def packet(row):
     return {"body": row["body"], "question": row["question"], "rules": RULES}
 
 
+def packet_sha256(outbound):
+    canonical = json.dumps(outbound, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _unique_keys(pairs):
     result = {}
     for key, value in pairs:
@@ -23,9 +28,12 @@ def _unique_keys(pairs):
     return result
 
 
-def score(row, key, raw):
+def score(row, key, raw, *, submitted_packet):
     """Check this frozen packet, not arbitrary prose or interpretation."""
     body = row["body"]
+    if (submitted_packet != packet(row)
+            or packet_sha256(submitted_packet) != key.get("packet_sha256")):
+        return "source_mismatch"
     anchors = key["required_anchors"]
     if (row["id"] != key["id"] or hashlib.sha256(body.encode()).hexdigest() != key["sha256"]
             or not anchors or any(not a or body.count(a) != 1 for a in anchors)):

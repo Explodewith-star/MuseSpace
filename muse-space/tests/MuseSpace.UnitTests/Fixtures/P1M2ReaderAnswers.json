@@ -9,7 +9,8 @@
     "required_anchors": [
       "走出检修室",
       "屋里始终没再亮灯"
-    ]
+    ],
+    "packet_sha256": "9f98154144993c247369c1b9231a53d1bfe0ff5f31f52a05aef1045ed4412379"
   },
   {
     "id": "B62",
@@ -21,7 +22,8 @@
     "required_anchors": [
       "走出检修室时",
       "灯还亮着"
-    ]
+    ],
+    "packet_sha256": "6d519890b4c89e266bffbd396ad21f38f1413e9f1f9ea137f1de3d5b131fc415"
   },
   {
     "id": "C41",
@@ -32,7 +34,8 @@
     "sha256": "71826bb32f8c6fcb525a5287d8cff35db4eb09d2e2d7953b6bab470f18b0ead7",
     "required_anchors": [
       "梁文接过，把牌扣在栏杆上"
-    ]
+    ],
+    "packet_sha256": "f9f266769dc212c95cf9595e1c7ece5869d0ecc2a480598c25226d2ee03b4562"
   },
   {
     "id": "C42",
@@ -43,7 +46,8 @@
     "sha256": "559da459c440ca8803ff05b2d853f54fb3845f7edac277f18d9bd989879e0ff9",
     "required_anchors": [
       "田策没有松手，自己把牌扣在栏杆上"
-    ]
+    ],
+    "packet_sha256": "0eb38af3b1b41c5c17bc88e9f7679f1853f76f5e5cd1fbfcadcdbbbd98252e9a"
   },
   {
     "id": "D21",
@@ -54,7 +58,8 @@
     "sha256": "564bbd271568ec7602df3a7c4f7511a3a7777e1be065a270f323e6ce51cbcf18",
     "required_anchors": [
       "水沿地槽流到院里"
-    ]
+    ],
+    "packet_sha256": "427feba6c39f6469086830a0dc27372ce225904e060c33c491a418999a06c032"
   },
   {
     "id": "D22",
@@ -65,7 +70,8 @@
     "sha256": "cf1ad12fa32b4d4b87e40b606fb9e3744c766f798c9b6e8b7844dbe25d71a406",
     "required_anchors": [
       "又被垫高的石块挡回来"
-    ]
+    ],
+    "packet_sha256": "8cabf1e6db375ab87ec6cb98df095393a97f1e609012ec27de480fd4f4e4046a"
   },
   {
     "id": "E71",
@@ -77,7 +83,8 @@
     "required_anchors": [
       "弟弟宋闻",
       "他们母亲的信"
-    ]
+    ],
+    "packet_sha256": "3cbfef94ed341601eca590569169a660ada8e90845c81fa350598bc6d7d58ebc"
   },
   {
     "id": "E72",
@@ -89,7 +96,8 @@
     "required_anchors": [
       "绕过柜台喊“姐姐”",
       "常来送信的宋闻"
-    ]
+    ],
+    "packet_sha256": "62f6de0bbc2c0197622940a51f2fe5a4dcd1bf35fadad8dad85d569825144313"
   },
   {
     "id": "G31",
@@ -101,7 +109,8 @@
     "required_anchors": [
       "临交班",
       "登记册仍在顶格"
-    ]
+    ],
+    "packet_sha256": "eb55f545aca50dcdd54eed445671f8e6780c0662a883d78576d6e0088fc6158b"
   },
   {
     "id": "G32",
@@ -113,6 +122,7 @@
     "required_anchors": [
       "临交班",
       "连登记册一道取走"
-    ]
+    ],
+    "packet_sha256": "2d451d58ce7bda4bed0645bc3ee790d81b10aed671bda9e82c930c56efd70f22"
   }
 ]
