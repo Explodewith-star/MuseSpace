@@ -34,12 +34,16 @@ public sealed class ChapterDraftRecoveryService(
         var notifications = scope.ServiceProvider.GetRequiredService<ITaskProgressService>();
         foreach (var task in await tasks.FindExpiredAsync(ct))
         {
-            var chapter = await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct);
-            if (chapter?.LastDraftTaskId == task.Id)
+            var projected = task.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft;
+            var saved = projected
+                ? await tasks.WasApprovedDraftSavedAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, task.Id, ct)
+                : (await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct))?.LastDraftTaskId == task.Id;
+            if (saved)
             {
-                await tasks.FinishAsync(task, task.Status, null, null, ct, postProcessingPending: true,
+                await tasks.FinishAsync(task, task.Status, null, null, ct, postProcessingPending: !projected,
                     traceWarning: TraceInterrupted);
-                await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理在运行中断后未能确认。", ct);
+                if (!projected)
+                    await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理在运行中断后未能确认。", ct);
             }
             else if (task.Status == BackgroundTaskStatus.Pending)
             {

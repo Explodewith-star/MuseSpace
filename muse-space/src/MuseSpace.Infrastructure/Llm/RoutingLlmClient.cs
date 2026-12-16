@@ -14,6 +14,8 @@ public sealed class RoutingLlmClient : ILlmClient
     private readonly DeepSeekLlmClient _deepSeek;
     private readonly VeniceLlmClient _venice;
     private readonly LlmProviderSelector _selector;
+    // RoutingLlmClient is scoped. Only the dedicated job installs a guard on its own scope.
+    private Func<CancellationToken, Task<bool>>? _projectionGuard;
 
     internal string RequestModel => _selector.Active switch
     {
@@ -34,33 +36,59 @@ public sealed class RoutingLlmClient : ILlmClient
         _selector = selector;
     }
 
-    public Task<LlmChatResult> ChatAsync(
-        string systemPrompt,
-        string userPrompt,
-        CancellationToken cancellationToken = default)
+    internal IDisposable GuardApprovedProjection(Func<CancellationToken, Task<bool>> verify)
+    {
+        if (_projectionGuard is not null) throw new InvalidOperationException("Draft call guard already installed.");
+        _projectionGuard = verify;
+        return new GuardLease(this);
+    }
+
+    private sealed class GuardLease(RoutingLlmClient owner) : IDisposable
+    {
+        public void Dispose() => owner._projectionGuard = null;
+    }
+
+    public Task<LlmChatResult> ChatAsync(string systemPrompt, string userPrompt, CancellationToken cancellationToken = default)
+        => Guarded(() => DispatchChat(systemPrompt, userPrompt, cancellationToken), cancellationToken);
+
+    private Task<LlmChatResult> DispatchChat(string system, string user, CancellationToken ct)
         => _selector.Active switch
         {
-            LlmProviderType.DeepSeek => _deepSeek.ChatAsync(systemPrompt, userPrompt, cancellationToken),
-            LlmProviderType.Venice => _venice.ChatAsync(systemPrompt, userPrompt, cancellationToken),
-            _ => _openRouter.ChatAsync(systemPrompt, userPrompt, cancellationToken),
+            LlmProviderType.DeepSeek => _deepSeek.ChatAsync(system, user, ct),
+            LlmProviderType.Venice => _venice.ChatAsync(system, user, ct),
+            _ => _openRouter.ChatAsync(system, user, ct),
         };
 
     public Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
         CancellationToken cancellationToken = default)
-        => _selector.Active == LlmProviderType.DeepSeek
-            ? _deepSeek.WriteDraftAsync(systemPrompt, userPrompt, cancellationToken)
-            : ChatAsync(systemPrompt, userPrompt, cancellationToken);
+        => Guarded(() => _selector.Active == LlmProviderType.DeepSeek
+                ? _deepSeek.WriteDraftAsync(systemPrompt, userPrompt, cancellationToken)
+                : DispatchChat(systemPrompt, userPrompt, cancellationToken),
+            cancellationToken);
+
+    private Task<LlmChatResult> Guarded(Func<Task<LlmChatResult>> delegateCall, CancellationToken ct)
+        => _projectionGuard is { } verify ? CheckBeforeAsync(verify, delegateCall, ct) : delegateCall();
+
+    private static async Task<LlmChatResult> CheckBeforeAsync(Func<CancellationToken, Task<bool>> verify,
+        Func<Task<LlmChatResult>> delegateCall, CancellationToken ct)
+    {
+        if (!await verify(ct)) throw new ApprovedProjectionRevokedException();
+        return await delegateCall();
+    }
 
     public IAsyncEnumerable<string> ChatWithHistoryStreamAsync(
-        string systemPrompt,
-        IReadOnlyList<LlmHistoryMessage> history,
-        string userMessage,
-        CancellationToken cancellationToken = default)
-        => _selector.Active switch
-        {
-            LlmProviderType.DeepSeek => _deepSeek.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
-            // Venice 不支持流式历史对话，回退到 OpenRouter
-            _ => _openRouter.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
-        };
+        string systemPrompt, IReadOnlyList<LlmHistoryMessage> history,
+        string userMessage, CancellationToken cancellationToken = default)
+        // No approved first-case route uses a history stream. Prevent an unreviewed future step
+        // reusing this scoped client from bringing in history or deferring authority past the guard.
+        => _projectionGuard is not null ? throw new ApprovedProjectionRevokedException()
+            : _selector.Active switch
+            {
+                LlmProviderType.DeepSeek => _deepSeek.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
+                // Venice 不支持流式历史对话，回退到 OpenRouter
+                _ => _openRouter.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),
+            };
 }
 
+internal sealed class ApprovedProjectionRevokedException()
+    : Exception("空白首章的任务授权或实际目标已失效，未调用模型。");

@@ -25,6 +25,10 @@ public sealed class DraftPipelineContext
     /// <summary>Assigned by the dedicated server-side job, never by ordinary request binding.</summary>
     public string? ContinuitySourcePolicy { get; init; }
 
+    // Only the protected, independently verified job supplies its prebuilt writer-only contract.
+    public bool UsesApprovedFirstChapterProjection { get; init; }
+    public Func<CancellationToken, Task<bool>>? CheckApprovedFirstChapterTargetAsync { get; init; }
+
     // ── 由 Steps 逐步填充 ──
 
     /// <summary>章节契约（由 ContractBuildStep 设置）</summary>

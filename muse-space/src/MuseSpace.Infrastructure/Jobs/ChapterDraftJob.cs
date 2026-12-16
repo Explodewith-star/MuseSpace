@@ -59,29 +59,54 @@ public sealed class ChapterDraftJob(
         GenerateChapterDraftRequest? options, CancellationToken ct)
     {
         var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (task is not null)
+        if (task is { TaskType: BackgroundTaskType.ChapterDraftGeneration })
             await RunAsync(task, options, skipEnqueue: false, ct);
     }
 
     // Deliberately distinct queue method: an old worker cannot bind it or
     // silently deserialize this into an ordinary ExecuteTrackedAsync run.
     [AutomaticRetry(Attempts = 0)]
-    public async Task ExecuteBlankFirstChapterV1Async(Guid taskId, Guid projectId, Guid chapterId, CancellationToken ct)
+    public Task ExecuteBlankFirstChapterV1Async(Guid taskId, Guid projectId, Guid chapterId, CancellationToken ct)
+        // Old jobs lack a persisted protected discriminator. Do not run or mutate an ambiguous task.
+        => Task.CompletedTask;
+
+    // Old workers do not recognize this method; no ordinary generation fallback.
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteApprovedBlankFirstChapterV2Async(Guid taskId, Guid projectId, Guid chapterId,
+        Guid runId, string admittedDigest, CancellationToken ct)
     {
         var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (task is not null)
-            await RunAsync(task, null, skipEnqueue: false, ct, ChapterContract.BlankFirstChapter);
+        if (task is not { Status: BackgroundTaskStatus.Pending, TaskType: BackgroundTaskType.ApprovedBlankChapterDraft })
+            return;
+        if (!ApprovedBlankFirstChapter.IsStartable(task, DateTime.UtcNow))
+        {
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Pending, "QUEUE_TIMEOUT",
+                "空白首章任务已过排队时限，未运行。", ct);
+            return;
+        }
+
+        var approved = ApprovedBlankFirstChapter.ReadConfigured();
+        if (approved is null || !approved.MatchesTask(task, runId, admittedDigest))
+        {
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Pending, "APPROVED_PROJECTION_REQUIRED",
+                "空白首章没有匹配的固定批准资料，未执行。", ct);
+            return;
+        }
+
+        // This lane deliberately suppresses the generic post-processing job. Its source loading
+        // has not been approved for a writer-only first case and cannot run implicitly.
+        await RunAsync(task, null, skipEnqueue: true, ct, approved);
     }
 
     private async Task<bool> RunAsync(BackgroundTaskRecord task,
         GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken,
-        string? continuitySourcePolicy = null)
+        ApprovedBlankFirstChapter? approved = null)
     {
         var projectId = task.StoryProjectId!.Value;
         var chapterId = task.ChapterId!.Value;
         using var scope = logger.BeginScope("Draft task {TaskId} for project {ProjectId} chapter {ChapterId}",
             task.Id, projectId, chapterId);
-        if (!await tasks.StartAsync(task.Id, stoppingToken)) return false;
+        if (!await tasks.StartAsync(task.Id, stoppingToken, approvedProjection: approved is not null)) return false;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         timeout.CancelAfter(ChapterDraftTracker.RunTimeout);
@@ -93,28 +118,50 @@ public sealed class ChapterDraftJob(
         {
             await tasks.SaveTraceAsync(task.Id, trace, ct);
             await PublishAsync(task, ct);
+            Func<CancellationToken, Task<bool>>? fresh = approved is null ? null
+                : token => approved.StillFreshForTaskAsync(tasks, db, token);
+            if (fresh is not null && (llmClient is not RoutingLlmClient || !await fresh(ct)))
+                return await FailAsync(task, trace, "APPROVED_PROJECTION_REVOKED", "空白首章的任务授权或实际目标已失效，未执行。");
+            using var modelGuard = fresh is null ? null
+                : ((RoutingLlmClient)llmClient).GuardApprovedProjection(fresh);
             await ApplyUserLlmPreferenceAsync(task.UserId, ct);
             var model = (llmClient as RoutingLlmClient)?.RequestModel ?? selector.ActiveModel;
             await tasks.SetModelAsync(task.Id, selector.Active.ToString(), model, ct);
-            var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
-            if (chapter is null)
-                return await FailAsync(task, trace, "CHAPTER_NOT_FOUND", "章节已删除。");
-            if (chapter.Version != task.ChapterVersion)
-                return await FailAsync(task, trace, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
+            uint chapterVersion;
+            Guid outlineId;
+            if (approved is not null)
+            {
+                chapterVersion = approved.ChapterVersion;
+                outlineId = approved.OutlineId;
+                trace.MaterialNotes.Add("空白首章采用任务绑定的固定写作资料；未加载常规上下文或通用后处理。");
+            }
+            else
+            {
+                var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
+                if (chapter is null)
+                    return await FailAsync(task, trace, "CHAPTER_NOT_FOUND", "章节已删除。");
+                if (chapter.Version != task.ChapterVersion)
+                    return await FailAsync(task, trace, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
 
-            var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)
-                ?? await outlines.GetOrCreateDefaultAsync(projectId, ct);
+                var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)
+                    ?? await outlines.GetOrCreateDefaultAsync(projectId, ct);
+                chapterVersion = chapter.Version;
+                outlineId = outline.Id;
+            }
             trace.Steps[0] = trace.Steps[0] with { Status = "Completed" };
             string? reportedStage = null;
             result = new DraftPipelineContext
             {
                 ProjectId = projectId,
                 ChapterId = chapterId,
-                OutlineId = outline.Id,
+                OutlineId = outlineId,
                 TaskId = task.Id,
-                ExpectedChapterVersion = chapter.Version,
+                ExpectedChapterVersion = chapterVersion,
                 Options = options,
-                ContinuitySourcePolicy = continuitySourcePolicy,
+                ContinuitySourcePolicy = approved is null ? null : ChapterContract.BlankFirstChapter,
+                UsesApprovedFirstChapterProjection = approved is not null,
+                Contract = approved?.WriterContract(),
+                CheckApprovedFirstChapterTargetAsync = fresh,
                 Trace = trace,
                 SaveTraceAsync = token => tasks.SaveTraceAsync(task.Id, trace, token),
                 ReportStageAsync = async (step, token) =>
@@ -137,7 +184,7 @@ public sealed class ChapterDraftJob(
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            if (!await DraftWasSavedAsync(task))
+            if (!await DraftWasSavedAsync(task, approved is not null))
                 return await FailAsync(task, trace, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
                     stoppingToken.IsCancellationRequested ? "执行服务中断，请重试。" : "生成超过执行时限，请重试。", result);
         }
@@ -149,7 +196,7 @@ public sealed class ChapterDraftJob(
         catch (Exception ex)
         {
             logger.LogError(ex, "Chapter draft execution failed");
-            if (!await DraftWasSavedAsync(task))
+            if (!await DraftWasSavedAsync(task, approved is not null))
                 return await FailAsync(task, trace, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
         }
 
@@ -213,8 +260,11 @@ public sealed class ChapterDraftJob(
         }
     }
 
-    private async Task<bool> DraftWasSavedAsync(BackgroundTaskRecord task)
+    private async Task<bool> DraftWasSavedAsync(BackgroundTaskRecord task, bool projectionOnly)
     {
+        if (projectionOnly)
+            return await tasks.WasApprovedDraftSavedAsync(task.StoryProjectId!.Value, task.ChapterId!.Value,
+                task.Id, CancellationToken.None);
         var chapter = await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, CancellationToken.None);
         return chapter?.LastDraftTaskId == task.Id;
     }

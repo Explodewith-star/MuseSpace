@@ -1,3 +1,4 @@
+using MuseSpace.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Application.Abstractions.Repositories;
@@ -55,7 +56,8 @@ public sealed class TasksController : ControllerBase
         Id = r.Id,
         ProjectId = r.StoryProjectId,
         ChapterId = r.ChapterId,
-        TaskType = r.TaskType.ToString(),
+        TaskType = r.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft
+            ? nameof(BackgroundTaskType.ChapterDraftGeneration) : r.TaskType.ToString(),
         Status = r.Status.ToString(),
         Progress = r.Progress,
         Title = r.Title,

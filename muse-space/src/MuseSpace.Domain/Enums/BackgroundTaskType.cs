@@ -14,4 +14,6 @@ public enum BackgroundTaskType
     ChapterPlanning = 8,
     OutlineAdjust = 9,
     DraftRevision = 10,
+    // Durable execution lane; the same ordinary/protected tasks share the chapter/request indexes.
+    ApprovedBlankChapterDraft = 11,
 }

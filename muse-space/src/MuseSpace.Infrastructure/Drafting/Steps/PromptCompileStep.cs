@@ -78,7 +78,8 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             vars.TryAdd("creative_context", contract.CreativeContext);
 
         // ── 文风 ──
-        var styleProfile = await _styleProfileRepo.GetByProjectAsync(contract.ProjectId, ct);
+        var styleProfile = context.UsesApprovedFirstChapterProjection ? null
+            : await _styleProfileRepo.GetByProjectAsync(contract.ProjectId, ct);
         if (styleProfile is not null)
             vars.TryAdd("style_requirement", FormatStyleRequirement(styleProfile));
 

@@ -33,7 +33,8 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.RegenerateOutlineVolumeJob'
                      AND job.method_name = 'ExecuteAsync' THEN 'suggestion'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
-                     AND job.method_name IN ('ExecuteAsync', 'ExecuteTrackedAsync') THEN 'project'
+                     AND job.method_name IN ('ExecuteAsync', 'ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async',
+                                           'ExecuteApprovedBlankFirstChapterV2Async') THEN 'project'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterPlanEnrichJob'
                      AND job.method_name IN ('ExecuteByOutlineAsync', 'ExecuteByChapterAsync') THEN 'project'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ExtractNovelAssetsJob'
@@ -56,10 +57,10 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
                 END AS owner_type,
                 trim(both '"' from j.arguments->>CASE
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
-                         AND job.method_name = 'ExecuteTrackedAsync' THEN 1 ELSE 0 END) AS owner_argument,
+                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async') THEN 1 ELSE 0 END) AS owner_argument,
                 trim(both '"' from j.arguments->>CASE
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
-                         AND job.method_name = 'ExecuteTrackedAsync' THEN 2
+                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async') THEN 2
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
                          AND job.method_name = 'ExecuteAsync' THEN 1
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterPlanEnrichJob'

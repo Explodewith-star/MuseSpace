@@ -12,7 +12,7 @@ using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Drafting;
 using System.Diagnostics;
 using System.Text.Json;
-using MuseSpace.Application.Abstractions.Repositories;
+using MuseSpace.Infrastructure.Persistence;
 using MuseSpace.Application.Drafting.Pipeline;
 
 namespace MuseSpace.Api.Controllers;
@@ -131,6 +131,9 @@ public class ChaptersController : ControllerBase
         [FromBody] GenerateChapterDraftRequest? request,
         CancellationToken ct)
     {
+        if (await _draftTasks.HasProtectedSubmissionConflictAsync(projectId, chapterId, request?.RequestId, ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
+
         var chapter = await _draftTasks.ReadChapterAsync(projectId, chapterId, ct);
         if (chapter is null)
             return NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("章节不存在"));
@@ -143,6 +146,9 @@ public class ChaptersController : ControllerBase
                 "普通生成不接受承接策略字段；空白首章请明确调用受保护入口。"));
 
         var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct);
+        // Persisted task type is authoritative even if the protected approval is revoked.
+        if (task.TaskType != BackgroundTaskType.ChapterDraftGeneration)
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
         if (created)
         {
             string? jobId = null;
@@ -174,30 +180,34 @@ public class ChaptersController : ControllerBase
         return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(task)));
     }
 
-    // Separate route and job are the capability; no request-body value can turn protection off.
     [HttpPost("{chapterId:guid}/generate-blank-first-chapter-v1")]
     [ProjectAccess]
-    public async Task<ActionResult<ApiResponse<BlankFirstChapterDraftSubmission>>> GenerateBlankFirstChapterV1(
+    public IActionResult GenerateBlankFirstChapterV1()
+        => StatusCode(StatusCodes.Status410Gone,
+            ApiResponse<BlankFirstChapterDraftSubmission>.Fail("旧版入口缺少固定批准资料，不接受空白首章请求。"));
+
+    // New route and task are bound by server approval; request data cannot provide the trusted pin.
+    [HttpPost("{chapterId:guid}/generate-blank-first-chapter-v2")]
+    [ProjectAccess]
+    public async Task<ActionResult<ApiResponse<BlankFirstChapterDraftSubmission>>> GenerateBlankFirstChapterV2(
         Guid projectId, Guid chapterId, [FromBody] JsonElement request,
-        [FromServices] IStoryOutlineRepository outlines, CancellationToken ct)
+        [FromServices] MuseSpaceDbContext db, CancellationToken ct)
     {
-        const int policyVersion = 1;
+        const int policyVersion = 2;
         if (!TryGetBlankFirstChapterRequestId(request, out var requestId))
             return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
                 "空白首章请求只接受一个不重复的 requestId（非空 UUID）。"));
 
-        var chapter = await _draftTasks.ReadChapterAsync(projectId, chapterId, ct);
-        if (chapter is null)
-            return NotFound(ApiResponse<BlankFirstChapterDraftSubmission>.Fail("章节不存在。"));
-        var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct);
-        if (chapter.Number != 1 || string.IsNullOrWhiteSpace(chapter.Goal) || outline is null ||
-            outline.Mode != GenerationMode.Original || outline.SourceNovelId.HasValue ||
-            outline.SourceRangeStart.HasValue || outline.SourceRangeEnd.HasValue ||
-            !string.IsNullOrWhiteSpace(outline.BranchTopic) || !string.IsNullOrWhiteSpace(outline.ContinuationAnchor))
+        var approved = ApprovedBlankFirstChapter.ReadConfigured();
+        if (approved is null || User.Identity?.IsAuthenticated != true ||
+            !approved.MatchesAdmission(CurrentUserId, projectId, chapterId, requestId))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse<BlankFirstChapterDraftSubmission>.Fail("空白首章没有匹配的固定批准资料，未提交。"));
+        if (!await approved.TargetMatchesAsync(db, ct))
             return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
-                "空白首章要求明确的原创大纲、第 1 章计划，且不允许原著来源、支线或承接锚点。"));
+                "空白首章作者、章或大纲已变化，未提交。"));
 
-        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, requestId, ct);
+        var (task, created) = await _draftTasks.CreateAsync(approved.TaskChapter(), CurrentUserId, requestId, ct, approved.TaskId);
         if (!created)
             return Conflict(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
                 "未新建空白首章任务：已有任务或请求编号已用。请核实原任务，不要自动改走普通生成或更换请求编号重提。"));
@@ -206,7 +216,8 @@ public class ChaptersController : ControllerBase
         try
         {
             jobId = _backgroundJobs.Enqueue<ChapterDraftJob>(
-                job => job.ExecuteBlankFirstChapterV1Async(task.Id, projectId, chapterId, CancellationToken.None));
+                job => job.ExecuteApprovedBlankFirstChapterV2Async(task.Id, projectId, chapterId,
+                    approved.RunId, approved.Sha256, CancellationToken.None));
             if (string.IsNullOrWhiteSpace(jobId)) throw new InvalidOperationException("Missing queue receipt.");
         }
         catch (Exception ex)

@@ -109,7 +109,8 @@ public sealed class TaskProgressService : ITaskProgressService
         id = r.Id,
         projectId = r.StoryProjectId,
         r.ChapterId,
-        taskType = r.TaskType.ToString(),
+        taskType = r.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft
+            ? nameof(BackgroundTaskType.ChapterDraftGeneration) : r.TaskType.ToString(),
         status = r.Status.ToString(),
         progress = r.Progress,
         title = r.Title,

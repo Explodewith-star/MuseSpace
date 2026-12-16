@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
+using MuseSpace.Infrastructure.Drafting.Steps;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
@@ -33,8 +34,29 @@ public sealed class DraftPipeline
     {
         _logger.LogInformation("Pipeline 启动 | 章节 {ChapterId}", context.ChapterId);
 
+        if (context.UsesApprovedFirstChapterProjection &&
+            (context.Contract is not { ContinuitySourcePolicy: ChapterContract.BlankFirstChapter, ChapterNumber: 1 } ready ||
+             ContractBuilder.Validate(ready).Count > 0 || context.Options is not null ||
+             context.PromptVariables.Count != 0 || context.OriginalEvidence.Count != 0 ||
+             context.ReviewOnlyConstraints.Count != 0 || context.RepairContext is not null ||
+             context.ReviewContext is not null || context.ParagraphReview is not null ||
+             context.DraftText is not null || context.DraftSummary is not null || context.OpeningScene is not null ||
+             context.RenderedSystemPrompt is not null || context.RenderedUserPrompt is not null))
+        {
+            context.ShouldAbort = true;
+            context.State = DraftState.Failed;
+            context.FailureCode = "APPROVED_PROJECTION_REQUIRED";
+            return context;
+        }
+
+        if (context.UsesApprovedFirstChapterProjection && context.Trace is { } approvedTrace)
+            approvedTrace.Contract = JsonSerializer.SerializeToElement(context.Contract, ContractJson);
+
         foreach (var step in _steps)
         {
+            // Keep ordinary contexts unchanged. For this lane no current or future source step may
+            // hydrate unrestricted project/chapter data, even for model-based review.
+            if (context.UsesApprovedFirstChapterProjection && !IsApprovedProjectionStep(step)) continue;
             ct.ThrowIfCancellationRequested();
 
             if (context.ShouldAbort)
@@ -81,6 +103,7 @@ public sealed class DraftPipeline
                 (context.FailureCode, context.AbortReason) = ex switch
                 {
                     Llm.DeepSeekBalanceException balance => ("MODEL_BALANCE", balance.Message),
+                    Llm.ApprovedProjectionRevokedException revoked => ("APPROVED_PROJECTION_REVOKED", revoked.Message),
                     Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException =>
                         ("CHAPTER_CHANGED", "生成期间章节已修改，请在当前版本上重试。"),
                     ChapterDraftTraceWriteException =>
@@ -121,6 +144,10 @@ public sealed class DraftPipeline
 
         return context;
     }
+
+    private static bool IsApprovedProjectionStep(IDraftPipelineStep step) => step is
+        TokenBudgetStep or PromptCompileStep or ScenePlanStep or LlmGenerateStep or
+        StructuralValidateStep or ParagraphReviewStep or SemanticJudgeStep or TargetedRepairStep or SummaryGroundStep or CommitStep;
 
     private static void CompleteTraceStep(DraftPipelineContext context, string name, string status, long elapsed)
     {

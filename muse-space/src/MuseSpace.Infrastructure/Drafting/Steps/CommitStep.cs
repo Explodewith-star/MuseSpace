@@ -74,6 +74,16 @@ public sealed class CommitStep : IDraftPipelineStep
             }
         }
 
+        if (context.UsesApprovedFirstChapterProjection &&
+            (context.CheckApprovedFirstChapterTargetAsync is not { } stillApproved || !await stillApproved(ct)))
+        {
+            context.ShouldAbort = true;
+            context.State = DraftState.Failed;
+            context.FailureCode = "APPROVED_PROJECTION_REVOKED";
+            context.AbortReason = "空白首章的任务授权或实际目标已失效，未保存。";
+            return false;
+        }
+
         chapter.DraftText = context.DraftText;
         chapter.StoryOutlineId = contract.OutlineId;
         chapter.LastDraftTaskId = context.TaskId;
