@@ -27,6 +27,9 @@ public sealed class DraftPipelineContext
 
     // Only the protected, independently verified job supplies its prebuilt writer-only contract.
     public bool UsesApprovedFirstChapterProjection { get; init; }
+    public string? ApprovedCh2PredecessorText { get; init; }
+    public bool UsesApprovedWriterInputs => UsesApprovedFirstChapterProjection ||
+        Contract?.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor;
     public Func<CancellationToken, Task<bool>>? CheckApprovedFirstChapterTargetAsync { get; init; }
 
     // ── 由 Steps 逐步填充 ──

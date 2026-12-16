@@ -98,15 +98,42 @@ public sealed class ChapterDraftJob(
         await RunAsync(task, null, skipEnqueue: true, ct, approved);
     }
 
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteApprovedSelectedChapterTwoV1Async(Guid taskId, Guid projectId, Guid chapterId,
+        Guid runId, string admittedDigest, CancellationToken ct)
+    {
+        var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is not { Status: BackgroundTaskStatus.Pending, TaskType: BackgroundTaskType.ApprovedSelectedChapterDraft })
+            return;
+        var now = DateTime.UtcNow;
+        if (task.CreatedAt <= now - ChapterDraftTracker.QueueTimeout || task.CreatedAt > now)
+        {
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Pending, "QUEUE_TIMEOUT", "第二章任务已过排队时限。", ct);
+            return;
+        }
+
+        var selected = ApprovedSelectedChapterTwo.ReadConfigured();
+        if (selected is null || !selected.MatchesTask(task, runId, admittedDigest))
+        {
+            await tasks.FinishAsync(task, BackgroundTaskStatus.Pending, "SELECTED_PREDECESSOR_REQUIRED",
+                "第二章缺少与任务匹配的所选前稿，未执行。", ct);
+            return;
+        }
+        await RunAsync(task, null, skipEnqueue: true, ct, selected: selected);
+    }
+
     private async Task<bool> RunAsync(BackgroundTaskRecord task,
         GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken,
-        ApprovedBlankFirstChapter? approved = null)
+        ApprovedBlankFirstChapter? approved = null, ApprovedSelectedChapterTwo? selected = null)
     {
         var projectId = task.StoryProjectId!.Value;
         var chapterId = task.ChapterId!.Value;
         using var scope = logger.BeginScope("Draft task {TaskId} for project {ProjectId} chapter {ChapterId}",
             task.Id, projectId, chapterId);
-        if (!await tasks.StartAsync(task.Id, stoppingToken, approvedProjection: approved is not null)) return false;
+        var lane = selected is not null ? BackgroundTaskType.ApprovedSelectedChapterDraft
+            : approved is not null ? BackgroundTaskType.ApprovedBlankChapterDraft : BackgroundTaskType.ChapterDraftGeneration;
+        if (!await tasks.StartAsync(task.Id, stoppingToken, lane)) return false;
+        bool protectedRun = approved is not null || selected is not null;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         timeout.CancelAfter(ChapterDraftTracker.RunTimeout);
@@ -118,10 +145,16 @@ public sealed class ChapterDraftJob(
         {
             await tasks.SaveTraceAsync(task.Id, trace, ct);
             await PublishAsync(task, ct);
-            Func<CancellationToken, Task<bool>>? fresh = approved is null ? null
-                : token => approved.StillFreshForTaskAsync(tasks, db, token);
+            var chosen = selected is null ? null : await selected.ReadFreshRunningAsync(tasks, db, ct);
+            if (selected is not null && chosen is null)
+                return await FailAsync(task, trace, "SELECTED_PREDECESSOR_UNAVAILABLE",
+                    "所选前稿的任务、版本或内容已变化，未调用模型。");
+
+            Func<CancellationToken, Task<bool>>? fresh = selected is not null
+                ? async token => await selected.ReadFreshRunningAsync(tasks, db, token) is not null
+                : approved is not null ? token => approved.StillFreshForTaskAsync(tasks, db, token) : null;
             if (fresh is not null && (llmClient is not RoutingLlmClient || !await fresh(ct)))
-                return await FailAsync(task, trace, "APPROVED_PROJECTION_REVOKED", "空白首章的任务授权或实际目标已失效，未执行。");
+                return await FailAsync(task, trace, "APPROVED_PROJECTION_REVOKED", "受保护任务授权、来源或目标已失效，未执行。");
             using var modelGuard = fresh is null ? null
                 : ((RoutingLlmClient)llmClient).GuardApprovedProjection(fresh);
             await ApplyUserLlmPreferenceAsync(task.UserId, ct);
@@ -129,7 +162,13 @@ public sealed class ChapterDraftJob(
             await tasks.SetModelAsync(task.Id, selector.Active.ToString(), model, ct);
             uint chapterVersion;
             Guid outlineId;
-            if (approved is not null)
+            if (selected is not null)
+            {
+                chapterVersion = selected.ChapterVersion;
+                outlineId = selected.OutlineId;
+                trace.MaterialNotes.Add("第二章使用经固定授权核对的同轮前稿；没有普通承接回退。");
+            }
+            else if (approved is not null)
             {
                 chapterVersion = approved.ChapterVersion;
                 outlineId = approved.OutlineId;
@@ -158,9 +197,11 @@ public sealed class ChapterDraftJob(
                 TaskId = task.Id,
                 ExpectedChapterVersion = chapterVersion,
                 Options = options,
-                ContinuitySourcePolicy = approved is null ? null : ChapterContract.BlankFirstChapter,
+                ContinuitySourcePolicy = selected is not null ? ChapterContract.ApprovedCh2Predecessor
+                    : approved is not null ? ChapterContract.BlankFirstChapter : null,
                 UsesApprovedFirstChapterProjection = approved is not null,
-                Contract = approved?.WriterContract(),
+                ApprovedCh2PredecessorText = chosen?.Text,
+                Contract = selected is not null ? selected.WriterContract(chosen!) : approved?.WriterContract(),
                 CheckApprovedFirstChapterTargetAsync = fresh,
                 Trace = trace,
                 SaveTraceAsync = token => tasks.SaveTraceAsync(task.Id, trace, token),
@@ -184,7 +225,7 @@ public sealed class ChapterDraftJob(
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            if (!await DraftWasSavedAsync(task, approved is not null))
+            if (!await DraftWasSavedAsync(task, protectedRun))
                 return await FailAsync(task, trace, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
                     stoppingToken.IsCancellationRequested ? "执行服务中断，请重试。" : "生成超过执行时限，请重试。", result);
         }
@@ -196,7 +237,7 @@ public sealed class ChapterDraftJob(
         catch (Exception ex)
         {
             logger.LogError(ex, "Chapter draft execution failed");
-            if (!await DraftWasSavedAsync(task, approved is not null))
+            if (!await DraftWasSavedAsync(task, protectedRun))
                 return await FailAsync(task, trace, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
         }
 

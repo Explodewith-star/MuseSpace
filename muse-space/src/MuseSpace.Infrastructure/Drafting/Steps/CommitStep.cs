@@ -59,7 +59,7 @@ public sealed class CommitStep : IDraftPipelineStep
             return false;
         }
 
-        if (contract.ContinuationSource is { } source)
+        if (contract.ContinuitySourcePolicy != ChapterContract.ApprovedCh2Predecessor && contract.ContinuationSource is { } source)
         {
             var previous = await _chapterRepo.GetSnapshotAsync(contract.ProjectId, source.ChapterId, ct);
             if (previous is null || previous.Number != source.Number || previous.StoryOutlineId != source.OutlineId
@@ -74,13 +74,13 @@ public sealed class CommitStep : IDraftPipelineStep
             }
         }
 
-        if (context.UsesApprovedFirstChapterProjection &&
+        if (context.UsesApprovedWriterInputs &&
             (context.CheckApprovedFirstChapterTargetAsync is not { } stillApproved || !await stillApproved(ct)))
         {
             context.ShouldAbort = true;
             context.State = DraftState.Failed;
             context.FailureCode = "APPROVED_PROJECTION_REVOKED";
-            context.AbortReason = "空白首章的任务授权或实际目标已失效，未保存。";
+            context.AbortReason = "受保护任务的授权、来源或目标已失效，未保存。";
             return false;
         }
 

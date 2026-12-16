@@ -23,7 +23,8 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     private IQueryable<BackgroundTaskRecord> ForChapter(Guid projectId, Guid chapterId) =>
         db.BackgroundTasks.AsNoTracking().Where(t => t.StoryProjectId == projectId && t.ChapterId == chapterId
             && (t.TaskType == BackgroundTaskType.ChapterDraftGeneration ||
-                t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft));
+                t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft ||
+                t.TaskType == BackgroundTaskType.ApprovedSelectedChapterDraft));
 
     public Task<BackgroundTaskRecord?> FindAsync(Guid projectId, Guid chapterId, Guid? taskId, CancellationToken ct) =>
         ForChapter(projectId, chapterId).Where(t => taskId.HasValue ? t.Id == taskId :
@@ -125,16 +126,17 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 
     public Task<bool> HasProtectedSubmissionConflictAsync(Guid projectId, Guid chapterId, Guid? requestId, CancellationToken ct)
         => SubmissionConflicts(projectId, chapterId, requestId)
-            .AnyAsync(t => t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft, ct);
+            .AnyAsync(t => t.TaskType != BackgroundTaskType.ChapterDraftGeneration, ct);
 
     private Task<BackgroundTaskRecord?> FindSubmissionAsync(Chapter chapter, Guid? requestId, CancellationToken ct)
         => SubmissionConflicts(chapter.StoryProjectId, chapter.Id, requestId)
-            .OrderByDescending(t => t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft)
+            .OrderByDescending(t => t.TaskType != BackgroundTaskType.ChapterDraftGeneration)
             .ThenByDescending(t => requestId != null && t.RequestId == requestId)
             .FirstOrDefaultAsync(ct);
 
     public async Task<(BackgroundTaskRecord Task, bool Created)> CreateAsync(
-        Chapter chapter, Guid? userId, Guid? requestId, CancellationToken ct, Guid? approvedTaskId = null)
+        Chapter chapter, Guid? userId, Guid? requestId, CancellationToken ct, Guid? approvedTaskId = null,
+        BackgroundTaskType approvalLane = BackgroundTaskType.ApprovedBlankChapterDraft)
     {
         var existing = await FindSubmissionAsync(chapter, requestId, ct);
         if (existing is not null) return (existing, false);
@@ -147,7 +149,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             ChapterVersion = chapter.Version,
             UserId = userId,
             RequestId = requestId,
-            TaskType = approvedTaskId.HasValue ? BackgroundTaskType.ApprovedBlankChapterDraft
+            TaskType = approvedTaskId.HasValue ? approvalLane
                 : BackgroundTaskType.ChapterDraftGeneration,
             Status = BackgroundTaskStatus.Pending,
             Title = $"第 {chapter.Number} 章 草稿生成",
@@ -173,12 +175,12 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         db.BackgroundTasks.Where(t => t.Id == taskId)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.HangfireJobId, jobId), ct);
 
-    public async Task<bool> StartAsync(Guid taskId, CancellationToken ct, bool approvedProjection = false)
+    public async Task<bool> StartAsync(Guid taskId, CancellationToken ct,
+        BackgroundTaskType lane = BackgroundTaskType.ChapterDraftGeneration)
     {
         var now = DateTime.UtcNow;
         var queuedAfter = now - QueueTimeout;
-        var lane = approvedProjection ? BackgroundTaskType.ApprovedBlankChapterDraft
-            : BackgroundTaskType.ChapterDraftGeneration;
+        var approvedProjection = lane != BackgroundTaskType.ChapterDraftGeneration;
         var updated = await db.BackgroundTasks.Where(t => t.Id == taskId && t.Status == BackgroundTaskStatus.Pending &&
             t.TaskType == lane && (!approvedProjection || (t.CreatedAt > queuedAfter && t.CreatedAt <= now)))
             .ExecuteUpdateAsync(s => s
@@ -251,7 +253,8 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         var runningBefore = DateTime.UtcNow - RunTimeout - RecoveryGrace;
         return db.BackgroundTasks.AsNoTracking()
             .Where(t => t.ChapterId != null &&
-                (t.TaskType == BackgroundTaskType.ChapterDraftGeneration || t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft)
+                (t.TaskType == BackgroundTaskType.ChapterDraftGeneration || t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft ||
+                    t.TaskType == BackgroundTaskType.ApprovedSelectedChapterDraft)
                 && ((t.Status == BackgroundTaskStatus.Pending && t.CreatedAt < pendingBefore)
                     || (t.Status == BackgroundTaskStatus.Running && t.StartedAt < runningBefore)))
             .OrderBy(t => t.CreatedAt).Take(100).ToListAsync(ct);

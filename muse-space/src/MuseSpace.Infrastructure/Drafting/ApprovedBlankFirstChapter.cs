@@ -34,6 +34,7 @@ public sealed class ApprovedBlankFirstChapter
     public Guid RunId => _approval.RunId;
     public Guid RequestId => _approval.RequestId;
     public Guid ProjectId => _approval.ProjectId;
+    public Guid BranchId => _approval.BranchId;
     public Guid ChapterId => _approval.ChapterId;
     public Guid OutlineId => _approval.OutlineId;
     public uint ChapterVersion => _approval.ChapterVersion;

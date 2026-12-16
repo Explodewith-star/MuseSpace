@@ -34,7 +34,7 @@ public sealed class ChapterDraftRecoveryService(
         var notifications = scope.ServiceProvider.GetRequiredService<ITaskProgressService>();
         foreach (var task in await tasks.FindExpiredAsync(ct))
         {
-            var projected = task.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft;
+            var projected = task.TaskType != BackgroundTaskType.ChapterDraftGeneration;
             var saved = projected
                 ? await tasks.WasApprovedDraftSavedAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, task.Id, ct)
                 : (await tasks.ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct))?.LastDraftTaskId == task.Id;

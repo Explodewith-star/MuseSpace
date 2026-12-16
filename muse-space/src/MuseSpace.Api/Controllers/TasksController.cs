@@ -56,7 +56,7 @@ public sealed class TasksController : ControllerBase
         Id = r.Id,
         ProjectId = r.StoryProjectId,
         ChapterId = r.ChapterId,
-        TaskType = r.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft
+        TaskType = r.TaskType is BackgroundTaskType.ApprovedBlankChapterDraft or BackgroundTaskType.ApprovedSelectedChapterDraft
             ? nameof(BackgroundTaskType.ChapterDraftGeneration) : r.TaskType.ToString(),
         Status = r.Status.ToString(),
         Progress = r.Progress,

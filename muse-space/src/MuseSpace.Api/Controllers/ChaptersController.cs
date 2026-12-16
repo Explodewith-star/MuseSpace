@@ -194,7 +194,7 @@ public class ChaptersController : ControllerBase
         [FromServices] MuseSpaceDbContext db, CancellationToken ct)
     {
         const int policyVersion = 2;
-        if (!TryGetBlankFirstChapterRequestId(request, out var requestId))
+        if (!TryGetProtectedDraftRequestId(request, out var requestId))
             return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
                 "空白首章请求只接受一个不重复的 requestId（非空 UUID）。"));
 
@@ -242,7 +242,60 @@ public class ChaptersController : ControllerBase
             new(policyVersion, ChapterContract.BlankFirstChapter, false, ChapterDraftTracker.ToResponse(task))));
     }
 
-    private static bool TryGetBlankFirstChapterRequestId(JsonElement request, out Guid requestId)
+    [HttpPost("{chapterId:guid}/generate-selected-continuation-v1")]
+    [ProjectAccess]
+    public async Task<ActionResult<ApiResponse<SelectedContinuationSubmission>>> GenerateSelectedContinuationV1(
+        Guid projectId, Guid chapterId, [FromBody] JsonElement request,
+        [FromServices] MuseSpaceDbContext db, CancellationToken ct)
+    {
+        if (!TryGetProtectedDraftRequestId(request, out var requestId))
+            return UnprocessableEntity(ApiResponse<SelectedContinuationSubmission>.Fail(
+                "所选前稿承接只接受一个不重复的 requestId（非空 UUID）。"));
+
+        var approved = ApprovedSelectedChapterTwo.ReadConfigured();
+        if (approved is null || User.Identity?.IsAuthenticated != true ||
+            !approved.MatchesAdmission(CurrentUserId, projectId, chapterId, requestId))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse<SelectedContinuationSubmission>.Fail("第二章没有匹配的固定选择授权，未提交。"));
+        if (await approved.VerifySelectionAsync(_draftTasks, db, ct) is null)
+            return UnprocessableEntity(ApiResponse<SelectedContinuationSubmission>.Fail(
+                "所选前稿缺失、过期、任务或版本不匹配，未提交。"));
+
+        var (task, created) = await _draftTasks.CreateAsync(approved.TaskChapter(), CurrentUserId, requestId, ct,
+            approved.TaskId, BackgroundTaskType.ApprovedSelectedChapterDraft);
+        if (!created)
+            return Conflict(ApiResponse<SelectedContinuationSubmission>.Fail(
+                "已有任务或请求编号已用。请核实原任务，不要改走普通续写。"));
+        string jobId;
+        try
+        {
+            jobId = _backgroundJobs.Enqueue<ChapterDraftJob>(
+                job => job.ExecuteApprovedSelectedChapterTwoV1Async(task.Id, projectId, chapterId,
+                    approved.RunId, approved.Sha256, CancellationToken.None));
+            if (string.IsNullOrWhiteSpace(jobId)) throw new InvalidOperationException("Missing queue receipt.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Enqueue failed for selected continuation task {TaskId}", task.Id);
+            await _draftTasks.FinishAsync(task, BackgroundTaskStatus.Pending, "ENQUEUE_FAILED",
+                "第二章任务未确认入队。", CancellationToken.None);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse<SelectedContinuationSubmission>.Fail("第二章任务未确认入队。"));
+        }
+        try
+        {
+            await _draftTasks.SetJobIdAsync(task.Id, jobId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not link selected continuation job {JobId} to task {TaskId}", jobId, task.Id);
+        }
+        task = await _draftTasks.FindAsync(projectId, chapterId, task.Id, ct) ?? task;
+        return Accepted(ApiResponse<SelectedContinuationSubmission>.Ok(
+            new(1, ChapterContract.ApprovedCh2Predecessor, false, ChapterDraftTracker.ToResponse(task))));
+    }
+
+    private static bool TryGetProtectedDraftRequestId(JsonElement request, out Guid requestId)
     {
         requestId = Guid.Empty;
         if (request.ValueKind != JsonValueKind.Object) return false;

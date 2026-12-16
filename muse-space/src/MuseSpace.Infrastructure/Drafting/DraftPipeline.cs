@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Infrastructure.Drafting.Steps;
+using MuseSpace.Domain.Entities;
 
 namespace MuseSpace.Infrastructure.Drafting;
 
@@ -34,8 +35,12 @@ public sealed class DraftPipeline
     {
         _logger.LogInformation("Pipeline 启动 | 章节 {ChapterId}", context.ChapterId);
 
-        if (context.UsesApprovedFirstChapterProjection &&
-            (context.Contract is not { ContinuitySourcePolicy: ChapterContract.BlankFirstChapter, ChapterNumber: 1 } ready ||
+        var approvedCh2 = context.Contract?.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor;
+        var approvedLane = context.UsesApprovedWriterInputs;
+        var ready = context.Contract;
+        if (approvedLane &&
+            (ready is null || (approvedCh2 ? !ValidApprovedCh2(context, ready)
+                : ready is not { ContinuitySourcePolicy: ChapterContract.BlankFirstChapter, ChapterNumber: 1 }) ||
              ContractBuilder.Validate(ready).Count > 0 || context.Options is not null ||
              context.PromptVariables.Count != 0 || context.OriginalEvidence.Count != 0 ||
              context.ReviewOnlyConstraints.Count != 0 || context.RepairContext is not null ||
@@ -49,14 +54,20 @@ public sealed class DraftPipeline
             return context;
         }
 
-        if (context.UsesApprovedFirstChapterProjection && context.Trace is { } approvedTrace)
+        if (approvedCh2)
+            context.PromptVariables.Add("previous_chapter_tail", context.ApprovedCh2PredecessorText!);
+
+        if (approvedLane && context.Trace is { } approvedTrace)
             approvedTrace.Contract = JsonSerializer.SerializeToElement(context.Contract, ContractJson);
 
         foreach (var step in _steps)
         {
             // Keep ordinary contexts unchanged. For this lane no current or future source step may
             // hydrate unrestricted project/chapter data, even for model-based review.
-            if (context.UsesApprovedFirstChapterProjection && !IsApprovedProjectionStep(step)) continue;
+            if (approvedLane && !IsApprovedProjectionStep(step)) continue;
+            // Alternate scene planners can reconstruct writer prompts; their Ch2 paths are not
+            // part of the literal selected-predecessor contract.
+            if (approvedCh2 && step is ScenePlanStep) continue;
             ct.ThrowIfCancellationRequested();
 
             if (context.ShouldAbort)
@@ -144,6 +155,14 @@ public sealed class DraftPipeline
 
         return context;
     }
+
+    private static bool ValidApprovedCh2(DraftPipelineContext ctx, ChapterContract contract) =>
+        contract is { ChapterNumber: 2, ContinuationSource: { Number: 1, IsFinal: false } predecessor }
+        && predecessor.OutlineId == contract.OutlineId && contract.ProjectId == ctx.ProjectId
+        && contract.OutlineId == ctx.OutlineId && contract.ChapterId == ctx.ChapterId
+        && !ctx.UsesApprovedFirstChapterProjection && ctx.CheckApprovedFirstChapterTargetAsync is not null
+        && ctx.ApprovedCh2PredecessorText is { Length: > 0 } text
+        && string.Equals(ChapterStoryText.Fingerprint(text), predecessor.TextHash, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsApprovedProjectionStep(IDraftPipelineStep step) => step is
         TokenBudgetStep or PromptCompileStep or ScenePlanStep or LlmGenerateStep or

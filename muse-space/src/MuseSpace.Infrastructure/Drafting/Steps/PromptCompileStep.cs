@@ -78,7 +78,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             vars.TryAdd("creative_context", contract.CreativeContext);
 
         // ── 文风 ──
-        var styleProfile = context.UsesApprovedFirstChapterProjection ? null
+        var styleProfile = context.UsesApprovedWriterInputs ? null
             : await _styleProfileRepo.GetByProjectAsync(contract.ProjectId, ct);
         if (styleProfile is not null)
             vars.TryAdd("style_requirement", FormatStyleRequirement(styleProfile));
@@ -89,8 +89,34 @@ public sealed class PromptCompileStep : IDraftPipelineStep
 
         // ── 加载模板 + 渲染 ──
         var template = await _templateProvider.GetTemplateAsync("drafting", "scene-v1", ct);
-        context.RenderedSystemPrompt = _renderer.RenderSystemPrompt(template, vars);
-        context.RenderedUserPrompt = _renderer.RenderUserPrompt(template, vars);
+        if (contract.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor)
+        {
+            // Insert the already verified text as a literal after template replacement, not as
+            // a value on which later replacements could rewrite literal {{...}} in the draft.
+            var marker = "APPROVED_PREDECESSOR_" + Guid.NewGuid().ToString("N");
+            var literal = new Dictionary<string, string>(vars, StringComparer.OrdinalIgnoreCase)
+                { ["previous_chapter_tail"] = marker };
+            var system = _renderer.RenderSystemPrompt(template, literal);
+            var user = _renderer.RenderUserPrompt(template, literal);
+            var index = user.IndexOf(marker, StringComparison.Ordinal);
+            if (context.ApprovedCh2PredecessorText is not { Length: > 0 } source ||
+                source.Contains(marker, StringComparison.Ordinal) || index < 0 ||
+                user.LastIndexOf(marker, StringComparison.Ordinal) != index ||
+                system.Contains(marker, StringComparison.Ordinal))
+            {
+                context.ShouldAbort = true;
+                context.State = DraftState.Failed;
+                context.FailureCode = "SELECTED_PREDECESSOR_TEMPLATE_MISMATCH";
+                return false;
+            }
+            context.RenderedSystemPrompt = system;
+            context.RenderedUserPrompt = user[..index] + source + user[(index + marker.Length)..];
+        }
+        else
+        {
+            context.RenderedSystemPrompt = _renderer.RenderSystemPrompt(template, vars);
+            context.RenderedUserPrompt = _renderer.RenderUserPrompt(template, vars);
+        }
         context.WriterInputTokens = _tokenCounter.CountTokens(context.RenderedSystemPrompt)
             + _tokenCounter.CountTokens(context.RenderedUserPrompt);
         if (context.Trace is { } trace)
