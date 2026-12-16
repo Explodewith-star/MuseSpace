@@ -4,9 +4,9 @@
   "goal": "满足原计划首案八章开工条件后暂停并交负责人统一验收；不自行生成第一章。",
   "branch": "codex-staging",
   "base": "391a839870d88b73c4a19683d48723d14e0199e6",
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "record": "muse-space/docs/06-开发记录/进行中/INFRA-001.md",
-  "verification": "CI #121 三绿；PM 独立 PostgreSQL 17.12 两轮恢复，八项通过，重启后 HTTP 503 和零外发。",
+  "verification": "CI #121 三绿；PM 独立 PostgreSQL 17.12 两轮恢复，八项通过，重启后 HTTP 503 和零外发。 本轮仅更新 Dot 轮换、PM 换机及流程变动确认规则，沿用原业务停点。",
   "next": "获批并确认无自动恢复其他容器后，才可用现有 Docker 实验 S1～S8；异机与真实托管须另验。真实台账、第 697 次、生产和正文冻结。",
   "exceptions": {}
 }
