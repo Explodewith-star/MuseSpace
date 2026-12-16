@@ -1,6 +1,5 @@
 """Read only Codex's two allowance windows. No prompts, tokens or account IDs saved."""
 import json
-import math
 import shutil
 import subprocess
 import threading
@@ -17,7 +16,7 @@ def evaluate(windows, now=None):
             if not isinstance(item, dict) or item.get("windowDurationMins") != duration:
                 continue
             used, reset = item.get("usedPercent"), item.get("resetsAt")
-            if type(used) not in (int, float) or not math.isfinite(used) or not 0 <= used <= 100:
+            if type(used) not in (int, float) or not 0 <= used <= 100:
                 continue
             if type(reset) is not int or reset <= now:
                 continue
@@ -26,7 +25,7 @@ def evaluate(windows, now=None):
             pct, reset = min(samples)
             remaining[str(duration)] = {"left": pct, "reset": reset}
     low = min((r["left"] for r in remaining.values()), default=100)
-    level = ("emergency" if low <= 5 else "handover" if low <= 15 else "warning" if low <= 30
+    level = ("handover" if low <= 5 else "low" if low <= 15 else "warning" if low <= 30
              else "unknown" if len(remaining) != 2 else "watch" if low <= 50 else "normal")
     return {"checked": int(now), "windows": remaining, "level": level,
             "partial": len(remaining) != 2}

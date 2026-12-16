@@ -17,17 +17,50 @@ def usage(minutes, used):
 
 class QuotaTests(unittest.TestCase):
     def test_lowest_window_and_boundaries(self):
-        for used, level in [(49, "normal"), (50, "watch"), (70, "warning"),
-                            (85, "handover"), (95, "emergency"), (100, "emergency")]:
-            for first, second in [(0, used), (used, 0)]:
-                self.assertEqual(quota.evaluate([usage(10080, first), usage(300, second)], 100)["level"], level)
+        cases = {
+            "normal": (100, 50.01),
+            "watch": (50, 49.99, 30.01),
+            "warning": (30, 29.99, 15.01),
+            "low": (15, 14.99, 13, 5.01),
+            "handover": (5, 4.99, 2, 1, 0),
+        }
+        for level, values in cases.items():
+            for left in values:
+                for first, second in [(300, 10080), (10080, 300)]:
+                    with self.subTest(left=left, limiting_window=first):
+                        result = quota.evaluate([usage(first, 100 - left), usage(second, 0)], 100)
+                        self.assertEqual(result["level"], level)
+                        self.assertFalse(result["partial"])
+
+    def test_partial_cannot_mask_handover(self):
+        for first, second in [(300, 10080), (10080, 300)]:
+            for other in (None, usage(second, -1), dict(usage(second, 0), resetsAt=100)):
+                for left, level in [(5, "handover"), (0, "handover"), (5.01, "low"),
+                                    (30, "warning"), (31, "unknown")]:
+                    with self.subTest(window=first, left=left, other=other):
+                        result = quota.evaluate([usage(first, 100 - left), other], 100)
+                        self.assertTrue(result["partial"])
+                        self.assertEqual(result["level"], level)
 
     def test_missing_or_expired(self):
-        self.assertEqual(quota.evaluate([usage(300, 1)], 100)["level"], "unknown")
-        self.assertEqual(quota.evaluate([usage(300, 100)], 201)["level"], "unknown")
-        self.assertEqual(quota.evaluate([usage(300, 96), None], 100)["level"], "emergency")
-        self.assertTrue(quota.evaluate([usage(300, -1), usage(10, 66)], 100)["partial"])
+        for invalid in ([], [None, {}], [usage(300, 100), usage(10080, 99)],
+                        [usage(10, 66), dict(usage(300, 99), resetsAt="300")]):
+            result = quota.evaluate(invalid, 200)
+            self.assertEqual(result["level"], "unknown")
+            self.assertTrue(result["partial"])
+        for used in (-1, 101, 10**400, True, None, "99", float("inf"), float("nan")):
+            with self.subTest(used=used):
+                result = quota.evaluate([usage(300, used), usage(10080, used)], 100)
+                self.assertEqual(result["level"], "unknown")
+                self.assertEqual(result["windows"], {})
         self.assertEqual(quota.read_limits("unavailable")["level"], "unknown")
+
+    def test_monitor_intervals(self):
+        for level, snapshot, query in [
+                ("normal", 120, 300), ("watch", 60, 300), ("unknown", 30, 300),
+                ("warning", 30, 120), ("low", 30, 120), ("handover", 30, 120)]:
+            with self.subTest(level=level):
+                self.assertEqual(progress.intervals(level), (snapshot, query))
 
 
 class RecoveryTests(unittest.TestCase):

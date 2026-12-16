@@ -207,6 +207,13 @@ def limits(base, exe=None):
     return result
 
 
+def intervals(level):
+    """Seconds between snapshots and between allowance checks, respectively."""
+    snapshot_delay = {"normal": 120, "watch": 60}.get(level, 30)
+    query_delay = 120 if level in ("warning", "low", "handover") else 300
+    return snapshot_delay, query_delay
+
+
 def monitor(base):
     # The OS releases this lock even after an abrupt termination.
     lock = (base / "monitor.lock").open("a+b")
@@ -224,6 +231,7 @@ def monitor(base):
     heartbeat = base / "monitor.json"
     next_query = 0
     level = "unknown"
+    delay, _ = intervals(level)
     exe = shutil.which("codex")
     try:
         while not (base / "stop").exists():
@@ -234,8 +242,8 @@ def monitor(base):
                 errors.append(type(error).__name__)
             if time.monotonic() >= next_query:
                 level = limits(base, exe)["level"]
-                next_query = time.monotonic() + (120 if level in ("warning", "handover", "emergency") else 300)
-            delay = {"normal": 120, "watch": 60, "warning": 30}.get(level, 30)
+                delay, query_delay = intervals(level)
+                next_query = time.monotonic() + query_delay
             atomic(heartbeat, {"pid": os.getpid(), "at": int(time.time()), "interval": delay,
                                "level": level, "errors": errors, "running": True})
             for _ in range(delay):
