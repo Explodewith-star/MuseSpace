@@ -18,7 +18,8 @@ public static class ContractBuilder
         StoryOutline outline,
         IReadOnlyList<Chapter> outlineChapters,
         GenerateChapterDraftRequest? options,
-        string? projectGenre = null)
+        string? projectGenre = null,
+        string? continuitySourcePolicy = null)
     {
         var planText = BuildPlanText(chapter);
         var futureChapters = outlineChapters
@@ -58,6 +59,7 @@ public static class ContractBuilder
 
             Disclosures = options?.Disclosures?.ToArray(),
             AllowedRevealLevel = revealLevel,
+            ContinuitySourcePolicy = continuitySourcePolicy,
             AllowedLocations = allowedLocations,
             ForbiddenLocations = forbiddenLocations,
             BoundaryInstruction = boundaryInstruction,
@@ -84,6 +86,23 @@ public static class ContractBuilder
                 : outline.OutlineSummary,
             ProjectGenre = projectGenre,
         };
+    }
+
+    internal static string? ValidateContinuitySourcePolicy(
+        ChapterContract contract, GenerateChapterDraftRequest? options)
+    {
+        if (contract.ContinuitySourcePolicy is null) return null;
+        if (contract.ContinuitySourcePolicy != ChapterContract.BlankFirstChapter)
+            return "不支持的承接来源策略。";
+        if (contract.ChapterNumber != 1 || contract.GenerationMode != GenerationMode.Original)
+            return "空白首章承接策略仅适用于原创大纲的第 1 章。";
+        if (contract.SourceNovelId.HasValue || contract.SourceRangeStart.HasValue ||
+            contract.SourceRangeEnd.HasValue || !string.IsNullOrWhiteSpace(contract.ContinuationAnchor) ||
+            !string.IsNullOrWhiteSpace(contract.BranchTopic) || !string.IsNullOrWhiteSpace(contract.ReferenceText) ||
+            options is { IncludeNovelContext: true } || options?.ContinuationStartChapterNumber is not null ||
+            (options?.GenerationMode is { } requestedMode && requestedMode != "Original" && requestedMode != "0"))
+            return "空白首章承接策略不能与已有来源、承接锚点、原著检索、参考文本或其他创作模式并用。";
+        return null;
     }
 
     /// <summary>

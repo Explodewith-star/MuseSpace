@@ -63,8 +63,19 @@ public sealed class ChapterDraftJob(
             await RunAsync(task, options, skipEnqueue: false, ct);
     }
 
+    // Deliberately distinct queue method: an old worker cannot bind it or
+    // silently deserialize this into an ordinary ExecuteTrackedAsync run.
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteBlankFirstChapterV1Async(Guid taskId, Guid projectId, Guid chapterId, CancellationToken ct)
+    {
+        var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is not null)
+            await RunAsync(task, null, skipEnqueue: false, ct, ChapterContract.BlankFirstChapter);
+    }
+
     private async Task<bool> RunAsync(BackgroundTaskRecord task,
-        GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken)
+        GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken,
+        string? continuitySourcePolicy = null)
     {
         var projectId = task.StoryProjectId!.Value;
         var chapterId = task.ChapterId!.Value;
@@ -103,6 +114,7 @@ public sealed class ChapterDraftJob(
                 TaskId = task.Id,
                 ExpectedChapterVersion = chapter.Version,
                 Options = options,
+                ContinuitySourcePolicy = continuitySourcePolicy,
                 Trace = trace,
                 SaveTraceAsync = token => tasks.SaveTraceAsync(task.Id, trace, token),
                 ReportStageAsync = async (step, token) =>

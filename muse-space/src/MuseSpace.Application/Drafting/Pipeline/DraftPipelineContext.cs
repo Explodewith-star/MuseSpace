@@ -22,6 +22,9 @@ public sealed class DraftPipelineContext
     /// <summary>调用方传入的生成选项（可为 null）</summary>
     public GenerateChapterDraftRequest? Options { get; init; }
 
+    /// <summary>Assigned by the dedicated server-side job, never by ordinary request binding.</summary>
+    public string? ContinuitySourcePolicy { get; init; }
+
     // ── 由 Steps 逐步填充 ──
 
     /// <summary>章节契约（由 ContractBuildStep 设置）</summary>

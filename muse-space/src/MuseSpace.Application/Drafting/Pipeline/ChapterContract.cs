@@ -57,6 +57,8 @@ public sealed record ChapterContract
     public string? CreativeContext { get; init; }
     public string? ProjectGenre { get; init; }
 
+    public const string BlankFirstChapter = "BlankFirstChapter";
+    public string? ContinuitySourcePolicy { get; init; }
     public ChapterContinuationSource? ContinuationSource { get; init; }
 }
 

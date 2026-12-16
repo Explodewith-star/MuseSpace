@@ -42,6 +42,22 @@ public sealed class PromptCompileStep : IDraftPipelineStep
     {
         var contract = context.Contract!;
         var vars = context.PromptVariables;
+        if (contract.ContinuitySourcePolicy == ChapterContract.BlankFirstChapter)
+        {
+            // Fail closed if another step ever seeds continuity evidence despite the boundary.
+            string[] disallowed = ["previous_chapter_tail", "recent_summaries", "novel_context"];
+            if (contract.ContinuationSource is not null ||
+                disallowed.Any(key => HasValue(vars, key) || HasValue(context.OriginalEvidence, key)))
+            {
+                const string reason = "检测到空白首章不允许的旧承接来源，未生成写手输入。";
+                context.Trace?.MaterialNotes.Add(reason);
+                context.ShouldAbort = true;
+                context.FailureCode = "CONTINUITY_SOURCE_POLICY_VIOLATION";
+                context.AbortReason = reason;
+                context.State = DraftState.Failed;
+                return false;
+            }
+        }
 
         // ── 从 Contract 填充场景级变量 ──
         vars.TryAdd("scene_goal", contract.SceneGoal ?? string.Empty);
@@ -102,6 +118,9 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             vars.Count, context.RenderedSystemPrompt.Length, context.RenderedUserPrompt.Length);
         return true;
     }
+
+    private static bool HasValue(Dictionary<string, string> vars, string key) =>
+        vars.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value);
 
     private static void EnsureDefaults(Dictionary<string, string> vars)
     {

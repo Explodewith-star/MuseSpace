@@ -1,3 +1,6 @@
+using System.Runtime.Serialization;
+using System.Text.Json.Serialization;
+
 namespace MuseSpace.Contracts.Chapters;
 
 public sealed class GenerateChapterDraftRequest
@@ -6,6 +9,20 @@ public sealed class GenerateChapterDraftRequest
     public List<ChapterDisclosure>? Disclosures { get; init; }
 
     public Guid? RequestId { get; init; }
+
+    // Reserved on the ordinary route so clients of the unsent prototype cannot
+    // silently lose protection through a null or duplicate JSON flag.
+    [IgnoreDataMember, JsonIgnore]
+    public bool HasReservedContinuitySourcePolicy { get; private set; }
+
+    [IgnoreDataMember]
+    [JsonPropertyName("continuitySourcePolicy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReservedContinuitySourcePolicy
+    {
+        get => null;
+        init => HasReservedContinuitySourcePolicy = true;
+    }
     // ── 局部参考（Module B）──────────────────────────────────────────
     public string? ReferenceText { get; init; }
     public string? ReferenceFocus { get; init; }

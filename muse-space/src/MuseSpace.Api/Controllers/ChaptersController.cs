@@ -11,6 +11,9 @@ using MuseSpace.Api.Middleware;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Drafting;
 using System.Diagnostics;
+using System.Text.Json;
+using MuseSpace.Application.Abstractions.Repositories;
+using MuseSpace.Application.Drafting.Pipeline;
 
 namespace MuseSpace.Api.Controllers;
 
@@ -135,6 +138,10 @@ public class ChaptersController : ControllerBase
             return UnprocessableEntity(ApiResponse<ChapterDraftTaskResponse>.Fail(
                 string.IsNullOrWhiteSpace(chapter.Goal) ? "请先填写并保存本章目标。" : "请先设置有效的章节编号。"));
 
+        if (request?.HasReservedContinuitySourcePolicy == true)
+            return UnprocessableEntity(ApiResponse<ChapterDraftTaskResponse>.Fail(
+                "普通生成不接受承接策略字段；空白首章请明确调用受保护入口。"));
+
         var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct);
         if (created)
         {
@@ -165,6 +172,78 @@ public class ChaptersController : ControllerBase
         }
 
         return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(task)));
+    }
+
+    // Separate route and job are the capability; no request-body value can turn protection off.
+    [HttpPost("{chapterId:guid}/generate-blank-first-chapter-v1")]
+    [ProjectAccess]
+    public async Task<ActionResult<ApiResponse<BlankFirstChapterDraftSubmission>>> GenerateBlankFirstChapterV1(
+        Guid projectId, Guid chapterId, [FromBody] JsonElement request,
+        [FromServices] IStoryOutlineRepository outlines, CancellationToken ct)
+    {
+        const int policyVersion = 1;
+        if (!TryGetBlankFirstChapterRequestId(request, out var requestId))
+            return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
+                "空白首章请求只接受一个不重复的 requestId（非空 UUID）。"));
+
+        var chapter = await _draftTasks.ReadChapterAsync(projectId, chapterId, ct);
+        if (chapter is null)
+            return NotFound(ApiResponse<BlankFirstChapterDraftSubmission>.Fail("章节不存在。"));
+        var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct);
+        if (chapter.Number != 1 || string.IsNullOrWhiteSpace(chapter.Goal) || outline is null ||
+            outline.Mode != GenerationMode.Original || outline.SourceNovelId.HasValue ||
+            outline.SourceRangeStart.HasValue || outline.SourceRangeEnd.HasValue ||
+            !string.IsNullOrWhiteSpace(outline.BranchTopic) || !string.IsNullOrWhiteSpace(outline.ContinuationAnchor))
+            return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
+                "空白首章要求明确的原创大纲、第 1 章计划，且不允许原著来源、支线或承接锚点。"));
+
+        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, requestId, ct);
+        if (!created)
+            return Conflict(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
+                "未新建空白首章任务：已有任务或请求编号已用。请核实原任务，不要自动改走普通生成或更换请求编号重提。"));
+
+        string jobId;
+        try
+        {
+            jobId = _backgroundJobs.Enqueue<ChapterDraftJob>(
+                job => job.ExecuteBlankFirstChapterV1Async(task.Id, projectId, chapterId, CancellationToken.None));
+            if (string.IsNullOrWhiteSpace(jobId)) throw new InvalidOperationException("Missing queue receipt.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Enqueue failed for protected draft task {TaskId}", task.Id);
+            await _draftTasks.FinishAsync(task, BackgroundTaskStatus.Pending, "ENQUEUE_FAILED",
+                "空白首章任务未确认入队，请核实原任务。", CancellationToken.None);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse<BlankFirstChapterDraftSubmission>.Fail("空白首章任务未确认入队。"));
+        }
+        try
+        {
+            await _draftTasks.SetJobIdAsync(task.Id, jobId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not link Hangfire job {JobId} to protected draft task {TaskId}", jobId, task.Id);
+        }
+
+        task = await _draftTasks.FindAsync(projectId, chapterId, task.Id, ct) ?? task;
+        return Accepted(ApiResponse<BlankFirstChapterDraftSubmission>.Ok(
+            new(policyVersion, ChapterContract.BlankFirstChapter, false, ChapterDraftTracker.ToResponse(task))));
+    }
+
+    private static bool TryGetBlankFirstChapterRequestId(JsonElement request, out Guid requestId)
+    {
+        requestId = Guid.Empty;
+        if (request.ValueKind != JsonValueKind.Object) return false;
+        foreach (var field in request.EnumerateObject())
+        {
+            // JSON element enumeration retains duplicate fields. Require exact wire schema.
+            if (requestId != Guid.Empty || !field.NameEquals("requestId") ||
+                field.Value.ValueKind != JsonValueKind.String || !field.Value.TryGetGuid(out requestId) ||
+                requestId == Guid.Empty)
+                return false;
+        }
+        return requestId != Guid.Empty;
     }
 
     [HttpGet("{chapterId:guid}/generate-draft")]

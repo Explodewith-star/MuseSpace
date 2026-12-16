@@ -53,9 +53,22 @@ public sealed class ContractBuildStep : IDraftPipelineStep
         var outlineChapters = await _chapterRepo.GetByOutlineAsync(context.ProjectId, context.OutlineId, ct);
 
         var contract = ContractBuilder.Build(
-            context.ProjectId, chapter, outline, outlineChapters, context.Options, project?.Genre);
+            context.ProjectId, chapter, outline, outlineChapters, context.Options, project?.Genre,
+            context.ContinuitySourcePolicy);
 
         context.Contract = contract;
+        var sourcePolicyIssue = ContractBuilder.ValidateContinuitySourcePolicy(contract, context.Options);
+        if (sourcePolicyIssue is null && contract.ContinuitySourcePolicy is not null && chapter.StoryOutlineId != outline.Id)
+            sourcePolicyIssue = "空白首章必须绑定明确且匹配的当前大纲。";
+        if (sourcePolicyIssue is not null)
+        {
+            context.Trace?.MaterialNotes.Add(sourcePolicyIssue);
+            context.ShouldAbort = true;
+            context.FailureCode = "CONTINUITY_SOURCE_POLICY_INVALID";
+            context.AbortReason = sourcePolicyIssue;
+            context.State = DraftState.Failed;
+            return false;
+        }
         var issues = ContractBuilder.Validate(contract);
         if (issues.Count > 0)
         {

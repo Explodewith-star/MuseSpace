@@ -42,6 +42,12 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
         var contract = context.Contract!;
+        if (contract.ContinuitySourcePolicy == ChapterContract.BlankFirstChapter)
+        {
+            // Do not query prior chapters or follow PreviousOutlineId on this explicit route.
+            context.Trace?.MaterialNotes.Add("空白首章承接策略：不读取同纲前章或前纲旧文与摘要。");
+            return true;
+        }
         var chapters = await _chapterRepo.GetByOutlineAsync(contract.ProjectId, contract.OutlineId, ct);
         var outline = await _outlineRepo.GetByIdAsync(contract.ProjectId, contract.OutlineId, ct);
         var priorChapters = chapters
