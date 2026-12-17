@@ -10,6 +10,7 @@ RUN npm ci
 COPY . .
 ARG VITE_BUILD_REVISION=local
 ARG VITE_FIRST_CASE_ORIGINAL_DRAFT=false
+ARG VITE_FIRST_CASE_PREPARATION=false
 RUN npm run build
 
 # ── Runtime Stage ─────────────────────────────────────────────────────────────

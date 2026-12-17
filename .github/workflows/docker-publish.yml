@@ -77,5 +77,6 @@ jobs:
           build-args: |
             VITE_BUILD_REVISION=${{ github.sha }}
             VITE_FIRST_CASE_ORIGINAL_DRAFT=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
+            VITE_FIRST_CASE_PREPARATION=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
