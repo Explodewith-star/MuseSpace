@@ -2,7 +2,12 @@ import axios from 'axios'
 import type { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios'
 import type { ApiResponse } from '@/types/api'
 
-type ExtendedConfig = AxiosRequestConfig & { silent?: boolean }
+type ExtendedConfig = AxiosRequestConfig & { silent?: boolean; readonlyPanel?: boolean }
+
+// Optional authenticated metadata GETs may hide themselves on error without changing the main page's session.
+function isReadonlyPanel(config?: AxiosRequestConfig): boolean {
+  return config?.method?.toLowerCase() === 'get' && (config as ExtendedConfig).readonlyPanel === true
+}
 
 const http: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_APP_BASE_API || '/api',
@@ -35,6 +40,9 @@ function isTokenAlive(token: string): boolean {
 http.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const token = localStorage.getItem('musespace_token')
+    if (isReadonlyPanel(config) && (!token || !isTokenAlive(token))) {
+      return Promise.reject(Object.assign(new Error('Readonly panel session unavailable'), { config }))
+    }
     if (token) {
       if (isTokenAlive(token)) {
         config.headers['Authorization'] = `Bearer ${token}`
@@ -53,6 +61,7 @@ http.interceptors.response.use(
   (response) => {
     const body = response.data as ApiResponse<unknown>
     if (!body.success) {
+      if (isReadonlyPanel(response.config)) return Promise.reject(new Error('Readonly panel data unavailable'))
       // 延迟导入避免循环依赖，toast 通知由 useToast 提供
       import('@/composables/useToast').then(({ useToast }) => {
         useToast().error(body.errorMessage ?? '请求失败')
@@ -62,6 +71,7 @@ http.interceptors.response.use(
     return body.data as never
   },
   (error) => {
+    if (isReadonlyPanel(error.config)) return Promise.reject(error)
     const status = error.response?.status
     const silent = (error.config as ExtendedConfig)?.silent
     if (status === 401) {

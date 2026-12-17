@@ -69,6 +69,7 @@ export function initChapterDetailState() {
 
   const chapter = ref<ChapterResponse | null>(null)
   const chapterLoadError = ref(false)
+  const chapterReadFresh = ref(false)
   const slowLoading = ref(false)
   const loading = ref(true)
   const saving = ref(false)
@@ -130,6 +131,8 @@ export function initChapterDetailState() {
 
   async function load() {
     const version = ++loadVersion
+    // A soft reload can keep the ordinary editor visible, but never its earlier read-only proof.
+    chapterReadFresh.value = false
     const pid = projectId.value
     const cid = chapterId.value
     chapterLoadError.value = false
@@ -180,6 +183,9 @@ export function initChapterDetailState() {
         if (version === loadVersion) checks.value = result
       })
       .catch(() => { if (version === loadVersion) checksFailed.value = true })
+
+    if (version === loadVersion && pid === projectId.value && cid === chapterId.value &&
+      chapterData.storyProjectId === pid && chapterData.id === cid) chapterReadFresh.value = true
   }
 
   function startEdit(section: EditableSection) {
@@ -515,6 +521,7 @@ export function initChapterDetailState() {
     loading,
     slowLoading,
     chapterLoadError,
+    chapterReadFresh,
     retryChapterLoad: load,
     saving,
     editingSection,

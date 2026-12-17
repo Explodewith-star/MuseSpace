@@ -10,10 +10,12 @@ import AppInput from '@/components/base/AppInput.vue'
 import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import ProjectCard from './components/ProjectCard.vue'
+import FirstCaseProjectPreparation from './components/FirstCaseProjectPreparation.vue'
 import { initHomeState } from './hooks'
 
 const router = useRouter()
 const authStore = useAuthStore()
+const firstCasePreparationEnabled = import.meta.env.VITE_FIRST_CASE_PREPARATION === 'true'
 
 const {
   projects,
@@ -47,10 +49,13 @@ const {
           <p>{{ authStore.isLoggedIn ? '这里显示当前账号的个人项目。' : '这里显示游客共享项目，登录后会切换到个人项目。' }}</p>
           <p class="home-page__subtitle">管理你的小说世界，开始 AI 辅助创作</p>
         </div>
-        <AppButton @click="openCreate">
-          <i class="i-lucide-plus" />
-          新建项目
-        </AppButton>
+        <div class="home-page__create-actions">
+          <FirstCaseProjectPreparation v-if="firstCasePreparationEnabled && authStore.isLoggedIn" />
+          <AppButton @click="openCreate">
+            <i class="i-lucide-plus" />
+            新建项目
+          </AppButton>
+        </div>
       </div>
 
       <!-- 骨架屏 -->
@@ -160,6 +165,13 @@ const {
   align-items: flex-start;
   justify-content: space-between;
   margin-bottom: 32px;
+}
+
+.home-page__create-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .home-page__title {

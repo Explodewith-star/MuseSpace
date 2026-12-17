@@ -3,6 +3,7 @@
 // ---------- StoryProject ----------
 export interface StoryProjectResponse {
   id: string
+  userId?: string | null
   name: string
   description?: string
   genre?: string

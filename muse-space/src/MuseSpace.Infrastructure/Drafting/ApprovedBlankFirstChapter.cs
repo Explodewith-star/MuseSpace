@@ -41,10 +41,15 @@ public sealed class ApprovedBlankFirstChapter
 
     // The reviewed read-only mount and its separate trusted pin are operator-owned. Configuration
     // is deliberately not accepted from public DTOs, queue args, database source text or upload paths.
-    public static ApprovedBlankFirstChapter? ReadConfigured()
+    public static ApprovedBlankFirstChapter? ReadConfigured() => ReadConfigured(out _);
+
+    // The boolean lets owner-only technical status distinguish missing vs. unavailable settings
+    // without revealing either configuration value.
+    public static ApprovedBlankFirstChapter? ReadConfigured(out bool materialConfigured)
     {
         var path = Environment.GetEnvironmentVariable("MUSESPACE_APPROVED_CH1_MANIFEST");
         var trusted = Environment.GetEnvironmentVariable("MUSESPACE_APPROVED_CH1_SHA256");
+        materialConfigured = path is not null || trusted is not null;
         if (path is not { Length: > 0 } || !Path.IsPathFullyQualified(path) || !IsDigest(trusted))
             return null;
         try
@@ -75,6 +80,14 @@ public sealed class ApprovedBlankFirstChapter
             return null;
         }
     }
+
+    public bool TargetsMaterialStatus(Guid owner, Guid project, Guid branch, Guid outline, Guid chapter)
+        => owner == _approval.OwnerId && project == ProjectId && branch == BranchId &&
+           outline == OutlineId && chapter == ChapterId;
+
+    public bool MaterialVersionsMatch(int chainIndex, DateTime outlineVersion, uint chapterVersion)
+        => chainIndex == _approval.ChainIndex && outlineVersion.Kind == DateTimeKind.Utc &&
+           outlineVersion.Ticks == _approval.OutlineVersionTicks && chapterVersion == ChapterVersion;
 
     public bool MatchesAdmission(Guid? who, Guid project, Guid chapter, Guid request)
         => who == _approval.OwnerId && project == ProjectId && chapter == ChapterId && request == RequestId;

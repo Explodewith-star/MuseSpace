@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Contracts.Outlines;
@@ -9,6 +10,7 @@ namespace MuseSpace.Api.Controllers;
 
 [ApiController]
 [Route("api/projects/{projectId:guid}/chains")]
+[ProjectAccess]
 public sealed class OutlineChainsController : ControllerBase
 {
     private readonly IOutlineChainRepository _chainRepo;

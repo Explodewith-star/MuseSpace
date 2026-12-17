@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import AppButton from '@/components/base/AppButton.vue'
 import AppBadge from '@/components/base/AppBadge.vue'
@@ -13,6 +13,11 @@ import AppSelect from '@/components/base/AppSelect.vue'
 import ChapterExportDialog from '../ChapterExportDialog.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import ChapterDraftTracePanel from './ChapterDraftTracePanel.vue'
+import FirstCaseChapterOnePreparedStatusPanel from './FirstCaseChapterOnePreparedStatusPanel.vue'
+import { chapterOneStatusEnabled } from '@/api/first-case-ch1-material-status'
+import type { PreparedPageClues } from '@/api/first-case-ch1-prepared-page'
+import { useAuthStore } from '@/store/modules/auth'
+import { useProjectStore } from '@/store/modules/project'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
 
 const router = useRouter()
@@ -54,6 +59,7 @@ const {
   refreshDraftTask,
   slowLoading,
   chapterLoadError,
+  chapterReadFresh,
   retryChapterLoad,
   revisionLoading,
   showRevisionModal,
@@ -67,6 +73,44 @@ const {
   adoptDraftConfirmInfo,
   statusLabel,
 } = initChapterDetailState()
+
+const statusAuth = useAuthStore()
+const statusProjects = useProjectStore()
+const statusPanelEnabled = chapterOneStatusEnabled()
+const statusPageEpoch = ref(0)
+
+watch([chapter, outline, () => statusAuth.token, () => statusProjects.current], () => {
+  statusPageEpoch.value++
+}, { flush: 'sync' })
+
+function readFirstCaseStatusClues(): PreparedPageClues {
+  const record = chapter.value
+  const currentOutline = outline.value
+  const project = statusProjects.current
+  return {
+    pageKey: route.fullPath,
+    localEpoch: statusPageEpoch.value,
+    viewName: typeof route.name === 'string' ? route.name : '',
+    routeProjectId: typeof route.params.id === 'string' ? route.params.id : undefined,
+    routeChapterId: typeof route.params.chapterId === 'string' ? route.params.chapterId : undefined,
+    viewerId: statusAuth.isTokenValid() ? statusAuth.user?.id : undefined,
+    projectId: project?.id,
+    projectOwnerId: project?.userId,
+    projectType: project?.outlineType,
+    chapterProjectId: record?.storyProjectId,
+    chapterId: record?.id,
+    chapterNumber: record?.number,
+    chapterOutlineId: record?.storyOutlineId,
+    outlineId: currentOutline?.id,
+    outlineProjectId: currentOutline?.storyProjectId,
+    outlineBranchId: currentOutline?.chainId,
+    outlineIndex: currentOutline?.chainIndex,
+    outlineMode: currentOutline?.mode,
+    outlineIsDefault: currentOutline?.isDefault,
+    outlineParentId: currentOutline?.previousOutlineId,
+    paused: !chapterReadFresh.value || loading.value || outlineLoading.value || statusProjects.loading || saving.value || !!editingSection.value,
+  }
+}
 
 const restrictions = computed(() => characters.value.filter(c =>
   chapter.value?.keyCharacterIds?.includes(c.id) && c.forbiddenBehaviors?.trim(),
@@ -181,6 +225,7 @@ const validationLabels: Record<string, string> = {
     </AppCard>
 
     <template v-else-if="chapter">
+      <FirstCaseChapterOnePreparedStatusPanel v-if="statusPanelEnabled" :read-clues="readFirstCaseStatusClues" />
       <!-- 基本信息卡片 -->
       <AppCard class="section-card">
         <div class="section-header">

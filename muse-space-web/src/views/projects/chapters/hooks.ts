@@ -1,4 +1,4 @@
-import { ref, reactive } from 'vue'
+import { computed, onScopeDispose, ref, reactive, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useRouter } from 'vue-router'
 import {
@@ -26,6 +26,18 @@ export function initChaptersState(options?: {
 
   const drawerOpen = ref(false)
   const createLoading = ref(false)
+  const createOutlineId = ref<string>()
+  const currentCreateOutline = () => route.params.id === projectId ? options?.getSelectedOutlineId?.() : undefined
+  const scopeEpoch = ref(0)
+  const drawerScopeEpoch = ref(-1)
+  let disposed = false
+  onScopeDispose(() => { disposed = true })
+  // Synchronous A→B→A (even in one tick) invalidates the old author action exactly once per change.
+  watch(currentCreateOutline, () => { scopeEpoch.value++ }, { flush: 'sync' })
+  const createScopeLost = computed(() => drawerOpen.value && (
+    !createOutlineId.value || currentCreateOutline() !== createOutlineId.value || drawerScopeEpoch.value !== scopeEpoch.value
+  ))
+  const canSubmitCreate = computed(() => drawerOpen.value && !createLoading.value && !createScopeLost.value)
   const createForm = reactive<CreateChapterForm>({ number: '', title: '', summary: '', goal: '' })
 
   const deleteTarget = ref<ChapterResponse | null>(null)
@@ -56,7 +68,15 @@ export function initChaptersState(options?: {
   const createTrigger = ref(0)
 
   function openCreate(): void {
+    if (disposed || createLoading.value) return
     if (!drawerOpen.value) {
+      const outlineId = currentCreateOutline()
+      if (!outlineId) {
+        toast.warning('请先新建或选择大纲，再添加章节。')
+        return
+      }
+      createOutlineId.value = outlineId
+      drawerScopeEpoch.value = scopeEpoch.value
       Object.assign(createForm, { number: '', title: '', summary: '', goal: '' })
     }
     drawerOpen.value = true
@@ -65,9 +85,12 @@ export function initChaptersState(options?: {
 
   async function submitCreate(openPlan = false): Promise<void> {
     const num = parseInt(createForm.number)
-    if (!num || num < 1) return
+    if (disposed || !num || num < 1 || !canSubmitCreate.value || !createOutlineId.value) return
+    const outlineId = createOutlineId.value
+    const requestScopeEpoch = drawerScopeEpoch.value
+    const isCurrentRequestScope = () =>
+      !disposed && scopeEpoch.value === requestScopeEpoch && currentCreateOutline() === outlineId
     createLoading.value = true
-    const outlineId = options?.getSelectedOutlineId?.()
     try {
       const chapter = await createChapter(projectId, {
         number: num,
@@ -76,14 +99,16 @@ export function initChaptersState(options?: {
         summary: createForm.summary || undefined,
         goal: createForm.goal || undefined,
       })
-      if (options?.getSelectedOutlineId?.() === outlineId) {
-        chapters.value.push(chapter)
-        chapters.value.sort((a, b) => a.number - b.number)
-      }
+      // The save already sent to its original outline is not undone or submitted again.
+      if (!drawerOpen.value || !isCurrentRequestScope()) return
+      chapters.value.push(chapter)
+      chapters.value.sort((a, b) => a.number - b.number)
       drawerOpen.value = false
       toast.success('章节添加成功')
-      void options?.onChapterCountChanged?.()
-      if (openPlan) await router.push({ name: 'ChapterDetail', params: { id: projectId, chapterId: chapter.id }, hash: '#chapter-plan' })
+      if (isCurrentRequestScope()) void options?.onChapterCountChanged?.()
+      if (openPlan && isCurrentRequestScope()) {
+        await router.push({ name: 'ChapterDetail', params: { id: projectId, chapterId: chapter.id }, hash: '#chapter-plan' })
+      }
     } catch {
       // handled
     } finally {
@@ -145,6 +170,8 @@ export function initChaptersState(options?: {
     createTrigger,
     createForm,
     createLoading,
+    canSubmitCreate,
+    createScopeLost,
     openCreate,
     submitCreate,
     deleteTarget,

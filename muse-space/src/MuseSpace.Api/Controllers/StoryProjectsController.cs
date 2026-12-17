@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
+using MuseSpace.Api.Authorization;
 using MuseSpace.Api.Services;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Services.Story;
@@ -47,6 +48,7 @@ public class StoryProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [ProjectAccess("id")]
     public async Task<ActionResult<ApiResponse<StoryProjectResponse>>> GetById(
         Guid id, CancellationToken cancellationToken)
     {
@@ -73,6 +75,7 @@ public class StoryProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/generation-stats")]
+    [ProjectAccess("id")]
     public async Task<ActionResult<ApiResponse<ProjectGenerationStats>>> GetGenerationStats(
         Guid id, CancellationToken cancellationToken)
     {

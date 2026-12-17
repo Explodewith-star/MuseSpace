@@ -206,6 +206,8 @@ const {
   createTrigger,
   createForm,
   createLoading,
+  canSubmitCreate,
+  createScopeLost,
   openCreate,
   submitCreate,
   deleteTarget,
@@ -216,7 +218,7 @@ const {
   reorderAll,
   reorderLoading,
 } = initChaptersState({
-  getSelectedOutlineId: () => selectedOutlineId.value || undefined,
+  getSelectedOutlineId: () => selectedOutline.value?.id,
   onChapterCountChanged: loadOutlines,
 })
 
@@ -949,7 +951,11 @@ async function handleEnrichChapterPlans() {
           <i class="i-lucide-message-circle" />
           创作引导
         </AppButton>
-        <AppButton @click="openCreate">
+        <AppButton
+          :disabled="!hasSelectedOutline"
+          :title="hasSelectedOutline ? undefined : '请先新建或选择大纲'"
+          @click="openCreate"
+        >
           <i class="i-lucide-plus" />
           添加章节
         </AppButton>
@@ -1238,6 +1244,7 @@ async function handleEnrichChapterPlans() {
 
     <!-- 添加章节抽屉 -->
     <AppDrawer v-model="drawerOpen" title="添加章节" :clear-handler="openCreate" :open-trigger="createTrigger">
+      <p v-if="createScopeLost" role="status">当前大纲已变化。请关闭此窗口，再从目标大纲重新添加。</p>
       <div class="form-fields">
         <AppInput
           v-model="createForm.number"
@@ -1261,10 +1268,10 @@ async function handleEnrichChapterPlans() {
       </div>
       <template #footer>
         <AppButton variant="secondary" @click="drawerOpen = false">取消</AppButton>
-        <AppButton variant="secondary" :disabled="!createForm.number || createLoading" @click="submitCreate(true)">
+        <AppButton variant="secondary" :disabled="!canSubmitCreate || !createForm.number" @click="submitCreate(true)">
           保存并完善计划
         </AppButton>
-        <AppButton :loading="createLoading" :disabled="!createForm.number" @click="submitCreate()">
+        <AppButton :loading="createLoading" :disabled="!canSubmitCreate || !createForm.number" @click="submitCreate()">
           保存
         </AppButton>
       </template>

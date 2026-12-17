@@ -1,5 +1,6 @@
 using Hangfire;
 using Microsoft.AspNetCore.Mvc;
+using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Services.Story;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Contracts.Outlines;
@@ -10,6 +11,7 @@ namespace MuseSpace.Api.Controllers;
 
 [ApiController]
 [Route("api/projects/{projectId:guid}/outlines")]
+[ProjectAccess]
 public sealed class StoryOutlinesController : ControllerBase
 {
     private readonly StoryOutlineAppService _service;

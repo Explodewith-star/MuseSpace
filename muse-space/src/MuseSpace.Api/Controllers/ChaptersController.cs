@@ -47,6 +47,7 @@ public class ChaptersController : ControllerBase
     }
 
     [HttpGet]
+    [ProjectAccess]
     public async Task<ActionResult<ApiResponse<List<ChapterResponse>>>> GetAll(
         Guid projectId,
         [FromQuery] Guid? storyOutlineId,
@@ -57,6 +58,7 @@ public class ChaptersController : ControllerBase
     }
 
     [HttpGet("{chapterId:guid}")]
+    [ProjectAccess]
     [SkipLlmPreference]
     public async Task<ActionResult<ApiResponse<ChapterResponse>>> GetById(
         Guid projectId, Guid chapterId, CancellationToken cancellationToken)
