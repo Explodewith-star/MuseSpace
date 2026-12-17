@@ -24,7 +24,7 @@ public sealed class ApprovedBlankFirstChapter
     private sealed record Approval(
         int Schema, string Scope, Guid ManifestId, Guid RunId, Guid TaskId, Guid RequestId, Guid OwnerId,
         Guid ProjectId, Guid BranchId, Guid OutlineId, Guid ChapterId, int ChainIndex, long OutlineVersionTicks,
-        uint ChapterVersion, Source Outline, Source Plan, Source Chapter);
+        uint ChapterVersion, Source? Outline, Source? Plan, Source Chapter);
 
     private readonly Approval _approval;
     private ApprovedBlankFirstChapter(Approval approval, string digest) => (_approval, Sha256) = (approval, digest);
@@ -38,6 +38,9 @@ public sealed class ApprovedBlankFirstChapter
     public Guid ChapterId => _approval.ChapterId;
     public Guid OutlineId => _approval.OutlineId;
     public uint ChapterVersion => _approval.ChapterVersion;
+    internal bool IsOriginalDraftTrial => _approval.Scope == "BlankOriginalFirstDraftOneSend";
+    internal string OriginalDraftTrialText => IsOriginalDraftTrial ? _approval.Chapter.Text
+        : throw new InvalidOperationException("Original-only execution requires its separately approved material.");
 
     // The reviewed read-only mount and its separate trusted pin are operator-owned. Configuration
     // is deliberately not accepted from public DTOs, queue args, database source text or upload paths.
@@ -46,9 +49,17 @@ public sealed class ApprovedBlankFirstChapter
     // The boolean lets owner-only technical status distinguish missing vs. unavailable settings
     // without revealing either configuration value.
     public static ApprovedBlankFirstChapter? ReadConfigured(out bool materialConfigured)
+        => ReadConfiguredCore(originalDraftTrial: false, out materialConfigured);
+
+    internal static ApprovedBlankFirstChapter? ReadConfiguredForOriginalDraft()
+        => ReadConfiguredCore(originalDraftTrial: true, out _);
+
+    private static ApprovedBlankFirstChapter? ReadConfiguredCore(bool originalDraftTrial, out bool materialConfigured)
     {
-        var path = Environment.GetEnvironmentVariable("MUSESPACE_APPROVED_CH1_MANIFEST");
-        var trusted = Environment.GetEnvironmentVariable("MUSESPACE_APPROVED_CH1_SHA256");
+        var path = Environment.GetEnvironmentVariable(originalDraftTrial
+            ? "MUSESPACE_APPROVED_CH1_ORIGINAL_DRAFT_MANIFEST" : "MUSESPACE_APPROVED_CH1_MANIFEST");
+        var trusted = Environment.GetEnvironmentVariable(originalDraftTrial
+            ? "MUSESPACE_APPROVED_CH1_ORIGINAL_DRAFT_SHA256" : "MUSESPACE_APPROVED_CH1_SHA256");
         materialConfigured = path is not null || trusted is not null;
         if (path is not { Length: > 0 } || !Path.IsPathFullyQualified(path) || !IsDigest(trusted))
             return null;
@@ -58,27 +69,44 @@ public sealed class ApprovedBlankFirstChapter
             if (f.Length is < 1 or > MaxBytes) return null;
             var bytes = new byte[(int)f.Length];
             f.ReadExactly(bytes);
-            if (f.ReadByte() != -1 || !MatchesDigest(bytes, trusted!)) return null;
-            using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
-            if (!UniqueKeys(json.RootElement)) return null;
-            var manifest = json.RootElement.Deserialize<Approval>(ManifestJson);
-            if (manifest is not { Schema: 1, Scope: "BlankOriginalFirstChapterWriterOnly", ChainIndex: > 0,
-                    OutlineVersionTicks: > 0 and <= 3155378975999999999L, ChapterVersion: > 0 })
-                return null;
-            Guid[] ids = [manifest.ManifestId, manifest.RunId, manifest.TaskId, manifest.RequestId,
-                manifest.OwnerId, manifest.ProjectId, manifest.BranchId, manifest.OutlineId, manifest.ChapterId];
-            if (ids.Contains(Guid.Empty) || !ValidSource(manifest.Outline) || !ValidSource(manifest.Plan) ||
-                !ValidSource(manifest.Chapter) || manifest.Outline.Id != manifest.OutlineId ||
-                manifest.Chapter.Id != manifest.ChapterId || manifest.Plan.Id == manifest.OutlineId ||
-                manifest.Plan.Id == manifest.ChapterId)
-                return null;
-            return new(manifest, trusted!);
+            return f.ReadByte() == -1 ? ParseTrustedManifest(bytes, trusted!, originalDraftTrial) : null;
         }
         // A bad fixture/credential is unavailable; never log its path or text.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             return null;
         }
+    }
+
+    internal static ApprovedBlankFirstChapter? ParseTrustedManifest(ReadOnlyMemory<byte> bytes, string trusted,
+        bool originalDraftTrial)
+    {
+        if (bytes.Length is < 1 or > MaxBytes || !MatchesDigest(bytes.Span, trusted)) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+            if (!UniqueKeys(json.RootElement)) return null;
+            var manifest = json.RootElement.Deserialize<Approval>(ManifestJson);
+            if (manifest is not { Schema: 1, ChainIndex: > 0,
+                    OutlineVersionTicks: > 0 and <= 3155378975999999999L, ChapterVersion: > 0 } ||
+                manifest.Scope != (originalDraftTrial ? "BlankOriginalFirstDraftOneSend" : "BlankOriginalFirstChapterWriterOnly"))
+                return null;
+            Guid[] ids = [manifest.ManifestId, manifest.RunId, manifest.TaskId, manifest.RequestId,
+                manifest.OwnerId, manifest.ProjectId, manifest.BranchId, manifest.OutlineId, manifest.ChapterId];
+            if (ids.Contains(Guid.Empty) || !ValidSource(manifest.Chapter) || manifest.Chapter.Id != manifest.ChapterId)
+                return null;
+            // This purpose authorizes a single writer source, never a plan, outline prose, or ancestor body.
+            if (originalDraftTrial)
+            {
+                if (manifest.Outline is not null || manifest.Plan is not null) return null;
+            }
+            else if (!ValidSource(manifest.Outline) || !ValidSource(manifest.Plan) ||
+                     manifest.Outline!.Id != manifest.OutlineId || manifest.Plan!.Id == manifest.OutlineId ||
+                     manifest.Plan.Id == manifest.ChapterId)
+                return null;
+            return new(manifest, trusted);
+        }
+        catch (JsonException) { return null; }
     }
 
     public bool TargetsMaterialStatus(Guid owner, Guid project, Guid branch, Guid outline, Guid chapter)
@@ -96,7 +124,8 @@ public sealed class ApprovedBlankFirstChapter
         => run == RunId && string.Equals(digest, Sha256, StringComparison.Ordinal)
            && task.Id == TaskId && task.StoryProjectId == ProjectId && task.ChapterId == ChapterId
            && task.UserId == _approval.OwnerId && task.RequestId == RequestId &&
-           task.ChapterVersion == ChapterVersion && task.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft;
+           task.ChapterVersion == ChapterVersion && task.TaskType == (IsOriginalDraftTrial
+               ? BackgroundTaskType.ApprovedBlankOriginalDraft : BackgroundTaskType.ApprovedBlankChapterDraft);
 
     public static bool IsStartable(BackgroundTaskRecord task, DateTime utcNow)
         => task.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft && task.Status == BackgroundTaskStatus.Pending
@@ -104,7 +133,7 @@ public sealed class ApprovedBlankFirstChapter
 
     public async Task<bool> StillFreshForTaskAsync(ChapterDraftTracker tasks, MuseSpaceDbContext db, CancellationToken ct)
     {
-        var fresh = ReadConfigured();
+        var fresh = IsOriginalDraftTrial ? ReadConfiguredForOriginalDraft() : ReadConfigured();
         if (fresh is null || fresh.Sha256 != Sha256 || fresh.RunId != RunId || fresh.TaskId != TaskId) return false;
         var current = await tasks.FindAsync(ProjectId, ChapterId, TaskId, ct);
         var now = DateTime.UtcNow;
@@ -127,10 +156,14 @@ public sealed class ApprovedBlankFirstChapter
             o.ChainIndex == _approval.ChainIndex && o.UpdatedAt == version && o.Mode == GenerationMode.Original &&
             o.SourceNovelId == null && o.SourceRangeStart == null && o.SourceRangeEnd == null &&
             (o.BranchTopic == null || o.BranchTopic == "") &&
-            (o.ContinuationAnchor == null || o.ContinuationAnchor == ""), ct);
+            (o.ContinuationAnchor == null || o.ContinuationAnchor == "") &&
+            (!IsOriginalDraftTrial || o.PreviousOutlineId == null), ct);
         return outline && await db.Chapters.AsNoTracking().AnyAsync(c => c.Id == ChapterId &&
             c.StoryProjectId == ProjectId && c.StoryOutlineId == OutlineId &&
-            c.Number == 1 && c.Version == ChapterVersion, ct);
+            c.Number == 1 && c.Version == ChapterVersion &&
+            (!IsOriginalDraftTrial || c.Status == ChapterStatus.Planned &&
+                (c.DraftText == null || c.DraftText == "") && (c.FinalText == null || c.FinalText == "") &&
+                (c.DraftSummary == null || c.DraftSummary == "")), ct);
     }
 
     public Chapter TaskChapter() => new()
@@ -140,9 +173,10 @@ public sealed class ApprovedBlankFirstChapter
 
     public ChapterContract WriterContract()
     {
+        if (IsOriginalDraftTrial) throw new InvalidOperationException("Original-only approval cannot enter the full chapter pipeline.");
         var ch = TaskChapter();
-        ch.Goal = _approval.Outline.Text;
-        ch.Summary = _approval.Plan.Text;
+        ch.Goal = _approval.Outline!.Text;
+        ch.Summary = _approval.Plan!.Text;
         ch.MustIncludePoints = [_approval.Chapter.Text];
         var outline = new StoryOutline { Id = OutlineId, StoryProjectId = ProjectId, Mode = GenerationMode.Original };
         return ContractBuilder.Build(ProjectId, ch, outline, [ch], options: null,

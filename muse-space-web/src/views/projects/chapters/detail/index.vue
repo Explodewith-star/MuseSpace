@@ -14,6 +14,8 @@ import ChapterExportDialog from '../ChapterExportDialog.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import ChapterDraftTracePanel from './ChapterDraftTracePanel.vue'
 import FirstCaseChapterOnePreparedStatusPanel from './FirstCaseChapterOnePreparedStatusPanel.vue'
+import FirstCaseOriginalDraftTrial from './FirstCaseOriginalDraftTrial.vue'
+import { originalDraftTrialEnabled } from '@/api/first-case-original-draft'
 import { chapterOneStatusEnabled } from '@/api/first-case-ch1-material-status'
 import type { PreparedPageClues } from '@/api/first-case-ch1-prepared-page'
 import { useAuthStore } from '@/store/modules/auth'
@@ -53,6 +55,8 @@ const {
   triggerGenerateDraft,
   autoPlanLoading,
   generateDraftLoading,
+  originalDraftReceiptState,
+  refreshOriginalDraftReceipt,
   goalMissing,
   draftTask,
   draftStatusError,
@@ -77,6 +81,7 @@ const {
 const statusAuth = useAuthStore()
 const statusProjects = useProjectStore()
 const statusPanelEnabled = chapterOneStatusEnabled()
+const originalTrialEnabled = originalDraftTrialEnabled()
 const statusPageEpoch = ref(0)
 
 watch([chapter, outline, () => statusAuth.token, () => statusProjects.current], () => {
@@ -226,6 +231,7 @@ const validationLabels: Record<string, string> = {
 
     <template v-else-if="chapter">
       <FirstCaseChapterOnePreparedStatusPanel v-if="statusPanelEnabled" :read-clues="readFirstCaseStatusClues" />
+      <FirstCaseOriginalDraftTrial v-if="originalTrialEnabled" :read-clues="readFirstCaseStatusClues" />
       <!-- 基本信息卡片 -->
       <AppCard class="section-card">
         <div class="section-header">
@@ -443,7 +449,7 @@ const validationLabels: Record<string, string> = {
               variant="ghost"
               size="sm"
               :loading="generateDraftLoading"
-              :disabled="generateDraftLoading || !!editingSection || autoPlanLoading"
+              :disabled="!!originalDraftReceiptState || generateDraftLoading || !!editingSection || autoPlanLoading"
               @click="triggerGenerateDraft"
             >
               <i class="i-lucide-wand-2" /> 生成本章草稿
@@ -487,7 +493,13 @@ const validationLabels: Record<string, string> = {
           :requested-id="typeof route.query.draftTask === 'string' ? route.query.draftTask : undefined"
           :latest-task="draftTask"
         />
-        <p v-if="editingSection && editingSection !== 'draft'" class="empty-hint" role="status">请先保存或取消当前编辑，再生成草稿。</p>
+        <p v-if="originalDraftReceiptState" class="empty-hint" role="status">
+          <template v-if="originalDraftReceiptState === 'hold'">原任务的模型回执待核。不要重新提交或改走普通生成。</template>
+          <template v-else-if="originalDraftReceiptState === 'checking'">正在核查原任务。</template>
+          <template v-else>暂时无法确认原任务。</template>
+          <button v-if="originalDraftReceiptState !== 'checking'" type="button" @click="refreshOriginalDraftReceipt()">重查原任务</button>
+        </p>
+        <p v-else-if="editingSection && editingSection !== 'draft'" class="empty-hint" role="status">请先保存或取消当前编辑，再生成草稿。</p>
         <p v-else-if="autoPlanLoading" class="empty-hint" role="status">等待章节计划填充完成后再生成草稿。</p>
         <p v-else-if="goalMissing" class="empty-hint">
           生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。

@@ -43,6 +43,9 @@ export const CHAPTER_STATUS_VARIANTS: Record<number, 'muted' | 'accent' | 'prima
 }
 
 type EditableSection = 'meta' | 'plan' | 'draft' | 'final' | null
+type OriginalDraftReceiptState = 'checking' | 'unavailable' | 'hold' | null
+const PROTECTED_PHYSICAL_HOLD = 'PROTECTED_MODEL_RECEIPT_UNCONFIRMED'
+const taskUuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 
 export const REFERENCE_FOCUS_OPTIONS = [
   { value: 'Emotion', label: '情绪氛围' },
@@ -66,6 +69,12 @@ export function initChapterDetailState() {
 
   const projectId = computed(() => route.params.id as string)
   const chapterId = computed(() => route.params.chapterId as string)
+  const requestedDraftTaskId = computed(() => {
+    const id = route.query.draftTask
+    return typeof id === 'string' && taskUuid.test(id) ? id.toLowerCase() : undefined
+  })
+  const originalDraftReceiptState = ref<OriginalDraftReceiptState>(null)
+  let originalDraftReceiptVersion = 0
 
   const chapter = ref<ChapterResponse | null>(null)
   const chapterLoadError = ref(false)
@@ -325,8 +334,32 @@ export function initChapterDetailState() {
     }
   }
 
+  async function refreshOriginalDraftReceipt() {
+    const version = ++originalDraftReceiptVersion
+    const id = requestedDraftTaskId.value
+    const pid = projectId.value
+    const cid = chapterId.value
+    originalDraftReceiptState.value = id && pid && cid ? 'checking' : null
+    if (!id || !pid || !cid) return
+
+    try {
+      const original = await getChapterDraftTask(pid, cid, id)
+      if (version !== originalDraftReceiptVersion) return
+      // The exact-task GET is independently project/chapter-scoped on the server.
+      if (!original || original.id.toLowerCase() !== id ||
+        original.chapterId.toLowerCase() !== cid.toLowerCase()) {
+        originalDraftReceiptState.value = 'unavailable'
+        return
+      }
+      originalDraftReceiptState.value = original.status === 'Failed' &&
+        original.failureCode === PROTECTED_PHYSICAL_HOLD ? 'hold' : null
+    } catch {
+      if (version === originalDraftReceiptVersion) originalDraftReceiptState.value = 'unavailable'
+    }
+  }
+
   async function triggerGenerateDraft() {
-    if (generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
+    if (originalDraftReceiptState.value || generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
     if (goalMissing.value) {
       startEdit('meta')
       toast.error('请先填写并保存本章目标。')
@@ -495,6 +528,10 @@ export function initChapterDetailState() {
     void agentProgress.joinProject(pid)
   }, { immediate: true })
 
+  // Invalidate synchronously on scope change, including switching away and back to the same row.
+  watch([projectId, chapterId, requestedDraftTaskId], () => void refreshOriginalDraftReceipt(),
+    { immediate: true, flush: 'sync' })
+
   watch(loading, (pending, _, onCleanup) => {
     slowLoading.value = false
     if (!pending) return
@@ -505,6 +542,7 @@ export function initChapterDetailState() {
   onUnmounted(() => {
     ++loadVersion
     ++draftStatusVersion
+    ++originalDraftReceiptVersion
     document.removeEventListener('visibilitychange', refreshDraftTaskOnVisible)
     if (autoPlanTimer) clearTimeout(autoPlanTimer)
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
@@ -543,6 +581,8 @@ export function initChapterDetailState() {
     triggerGenerateDraft,
     autoPlanLoading,
     generateDraftLoading,
+    originalDraftReceiptState,
+    refreshOriginalDraftReceipt,
     goalMissing,
     draftTask,
     draftStatusError,

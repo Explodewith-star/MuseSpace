@@ -315,6 +315,7 @@ public class ChaptersController : ControllerBase
     [HttpGet("{chapterId:guid}/generate-draft")]
     [ProjectAccess]
     [SkipLlmPreference]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse?>>> GetDraftGeneration(
         Guid projectId, Guid chapterId, [FromQuery] Guid? taskId, CancellationToken ct)
     {
@@ -351,7 +352,9 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<ChapterDraftTraceDetails>>> GetDraftTrace(
         Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
     {
-        var details = await _draftTasks.ReadTraceAsync(projectId, chapterId, taskId, ct);
+        // Trial trace is private even if a project's current sharing scope has changed.
+        var actor = ProjectRequesterIdentity.TryRead(User, out var authenticated) ? authenticated : null;
+        var details = await _draftTasks.ReadTraceAsync(projectId, chapterId, taskId, ct, actor);
         return details is null
             ? NotFound(ApiResponse<ChapterDraftTraceDetails>.Fail("生成任务不存在"))
             : Ok(ApiResponse<ChapterDraftTraceDetails>.Ok(details));

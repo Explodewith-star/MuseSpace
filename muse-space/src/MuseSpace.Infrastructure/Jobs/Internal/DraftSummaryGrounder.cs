@@ -86,6 +86,11 @@ public sealed class DraftSummaryGrounder
 
             return null;
         }
+        catch (Llm.ProtectedBlankPhysicalHoldException)
+        {
+            // No summary fallback: it would let Commit run on an unconfirmed metered task.
+            throw;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
