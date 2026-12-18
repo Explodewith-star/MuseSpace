@@ -243,8 +243,12 @@ export function initChapterDetailState() {
       return false
     }
     const isEnding = (p: string) => /^【章末(?:逐字|动作)】/.test(p.trimStart())
-    if (isEnding(point) && planForm.mustIncludePoints.some(isEnding)) {
-      toast.error('章末动作或章末逐字只可添加一条，请先移除已有要求。')
+    const existingEnding = isEnding(point) ? planForm.mustIncludePoints.find(isEnding) : undefined
+    if (existingEnding) {
+      const legacyConflict = point.startsWith('【章末逐字】') && existingEnding.trimStart().startsWith('【章末逐字】')
+      toast.error(legacyConflict
+        ? '请先移除已有的章末逐字要求。'
+        : '章末动作或章末逐字只可添加一条，请先移除已有要求。')
       return false
     }
     planForm.mustIncludePoints.push(point)
