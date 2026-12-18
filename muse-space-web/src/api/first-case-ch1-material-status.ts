@@ -1,7 +1,7 @@
 import request from './http'
 
 export interface FirstCaseChapterOneMaterialStatus {
-  contractVersion: 2
+  contractVersion: 2 | 3
   projectId: string
   chapterId: string
   materials: 'AwaitingMaterials' | 'NeedsVerification' | 'MaterialsMatch'
@@ -61,27 +61,30 @@ export function sameProtectedCh1Page(a: BoundPreparedCh1, b: BoundPreparedCh1): 
 }
 
 export function matchChapterOneMaterialStatus(
-  value: unknown, expected: BoundPreparedCh1,
+  value: unknown, expected: BoundPreparedCh1, version: 2 | 3 = 2,
 ): FirstCaseChapterOneMaterialStatus | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return
   const response = value as Record<string, unknown>
-  if (Object.keys(response).length !== 6 || response.contractVersion !== 2 ||
+  if (Object.keys(response).length !== 6 || response.contractVersion !== version ||
       response.projectId !== expected.projectId || response.chapterId !== expected.chapterId ||
       response.chapterVersion !== expected.chapterVersion || response.taskEvidence !== 'NoVerifiedSameRunTask' ||
       (response.materials !== 'AwaitingMaterials' && response.materials !== 'NeedsVerification' &&
         response.materials !== 'MaterialsMatch')) return
   return {
-    contractVersion: 2, projectId: expected.projectId, chapterId: expected.chapterId,
+    contractVersion: version, projectId: expected.projectId, chapterId: expected.chapterId,
     chapterVersion: expected.chapterVersion, taskEvidence: 'NoVerifiedSameRunTask',
     materials: response.materials,
   }
 }
 
-export async function getFirstCaseChapterOneMaterialStatus(target: BoundPreparedCh1, signal: AbortSignal): Promise<unknown> {
-  // Resource identity is the path only; the existing API does not take a query, pin, task or caller approval.
-  // Header-policy matches the status controller's response Cache-Control: no-store.
+export async function getFirstCaseChapterOneMaterialStatus(
+  target: BoundPreparedCh1, signal: AbortSignal, version: 2 | 3 = 2,
+): Promise<unknown> {
+  // A pilot must not treat a legacy pin result as evidence of the original-only writer pin.
+  // Both GETs accept only resource identity and return Cache-Control: no-store.
+  const endpoint = version === 3 ? 'first-case-original-draft-material-status-v3' : 'first-case-material-status-v2'
   return request.get(
-    `/projects/${target.projectId}/chapters/${target.chapterId}/first-case-material-status-v2`, {
+    `/projects/${target.projectId}/chapters/${target.chapterId}/${endpoint}`, {
       silent: true, readonlyPanel: true, signal, headers: { 'Cache-Control': 'no-cache, no-store', Pragma: 'no-cache' },
     },
   )

@@ -26,7 +26,11 @@ public sealed class FirstCaseChapterOneMaterialStatusController(MuseSpaceDbConte
 
     [HttpGet]
     [global::MuseSpace.Api.Middleware.SkipLlmPreference]
-    public async Task<ActionResult<ApiResponse<MaterialStatus>>> Get(Guid projectId, Guid chapterId, CancellationToken ct)
+    public Task<ActionResult<ApiResponse<MaterialStatus>>> Get(Guid projectId, Guid chapterId, CancellationToken ct)
+        => ReadAsync(projectId, chapterId, originalOnly: false, ct);
+
+    private async Task<ActionResult<ApiResponse<MaterialStatus>>> ReadAsync(
+        Guid projectId, Guid chapterId, bool originalOnly, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         if (!bool.TryParse(configuration[FeatureSetting], out var enabled) || !enabled)
@@ -44,14 +48,24 @@ public sealed class FirstCaseChapterOneMaterialStatusController(MuseSpaceDbConte
 
         // Reuse the independent operator pin, schema, per-source SHA and content checks.
         // Methods below compare only the exact target of the already verified manifest.
-        var approval = ApprovedBlankFirstChapter.ReadConfigured(out var materialConfigured);
+        // The pilot may only report a match for the writer's actual original-only pin.
+        // In particular, a valid full-chapter pin cannot stand in for an absent pilot pin.
+        var approval = originalOnly
+            ? ApprovedBlankFirstChapter.ReadConfiguredForOriginalDraft(out var materialConfigured)
+            : ApprovedBlankFirstChapter.ReadConfigured(out materialConfigured);
         if (approval is null)
             return Result(materialConfigured ? Verify : Awaiting, target.ChapterVersion);
         if (!approval.TargetsMaterialStatus(target.OwnerId, target.ProjectId, target.BranchId, target.OutlineId, target.ChapterId))
             return Result(Awaiting, target.ChapterVersion); // Do not reveal approval metadata for another scope.
-        return Result(
-            approval.MaterialVersionsMatch(target.ChainIndex, target.OutlineVersion, target.ChapterVersion)
-                ? Matched : Verify, target.ChapterVersion);
+        if (!approval.MaterialVersionsMatch(target.ChainIndex, target.OutlineVersion, target.ChapterVersion))
+            return Result(Verify, target.ChapterVersion);
+
+        // Reuse the writer's target guard, including the blank planned chapter requirement.
+        // Do not read task, grant, writer, queue or provider state; a material match is not readiness.
+        if (originalOnly && !await approval.TargetMatchesAsync(db, ct))
+            return Result(Verify, target.ChapterVersion);
+
+        return Result(Matched, target.ChapterVersion);
     }
 
     public sealed record MaterialStatusV2(int ContractVersion, Guid ProjectId, Guid ChapterId, string Materials,
@@ -60,11 +74,21 @@ public sealed class FirstCaseChapterOneMaterialStatusController(MuseSpaceDbConte
     // Separate route/contract preserves V1. Only a successful authorized V1 scope read can supply V2 identity.
     [HttpGet("/api/projects/{projectId:guid}/chapters/{chapterId:guid}/first-case-material-status-v2")]
     [global::MuseSpace.Api.Middleware.SkipLlmPreference]
-    public async Task<ActionResult<ApiResponse<MaterialStatusV2>>> GetV2(Guid projectId, Guid chapterId, CancellationToken ct)
+    public Task<ActionResult<ApiResponse<MaterialStatusV2>>> GetV2(Guid projectId, Guid chapterId, CancellationToken ct)
+        => ReadBoundAsync(projectId, chapterId, originalOnly: false, ct);
+
+    [HttpGet("/api/projects/{projectId:guid}/chapters/{chapterId:guid}/first-case-original-draft-material-status-v3")]
+    [global::MuseSpace.Api.Middleware.SkipLlmPreference]
+    public Task<ActionResult<ApiResponse<MaterialStatusV2>>> GetOriginalDraftMaterialStatus(
+        Guid projectId, Guid chapterId, CancellationToken ct)
+        => ReadBoundAsync(projectId, chapterId, originalOnly: true, ct);
+
+    private async Task<ActionResult<ApiResponse<MaterialStatusV2>>> ReadBoundAsync(
+        Guid projectId, Guid chapterId, bool originalOnly, CancellationToken ct)
     {
-        var status = await Get(projectId, chapterId, ct);
+        var status = await ReadAsync(projectId, chapterId, originalOnly, ct);
         if (status.Result is OkObjectResult { Value: ApiResponse<MaterialStatus> { Success: true, Data: { } read } })
-            return Ok(ApiResponse<MaterialStatusV2>.Ok(new(2, projectId, chapterId,
+            return Ok(ApiResponse<MaterialStatusV2>.Ok(new(originalOnly ? 3 : 2, projectId, chapterId,
                 read.Materials, read.ChapterVersion, read.TaskEvidence)));
         if (status.Result is ObjectResult { StatusCode: int code, Value: ApiResponse<MaterialStatus> { Success: false } error })
             return StatusCode(code, ApiResponse<MaterialStatusV2>.Fail(error.ErrorMessage ?? "无法核实首章资料。"));

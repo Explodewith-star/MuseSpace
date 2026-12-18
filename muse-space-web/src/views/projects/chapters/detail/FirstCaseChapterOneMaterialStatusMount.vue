@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import FirstCaseChapterOneMaterialCard from './FirstCaseChapterOneMaterialCard.vue'
+import { originalDraftTrialEnabled } from '@/api/first-case-original-draft'
 import {
   bindPreparedCh1Page, chapterOneStatusEnabled, getFirstCaseChapterOneMaterialStatus, matchChapterOneMaterialStatus,
   sameProtectedCh1Page, type FirstCaseChapterOneMaterialStatus, type ProtectedCh1PageFrame,
@@ -8,6 +9,7 @@ import {
 
 // A future mount must pass a stable getter bound to the same owner-verified page frame as the view.
 const props = defineProps<{ readFrame: () => ProtectedCh1PageFrame }>()
+const version = originalDraftTrialEnabled() ? 3 : 2
 const eligible = computed(() => chapterOneStatusEnabled() ? bindPreparedCh1Page(props.readFrame()) : undefined)
 const status = ref<FirstCaseChapterOneMaterialStatus>()
 const pending = ref(false)
@@ -36,9 +38,9 @@ watch(eligible, target => {
     !!eligible.value && sameProtectedCh1Page(eligible.value, target)
   void (async () => {
     try {
-      const result = await getFirstCaseChapterOneMaterialStatus(target, current.signal)
+      const result = await getFirstCaseChapterOneMaterialStatus(target, current.signal, version)
       if (!stillCurrent()) return
-      status.value = matchChapterOneMaterialStatus(result, target)
+      status.value = matchChapterOneMaterialStatus(result, target, version)
       unavailable.value = !status.value
     } catch {
       if (stillCurrent()) unavailable.value = true
