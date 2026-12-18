@@ -1,0 +1,22 @@
+name: TAT public HTTPS reachability canary
+'on':
+  push:
+    branches:
+      - 'canary/tat-https-readonly-75630'
+    paths:
+      - '.github/workflows/tat-https-readonly-canary.yml'
+permissions: {}
+jobs:
+  probe:
+    if: github.repository == 'Explodewith-star/MuseSpace'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Anonymous TLS-verified GET
+        shell: bash
+        run: |
+          curl -q --silent --proto '=https' --tlsv1.2 --request GET \
+            --connect-timeout 5 --max-time 12 --retry 0 \
+            --output /dev/null \
+            --write-out 'http=%{http_code} tls_verify=%{ssl_verify_result} tls_ready_s=%{time_appconnect} ttfb_s=%{time_starttransfer} total_s=%{time_total}\n' \
+            'https://tat.tencentcloudapi.com/'
