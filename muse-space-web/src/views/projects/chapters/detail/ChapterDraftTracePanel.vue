@@ -52,7 +52,7 @@ const fieldLabels: Record<string, string> = {
 }
 const dimensions: Record<string, string> = {
   goal_adherence: '目标完成度', character_fidelity: '角色一致性', temporal_boundary: '时间边界',
-  continuity: '前文承接', reveal_compliance: '揭示边界', must_include_points: '必写要点',
+  continuity: '前文承接', reveal_compliance: '揭示边界', must_include_points: '必写要点', END_BOUNDARY: '章末动作越界或待核实',
 }
 
 const trace = computed(() => details.value?.trace)
@@ -79,6 +79,8 @@ const diagnosis = computed(() => {
       return '部分要点的正文证据未核实，请先核对引文。系统未据此改写原稿。'
     return '评审未返回可用结果，请查看错误说明。'
   }
+  if (task.value.failureCode === 'END_BOUNDARY') return '指定章末动作之后仍有新情节。请核对原句与后续事件；本次未保存为章节草稿。'
+  if (task.value.failureCode === 'END_BOUNDARY_UNVERIFIED') return '章末动作或尾部证据尚未核实。候选稿已保留供人工核对，未保存为章节草稿。'
   if (task.value.failureCode === 'CHAPTER_CHANGED') return '章节或前文在执行期间已变化。请核对下方记录的依据。'
   if (task.value.failureCode !== 'VALIDATION_REJECTED') return ''
   if (missingFields.value.length) return '部分已加载的资料未进入写作模板。请先核对写作输入，再检查候选稿。'
@@ -429,7 +431,7 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
                 </p>
                 <p v-if="point.reason">{{ point.modelFinding && point.modelFinding !== point.finding ? '程序核验' : '评审依据' }} · {{ point.reason }}</p>
                 <p v-if="point.quotesRestored">评审摘录使用了直引号，下方按唯一匹配位置显示正文原句。</p>
-                <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched ? '符合' : '不符合' }}</strong>
+                <strong v-if="point.requirement"> · {{ point.requirement }}{{ point.literalMatched == null ? '' : point.literalMatched ? '符合' : '不符合' }}</strong>
                 <template v-for="(excerpt, index) in point.evidenceExcerpts?.length ? point.evidenceExcerpts : point.evidence ? [point.evidence] : []" :key="index">
                   <blockquote v-if="textFor(review.round)?.includes(excerpt) && (!review.textHash || review.textHash === hashes[review.round])">
                     第 {{ (textFor(review.round)?.indexOf(excerpt) ?? -1) + 1 }} 字符 · {{ excerpt }}

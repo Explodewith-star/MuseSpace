@@ -398,7 +398,7 @@ const validationLabels: Record<string, string> = {
           </div>
           <div class="field-block">
             <span class="field-label">必中要点</span>
-            <p class="empty-hint">逐字项请只填正文原句，保留标点。章末逐字要求末句完全相同。未标记的要点按语义核对。保存时会添加输入框中尚未提交的要点。</p>
+            <p class="empty-hint">逐字项请只填正文原句，保留标点。章末逐字要求末句完全相同。未标记的要点按语义核对。若指定本章最后一个剧情动作，选“章末动作”，允许同义表达和静态余韵，不允许展开新情节。保存时会添加输入框中的要点。</p>
             <ul class="point-edit-list">
               <li v-for="(p, i) in planForm.mustIncludePoints" :key="i">
                 <span class="point-text">{{ p }}</span>
@@ -412,6 +412,7 @@ const validationLabels: Record<string, string> = {
                 <option value="">语义核对</option>
                 <option value="【逐字】">逐字出现</option>
                 <option value="【章末逐字】">章末逐字</option>
+                <option value="【章末动作】">章末动作</option>
               </select>
               <AppInput
                 v-model="planForm.pointInput"

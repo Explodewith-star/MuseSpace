@@ -49,6 +49,17 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             verdict.Passed,
             string.Join(", ", verdict.Scores.Select(s => $"{s.DimensionName}={s.Score:F2}")));
 
+        if (verdict.EndBoundaryFailureCode is { } boundaryCode)
+        {
+            context.ShouldAbort = context.RequiresReview = true;
+            context.DraftValidated = false;
+            context.State = DraftState.Failed;
+            context.FailureCode = boundaryCode;
+            context.AbortReason = verdict.Scores.FirstOrDefault(s => s.DimensionName == EndBoundaryReview.Violation)?.Evidence
+                ?? verdict.ViolationEvidence;
+            return false;
+        }
+
         if (context.ParagraphReview is { } audit &&
             (audit.TextHash != Domain.Entities.ChapterStoryText.Fingerprint(context.DraftText!) ||
              audit.Issues.Any(i => i.Kind == "conflict" && !verdict.RepairIndexes().Contains(i.Point))))

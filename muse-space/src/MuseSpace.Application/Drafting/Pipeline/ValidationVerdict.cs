@@ -11,11 +11,12 @@ public sealed class ValidationVerdict
     public IReadOnlyList<DimensionScore> Scores { get; init; } = [];
     public IReadOnlyList<string> BlockingDimensions { get; init; } = [];
     public IReadOnlyList<ChapterDraftPointTrace> MustIncludeChecks { get; init; } = [];
+    public string? EndBoundaryFailureCode { get; init; }
     public bool ReviewUnavailable => Scores.Count == 0 ||
         MustIncludeChecks.Any(point => point.Met is null || (point.Met == true && !point.EvidenceFound));
 
     // Never send reviewer prose to the isolated writer. An unresolved check blocks any edit.
-    public int[] RepairIndexes() => ReviewUnavailable ? [] : MustIncludeChecks
+    public int[] RepairIndexes() => ReviewUnavailable || EndBoundaryFailureCode is not null ? [] : MustIncludeChecks
         .Where(p => p.Met == false || p.LiteralMatched == false).Select(p => p.Index).ToArray();
 
     /// <summary>整体加权平均分 (0-1)</summary>
