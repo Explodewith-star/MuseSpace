@@ -1,82 +1,226 @@
-name: Build & Push Docker Images
-
+name: Build exact 6b ordinary candidate pair (one-off)
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-    inputs:
-      first_case_original_draft:
-        description: Build the isolated first-draft UI variant (does not activate the API)
-        required: false
-        default: false
-        type: boolean
+permissions: {}
+concurrency:
+  group: musespace-6b87986-ordinary-candidate-pair
+  cancel-in-progress: false
+
+env:
+  SOURCE_SHA: 6b879865ea839d9ccf67ec5409d4ac3a35a6bf4e
+  SOURCE_TREE: 314b904d12bc13b4ed68c95e783db0706c5faf5d
+  API_IMAGE: ghcr.io/explodewith-star/musespace-api:6b879865ea839d9ccf67ec5409d4ac3a35a6bf4e-ordinary-candidate
+  WEB_IMAGE: ghcr.io/explodewith-star/musespace-web:6b879865ea839d9ccf67ec5409d4ac3a35a6bf4e-ordinary-candidate
 
 jobs:
-  build-and-push:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Explodewith-star/MuseSpace' && github.ref == 'refs/heads/muse/ordinary-6b87986-candidate-builder'
     runs-on: ubuntu-latest
-    env:
-      FIRST_CASE_ORIGINAL_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.first_case_original_draft || false }}
+    timeout-minutes: 20
     permissions:
       contents: read
-      packages: write # 推送到 ghcr.io 需要此权限
-
+    outputs:
+      archive_sha: ${{ steps.archive.outputs.archive_sha }}
+      api_id: ${{ steps.archive.outputs.api_id }}
+      web_id: ${{ steps.archive.outputs.web_id }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Test backend
+      - name: Check exact dispatch context
+        shell: bash
         run: |
-          dotnet restore muse-space/tests/MuseSpace.UnitTests/MuseSpace.UnitTests.csproj --source https://api.nuget.org/v3/index.json
-          dotnet test muse-space/tests/MuseSpace.UnitTests/MuseSpace.UnitTests.csproj --configuration Release --no-restore
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY" = Explodewith-star/MuseSpace
+          test "$GITHUB_WORKFLOW_REF" = 'Explodewith-star/MuseSpace/.github/workflows/docker-publish.yml@refs/heads/muse/ordinary-6b87986-candidate-builder'
+          test "$GITHUB_REF" = refs/heads/muse/ordinary-6b87986-candidate-builder
+          test "$RUNNER_ARCH" = X64
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+      - name: Checkout only the approved source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          ref: 6b879865ea839d9ccf67ec5409d4ac3a35a6bf4e
+          persist-credentials: false
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Build ordinary candidate images without registry credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain)"
+          common=(--load --platform linux/amd64 --no-cache --provenance=false --sbom=false
+            --label "org.opencontainers.image.revision=$SOURCE_SHA")
+          docker buildx build "${common[@]}" --file muse-space/deployment/Dockerfile --tag "$API_IMAGE" \
+            --build-arg "MUSESPACE_BUILD_REVISION=$SOURCE_SHA" muse-space
+          docker buildx build "${common[@]}" --file muse-space-web/Dockerfile --tag "$WEB_IMAGE" \
+            --build-arg "VITE_BUILD_REVISION=$SOURCE_SHA" \
+            --build-arg VITE_FIRST_CASE_ORIGINAL_DRAFT=false \
+            --build-arg VITE_FIRST_CASE_PREPARATION=false \
+            --build-arg VITE_FIRST_CASE_CH1_MATERIAL_STATUS=false muse-space-web
 
-      # ghcr.io 镜像名必须全小写，github.repository_owner 可能含大写
-      - name: Set lowercase owner
-        run: echo "OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+      - name: Seal same-run pair
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_id="$(docker image inspect --format '{{.Id}}' "$API_IMAGE")"
+          web_id="$(docker image inspect --format '{{.Id}}' "$WEB_IMAGE")"
+          [[ "$api_id" =~ ^sha256:[a-f0-9]{64}$ && "$web_id" =~ ^sha256:[a-f0-9]{64}$ && "$api_id" != "$web_id" ]]
+          docker save --output "$RUNNER_TEMP/ordinary-candidate-pair.tar" "$API_IMAGE" "$WEB_IMAGE"
+          archive_sha="$(sha256sum "$RUNNER_TEMP/ordinary-candidate-pair.tar" | cut -d' ' -f1)"
+          printf 'archive_sha=%s\napi_id=%s\nweb_id=%s\n' "$archive_sha" "$api_id" "$web_id" >> "$GITHUB_OUTPUT"
 
-      # ── 构建并推送后端镜像 ──────────────────────────────────────────
-      - name: Build and push API image
-        uses: docker/build-push-action@v6
+      - name: Transfer pair within this run
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          context: ./muse-space # MuseSpace.slnx 和 src/ 都在这里
-          file: ./muse-space/deployment/Dockerfile
-          build-args: MUSESPACE_BUILD_REVISION=${{ github.sha }}
-          push: true
-          tags: |
-            ${{ env.FIRST_CASE_ORIGINAL_DRAFT != 'true' && format('ghcr.io/{0}/musespace-api:latest', env.OWNER) || '' }}
-            ghcr.io/${{ env.OWNER }}/musespace-api:${{ github.sha }}${{ env.FIRST_CASE_ORIGINAL_DRAFT == 'true' && '-first-case-original-draft' || '' }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          name: ordinary-6b87986-candidate-pair
+          path: ${{ runner.temp }}/ordinary-candidate-pair.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
-      # ── 构建并推送前端镜像 ──────────────────────────────────────────
-      - name: Build and push Web image
-        uses: docker/build-push-action@v6
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Explodewith-star/MuseSpace' && github.ref == 'refs/heads/muse/ordinary-6b87986-candidate-builder'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      ARCHIVE_SHA: ${{ needs.build.outputs.archive_sha }}
+      API_ID: ${{ needs.build.outputs.api_id }}
+      WEB_ID: ${{ needs.build.outputs.web_id }}
+    steps:
+      - name: Download sealed pair from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          context: ./muse-space-web
-          file: ./muse-space-web/Dockerfile
-          push: true
-          tags: |
-            ${{ env.FIRST_CASE_ORIGINAL_DRAFT != 'true' && format('ghcr.io/{0}/musespace-web:latest', env.OWNER) || '' }}
-            ghcr.io/${{ env.OWNER }}/musespace-web:${{ github.sha }}${{ env.FIRST_CASE_ORIGINAL_DRAFT == 'true' && '-first-case-original-draft' || '' }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          build-args: |
-            VITE_BUILD_REVISION=${{ github.sha }}
-            VITE_FIRST_CASE_ORIGINAL_DRAFT=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
-            VITE_FIRST_CASE_PREPARATION=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          name: ordinary-6b87986-candidate-pair
+          path: ${{ runner.temp }}/candidate-artifact
+
+      - name: Verify archive and image identity without running images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          [[ "$ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ && "$API_ID" =~ ^sha256:[a-f0-9]{64}$ && "$WEB_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          file="$RUNNER_TEMP/candidate-artifact/ordinary-candidate-pair.tar"
+          test "$(sha256sum "$file" | cut -d' ' -f1)" = "$ARCHIVE_SHA"
+          docker load --input "$file"
+          fmt='{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+          test "$(docker image inspect --format "$fmt" "$API_IMAGE")" = "$API_ID linux/amd64 $SOURCE_SHA"
+          test "$(docker image inspect --format "$fmt" "$WEB_IMAGE")" = "$WEB_ID linux/amd64 $SOURCE_SHA"
+
+      - name: Require both candidate tags unoccupied, push, and verify digests
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/registry-guard.py"
+          cat > "$guard" <<'PY'
+          import base64, json, os, re, sys
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          origin = "https://ghcr.io"
+          accept = ", ".join(("application/vnd.oci.image.index.v1+json",
+              "application/vnd.oci.image.manifest.v1+json",
+              "application/vnd.docker.distribution.manifest.list.v2+json",
+              "application/vnd.docker.distribution.manifest.v2+json"))
+          pins = {
+              "musespace-api": "sha256:ed9debdad69bf9f47316c771ca5d4408a36778e540c2637981f8bd51c494a150",
+              "musespace-web": "sha256:abf5effcc7a53dda1d7ae8c64ebb880d16d0e754d61c58c4435d791afd1d8937",
+          }
+          source = "6b879865ea839d9ccf67ec5409d4ac3a35a6bf4e"
+          tag = source + "-ordinary-candidate"
+          opener = build_opener(NoRedirect())
+          limit = 1024 * 1024
+
+          def get(path, auth):
+              request = Request(origin + path, headers={"Authorization": auth, "Accept": accept})
+              try:
+                  response = opener.open(request, timeout=10)
+              except HTTPError as exc:
+                  response = exc
+              with response:
+                  body = response.read(limit + 1)
+                  if len(body) > limit:
+                      raise ValueError
+                  return response.code, response.headers.get("Docker-Content-Digest"), json.loads(body)
+
+          def token(repo):
+              basic = base64.b64encode((os.environ["GITHUB_ACTOR"] + ":" + os.environ["GHCR_TOKEN"]).encode()).decode()
+              query = urlencode({"service": "ghcr.io", "scope": "repository:" + repo + ":pull"})
+              status, _, response = get("/token?" + query, "Basic " + basic)
+              value = response.get("token")
+              if status != 200 or not isinstance(value, str) or not value or any(c.isspace() for c in value):
+                  raise ValueError
+              return "Bearer " + value
+
+          def run(mode, digests):
+              for i, (package, anchor) in enumerate(pins.items()):
+                  repo = "explodewith-star/" + package
+                  read = token(repo)
+                  manifests = "/v2/" + repo + "/manifests/"
+                  if mode == "check":
+                      if os.environ[("API_IMAGE", "WEB_IMAGE")[i]] != origin[8:] + "/" + repo + ":" + tag:
+                          raise ValueError
+                      status, observed, _ = get(manifests + anchor, read)
+                      if status != 200 or observed != anchor:
+                          raise ValueError
+                      status, _, info = get(manifests + tag, read)
+                      errors = info.get("errors")
+                      if status != 404 or not isinstance(errors, list) or [x.get("code") for x in errors] != ["MANIFEST_UNKNOWN"]:
+                          raise ValueError
+                      print(package + ": candidate tag absent (known package digest readable)")
+                  else:
+                      expected = digests[i]
+                      if not re.fullmatch(r"sha256:[a-f0-9]{64}", expected):
+                          raise ValueError
+                      status, observed, manifest = get(manifests + tag, read)
+                      if status != 200 or observed != expected:
+                          raise ValueError
+                      selected = observed
+                      if "manifests" in manifest:
+                          images = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
+                                    and m.get("platform", {}).get("architecture") == "amd64"]
+                          if len(images) != 1 or not re.fullmatch(r"sha256:[a-f0-9]{64}", images[0]["digest"]):
+                              raise ValueError
+                          selected = images[0]["digest"]
+                          status, observed, manifest = get(manifests + selected, read)
+                          if status != 200 or observed != selected:
+                              raise ValueError
+                      config = manifest.get("config", {}).get("digest")
+                      if config != os.environ[("API_ID", "WEB_ID")[i]]:
+                          raise ValueError
+                      print(f"{package} tag_digest={expected} amd64_manifest={selected} config={config}")
+
+          try:
+              mode, *digests = sys.argv[1:]
+              if (mode, len(digests)) not in (("check", 0), ("verify", 2)):
+                  raise ValueError
+              run(mode, digests)
+          except Exception:
+              print("Registry guard stopped: expected tag absence or exact receipt was not proved.", file=sys.stderr)
+              sys.exit(1)
+          PY
+          python3 "$guard" check
+          export DOCKER_CONFIG="$RUNNER_TEMP/ordinary-candidate-docker-auth"
+          umask 077
+          mkdir "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_one() {
+            local receipt result
+            receipt="$(docker push "$1")" || return 1
+            result="$(sed -nE 's/^.*digest: (sha256:[a-f0-9]{64}) size:.*$/\1/p' <<<"$receipt")"
+            [[ "$result" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+            printf '%s\n' "$result"
+          }
+          api="$(push_one "$API_IMAGE")"
+          web="$(push_one "$WEB_IMAGE")"
+          python3 "$guard" verify "$api" "$web" | tee -a "$GITHUB_STEP_SUMMARY"
