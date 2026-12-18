@@ -7,6 +7,14 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
 {
     public const string Exact = "【逐字】";
     public const string Ending = "【章末逐字】";
+    public const string SemanticEnding = "【章末动作】";
+
+    internal static string? EndingAction(string point)
+    {
+        var text = point.Trim();
+        return text.StartsWith(SemanticEnding, StringComparison.Ordinal)
+            ? text[SemanticEnding.Length..].Trim() : null;
+    }
 
     public static AuthorRequirement? Parse(string point)
     {
@@ -52,6 +60,8 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
     {
         { AtEnd: true } rule => $"正文必须以以下原文结束，保留标点，之后不再续写：{rule.Phrase}",
         { } rule => $"正文必须连续逐字包含以下原文，保留标点：{rule.Phrase}",
+        _ when EndingAction(point) is { } ending =>
+            $"最后一个有情节推进的动作必须是：{ending}。正文允许同义表达；之后只可留静态环境或感官余韵，不再写新的动作、入场、对话、决定或场景。",
         _ when SequencePrefix(point) is { } prefix =>
             $"{point}（写清「{prefix}」的实际动作及结果，再写后续动作。人物惯常行为、身份称谓和使用后的工具不能代替指定动作。）",
         _ when RequiredAlias(point) is { } alias =>

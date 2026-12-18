@@ -131,7 +131,11 @@ public static class ContractBuilder
 
         var rules = contract.MustIncludePoints.Select(AuthorRequirement.Parse).OfType<AuthorRequirement>().ToList();
         if (rules.Any(rule => rule.Phrase.Length == 0)) issues.Add("逐字要求不能为空");
-        if (rules.Count(rule => rule.AtEnd) > 1) issues.Add("仅可设置一条章末逐字要求");
+        var endings = contract.MustIncludePoints.Select(AuthorRequirement.EndingAction).OfType<string>().ToArray();
+        if (endings.Any(ending => ending.Length == 0 || ending.StartsWith(AuthorRequirement.SemanticEnding, StringComparison.Ordinal)
+                || AuthorRequirement.Parse(ending) is not null))
+            issues.Add("章末动作请只填写最后的动作，不重复填写核验标记");
+        if (rules.Count(rule => rule.AtEnd) + endings.Length > 1) issues.Add("章末动作或章末逐字只可设置一条");
         return issues;
     }
 

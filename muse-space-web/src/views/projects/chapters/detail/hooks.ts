@@ -238,12 +238,13 @@ export function initChapterDetailState() {
     const v = planForm.pointInput.trim()
     if (!v) return true
     const point = planForm.pointPrefix + v
-    if (/^【(?:章末)?逐字】\s*(?:【(?:章末)?逐字】|$)/.test(point)) {
-      toast.error('逐字要求请只填写原句，核验方式选择一次即可。')
+    if (/^【(?:逐字|章末逐字|章末动作)】\s*(?:【(?:逐字|章末逐字|章末动作)】|$)/.test(point)) {
+      toast.error('请只填写一条原句或动作，核验方式选择一次即可。')
       return false
     }
-    if (point.startsWith('【章末逐字】') && planForm.mustIncludePoints.some(p => p.trimStart().startsWith('【章末逐字】'))) {
-      toast.error('请先移除已有的章末逐字要求。')
+    const isEnding = (p: string) => /^【章末(?:逐字|动作)】/.test(p.trimStart())
+    if (isEnding(point) && planForm.mustIncludePoints.some(isEnding)) {
+      toast.error('章末动作或章末逐字只可添加一条，请先移除已有要求。')
       return false
     }
     planForm.mustIncludePoints.push(point)

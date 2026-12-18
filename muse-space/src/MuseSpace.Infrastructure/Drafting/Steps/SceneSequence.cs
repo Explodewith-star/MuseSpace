@@ -26,7 +26,7 @@ internal static partial class ScenePair
         {
             var point = points[i];
             var prefix = $"{i + 1}. ";
-            if (AuthorRequirement.Parse(point) is { AtEnd: true })
+            if (AuthorRequirement.Parse(point) is { AtEnd: true } || AuthorRequirement.EndingAction(point) is not null)
                 endings.Add(prefix + AuthorRequirement.ForWriter(point));
             else if (DraftQuantityCheck.ExpectedAfterReturn(point) is not null)
                 closing.Add(prefix + Instruction(point, true));

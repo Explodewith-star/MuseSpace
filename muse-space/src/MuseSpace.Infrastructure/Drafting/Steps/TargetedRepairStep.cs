@@ -70,6 +70,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
         }
         var failureReason = "草稿修复后仍未通过章节计划校验";
         var reviewUnavailable = false;
+        string? endBoundaryCode = null;
 
         while (context.RepairRounds < context.MaxRepairRounds)
         {
@@ -160,6 +161,18 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 return true;
             }
 
+            if (verdict.EndBoundaryFailureCode is { } boundaryCode)
+            {
+                // An unrelated repair cannot extend a chapter or replace the pre-repair candidate on missing evidence.
+                endBoundaryCode = boundaryCode;
+                failureReason = verdict.Scores.FirstOrDefault(v => v.DimensionName == EndBoundaryReview.Violation)?.Evidence
+                    ?? verdict.ViolationEvidence ?? failureReason;
+                context.DraftText = source;
+                context.DraftSummary = previousSummary;
+                if (repairs is not null)
+                    repairs[^1] = repairs[^1] with { Error = "章末动作复核未通过，候选已恢复为修订前正文。" };
+                break;
+            }
             failureReason = verdict.ViolationEvidence ?? failureReason;
             reviewUnavailable = verdict.ReviewUnavailable;
             if (reviewUnavailable || context.ParagraphReview is not null) break;
@@ -168,7 +181,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
         }
 
         context.RequiresReview = true;
-        context.FailureCode = reviewUnavailable ? "VALIDATION_UNAVAILABLE" : "VALIDATION_REJECTED";
+        context.FailureCode = endBoundaryCode ?? (reviewUnavailable ? "VALIDATION_UNAVAILABLE" : "VALIDATION_REJECTED");
         context.ShouldAbort = true;
         context.AbortReason = failureReason;
         context.State = DraftState.Failed;
