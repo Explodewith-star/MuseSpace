@@ -34,10 +34,15 @@ internal sealed class ApprovedBlankOriginalDraft(
         }
         catch (Exception) { return Outcome.Held; } // A claimed row may already exist. Never risk a send.
 
+        // The owner request is required through task admission. Once the exact persisted task
+        // is claimed, a disconnected browser must not abort its one send or discard a valid
+        // settled result. Bound the accepted work independently of the HTTP request lifetime.
+        using var acceptedOperation = new CancellationTokenSource(TimeSpan.FromSeconds(195));
+        var accepted = acceptedOperation.Token;
         string? original = null;
         try
         {
-            if (!await tasks.StillFreshAsync(approval, ct)) return await HoldAsync(task);
+            if (!await tasks.StillFreshAsync(approval, accepted)) return await HoldAsync(task);
             var actual = await writer.SendOnceAsync(
                 new(approval.RunId, task.Id, task.UserId!.Value, approval.ProjectId, approval.ChapterId, approval.Sha256),
                 "writer",
@@ -51,8 +56,8 @@ internal sealed class ApprovedBlankOriginalDraft(
                         new() { Role = "system", Content = WriterRules },
                         new() { Role = "user", Content = approval.OriginalDraftTrialText },
                     ],
-                }, ct);
-            if (string.IsNullOrWhiteSpace(actual.Content) || !await tasks.StillFreshAsync(approval, ct))
+                }, accepted);
+            if (string.IsNullOrWhiteSpace(actual.Content) || !await tasks.StillFreshAsync(approval, accepted))
                 return await HoldAsync(task);
             original = actual.Content; // Do not trim or amend the independently settled original bytes.
             await tasks.SaveAsync(task, new ChapterDraftTraceResponse
@@ -62,7 +67,7 @@ internal sealed class ApprovedBlankOriginalDraft(
                 WriterInputTokens = actual.InputTokens, WriterOutputTokens = actual.OutputTokens,
                 OriginalDraft = original,
                 Steps = [new(TrialMarker, "Completed", null)],
-            }, ct);
+            }, accepted);
         }
         catch (Exception)
         {
@@ -74,8 +79,9 @@ internal sealed class ApprovedBlankOriginalDraft(
         {
             try
             {
+                using var readback = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var retained = await tasks.ReadAsync(task.StoryProjectId!.Value, task.ChapterId!.Value,
-                    task.Id, task.UserId!.Value, CancellationToken.None);
+                    task.Id, task.UserId!.Value, readback.Token);
                 if (string.Equals(retained, original, StringComparison.Ordinal)) return Outcome.Recorded;
             }
             catch (Exception) { /* No confirmed draft. */ }
@@ -85,7 +91,11 @@ internal sealed class ApprovedBlankOriginalDraft(
 
     private async Task<Outcome> HoldAsync(BackgroundTaskRecord task)
     {
-        try { await tasks.HoldAsync(task, CancellationToken.None); }
+        try
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await tasks.HoldAsync(task, cleanup.Token);
+        }
         catch (Exception) { /* The committed send intent stays occupied even when the chapter store is unavailable. */ }
         return Outcome.Held;
     }

@@ -20,3 +20,18 @@
 - 任务的五分钟新鲜期从业务库写记录开始。预置成功**不证明 API 已配置同一组库/模型或能生成**。正式单次发送前，用同一版本、同一用户在实际试点 API 无 taskId 只读查询必须为 ready；带原 taskId 的查询 Pending 应为 held。任一未满足不得发送。后续读取 owner 的同一任务记录，非该用户或不匹配的版本不展示原文；不把提示词或操作元数据给盲审者。
 
 **计量边界。** 一组已绑定许可只能由 writer/slot 1 申领。持久事务提交意图后才可发；丢失提交确认时不补发。按原 attempt 和绑定记录确定或不确定回执；不确定仍占位，不得自动释放。单次隔离验证见 [数据库契约](../../tests/FirstCaseMeter/contract.sql) 与 [CLI/并发回归](../../tests/FirstCaseMeter/smoke.py)。脚本仅启动自己创建的本地 TLS/SCRAM PostgreSQL 实例；需已安装 PG17+pgvector、OpenSSL、.NET 10 与 Python3，在仓库内先构建 API 和 tests/FirstCaseMeter/seed，再运行 python3 smoke.py。解包版 PG 用 `MUSE_TEST_PG_SHARE` 指明与该版本匹配的 share 目录。测试不接触真实模型。隔离通过不是发布许可或产品成品验收。
+
+## 受限首稿 POST 慢响应与断线回归
+
+普通 API 保持 Nginx 120 秒空闲读超时。仅精确的首稿试点路由使用 210 秒 Nginx 空闲读超时，禁止上游重试；受限浏览器 POST 225 秒，写手上限仍为 180 秒。HTTP 请求取消只影响认领前，持久认领后给服务端一次受限的 195 秒执行窗口，另有短时的原任务读回及标记不确定。浏览器或代理断线不等于取消已受理调用，不重发，按同一任务 ID 检查。失败回读不泄露部分正文；如果服务本身中止，未结清意图继续占槽，不能因服务重启重新发送。
+
+隔离回归使用 Chromium、Nginx、真实 MVC 与临时 TLS PostgreSQL（含 pgvector），只用合成账号和进程内假 SSE 传输。需安装 Python Playwright、准备本机 Chromium 和 Nginx 可执行文件；不启动常驻服务。仓库根执行：
+
+```sh
+dotnet build muse-space/tests/FirstCaseMeter/seed/Seed.csproj
+dotnet build muse-space/tests/FirstCaseMeter/http/Fixture.csproj
+MUSE_TEST_NGINX=/path/to/nginx MUSE_TEST_CHROMIUM=/path/to/chromium \
+  python3 -B muse-space/tests/FirstCaseMeter/slow_http.py
+```
+
+回归按 1:60 缩尺代理和浏览器计时，用 2.4 秒假响应验证旧代理超时、专用路由慢成功、断线后同任务可读回和缺终止回执只挂起，不运行完整 Vue 页面或生产 TLS；不能代替实名产品实操、真实模型质量或发布验收。

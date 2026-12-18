@@ -79,10 +79,13 @@ internal sealed class OriginalDraftTrialRuntime(
         var original = new ApprovedBlankOriginalDraft(route.Writer, route.Model, route.MaxOutputTokens,
             new OriginalDraftTrialTasks(tracker, db));
         _ = await original.RunOnceAsync(approval, task, ct);
+        // Persisted work above survives client disconnect. No response read is needed for a
+        // disconnected client; a later owner GET can read the exact retained task.
+        ct.ThrowIfCancellationRequested();
         // No manuscript in POST/status. Only the independently scoped existing trace can show it.
-        var final = await ResolveAsync(owner, project, chapter, submission.TaskId, CancellationToken.None);
+        var final = await ResolveAsync(owner, project, chapter, submission.TaskId, ct);
         return final is { } latest
-            ? await ReadRetainedAsync(owner, latest.Approval, latest.Record, CancellationToken.None)
+            ? await ReadRetainedAsync(owner, latest.Approval, latest.Record, ct)
             : null;
     }
 

@@ -16,6 +16,8 @@ export type OriginalDraftTrial = {
 
 const id = /^(?!00000000-0000-0000-0000-000000000000)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const marker = 'OriginalDraftOnlyV1'
+// Leave margin over the dedicated proxy's 210s. This is not a retry or a GET timeout.
+const submitTimeoutMs = 225_000
 const reads = {
   silent: true, readonlyPanel: true, headers: { 'Cache-Control': 'no-cache, no-store', Pragma: 'no-cache' },
 }
@@ -68,7 +70,7 @@ export async function submitOriginalDraftTrial(page: PreparedPageRequest, bound:
   if (!token) throw new Error('Original-only session unavailable')
   const res = await fetch('/api' + trialPath(page), {
     method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
-    credentials: 'same-origin', signal: AbortSignal.timeout(120_000),
+    credentials: 'same-origin', signal: AbortSignal.timeout(submitTimeoutMs),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ taskId: bound.taskId, requestId: bound.requestId, chapterVersion: bound.chapterVersion }),
   })

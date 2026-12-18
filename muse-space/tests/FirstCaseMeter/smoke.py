@@ -11,7 +11,7 @@ def must(args,env,**kw):
     r=run(args,env,**kw)
     if r.returncode: raise RuntimeError(f'{P(args[0]).name} failed: '+r.stderr[-1300:])
     return r.stdout.strip()
-def go(d):
+def go(d, after_provision=None):
     d=P(d); pw=secrets.token_hex(20); (d/'pw').write_text(pw); (d/'pw').chmod(0o600)
     env={k:v for k,v in os.environ.items() if k in ('PATH','LD_LIBRARY_PATH','DOTNET_ROOT','DOTNET_CLI_HOME','XDG_DATA_HOME','XDG_RUNTIME_DIR','HOME','LC_ALL','LANG')}
     with socket.socket() as sock:
@@ -33,7 +33,8 @@ def go(d):
         sql('fixture_app','CREATE EXTENSION vector;')
         sql('fixture_meter',(ROOT/'deployment/first-case-meter/001.sql').read_text())
         sql('fixture_meter','GRANT first_case_meter_reader TO fixture_reader; GRANT first_case_meter_writer TO fixture_writer;')
-        sql('fixture_meter',(ROOT/'tests/FirstCaseMeter/contract.sql').read_text())
+        if after_provision is None:
+            sql('fixture_meter',(ROOT/'tests/FirstCaseMeter/contract.sql').read_text())
         manifest=d/'synthetic-manifest.json'; e=dict(env,MUSE_TEST_APP_CONNECTION=conn('fixture_app','fixture_app'))
         must(['dotnet',str(SEED),str(manifest)],e)
         sql('fixture_app','GRANT USAGE ON SCHEMA public TO fixture_operator; GRANT SELECT ON story_projects,outline_chains,story_outlines,chapters,background_tasks TO fixture_operator; GRANT INSERT ON background_tasks TO fixture_operator; GRANT UPDATE ("Id") ON story_projects,outline_chains,story_outlines,chapters TO fixture_operator;')
@@ -46,6 +47,11 @@ def go(d):
             r=run(['dotnet',str(API),'--provision-original-draft'],dict(e,**override))
             assert r.stdout.strip() in ('original-draft-task: held','original-draft-task: provisioned') and not r.stderr
             return r.returncode
+        if after_provision is not None:
+            sql('fixture_meter',ins)
+            assert cli()==0, 'valid exact admission unexpectedly held'
+            after_provision(d, manifest, m, dict(e, MUSE_TEST_API_METER_DSN=conn('fixture_meter','fixture_writer')), sql)
+            return
         assert cli()==2
         sql('fixture_meter',ins)
         assert cli(MUSESPACE_ENABLE_ORIGINAL_DRAFT_PROVISION='0')==2
