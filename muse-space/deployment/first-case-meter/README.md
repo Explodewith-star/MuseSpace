@@ -9,7 +9,11 @@
 |API 专用计量登录|只继承 `first_case_meter_writer`；只能读该许可、申领意图、结算或标不确定，不能自行签发|
 |业务库预置登录|独立非 owner；指定业务表 SELECT、目标行锁所需的列级 UPDATE（例如各目标表 Id 列），仅 background_tasks 需要 INSERT；不给其它业务写权。不与计量登录共用|
 
-**顺序。** 用户通过产品建原创项目、唯一默认大纲和计划中的空白第一章。由受信操作者提前分配 manifest/run/task/request ID，但不插入任务；固定材料可见性、空章版本及大纲 UTC ticks，将只读 manifest 和受信哈希 pin 配给试点 API 与预置进程。批准路由的专用密钥不传给预置命令，它仅使用可信配置负责人准备的 SHA-256 来绑定许可，不读取真实 key。将仅一行、只属本 writer 的 grant 配置为相同 storage/batch/route proof、run/task/owner/project/chapter/projection、目标模型、目标 URL、凭据摘要、输出上限与有效期。每批、每任务、每 run 各唯一。成本字段是本次保留额的正数输入和签发侧技术容量校验，不是 Leo 的人工总预算、实际账单估算或供应商硬限额。不向表角色授予任何修改额度权限。
+**顺序。** 用户通过产品建原创项目、唯一默认大纲和计划中的空白第一章。由受信操作者提前分配 manifest/run/task/request ID，但不插入任务；固定材料可见性、空章版本及大纲 UTC ticks，将只读 manifest 和受信哈希 pin 配给试点 API 与预置进程。批准路由实际选用的密钥不传给预置命令，它仅使用可信配置负责人准备的 SHA-256 来绑定许可，不读取真实 key。将仅一行、只属本 writer 的 grant 配置为相同 storage/batch/route proof、run/task/owner/project/chapter/projection、目标模型、目标 URL、凭据摘要、输出上限与有效期。每批、每任务、每 run 各唯一。成本字段是本次保留额的正数输入和签发侧技术容量校验，不是 Leo 的人工总预算、实际账单估算或供应商硬限额。不向表角色授予任何修改额度权限。
+
+**沿用现有 DeepSeek 凭据（默认关闭）。** 只在受保护首稿的 API 进程环境显式设置 `DeepSeek__FirstCaseOriginalDraftUseExistingApiKey=true`，并保持 `DeepSeek__FirstCaseOriginalDraftApiKey` 未配置或为空，才读取服务器现有的 `DeepSeek__ApiKey`。正式 Compose 已将现有 `DEEPSEEK_API_KEY` 注入后者；启用开关通过受保护的 API 启动环境或仅作用于 API 的运维覆写注入，不修改通用 Compose 的默认配置。无须申请或复制另一把 key。有效且不同的专用凭据优先；显式专用项有非法字符、空白填充或与普通 key 相同则保持关闭，不回退。普通 key 缺少或格式无效也保持关闭。
+
+配额仍从现有账户扣除，不因复用凭据而放宽首稿权限。可信配置负责人在服务器受保护环境内按**实际被选中的 key 原字节**计算 SHA-256，计量 grant 与预置摘要一致；只在受保护边界内传摘要，不记录 key、摘要值或整个普通 API 环境。更换 key 后旧许可保持不就绪，暂停并核对原 run/task，不能为了换 key 重发。复用不改变专用模型/官方目标 URL、素材与原任务绑定、独立计量库及角色、意图与回执，也不会启用试点入口、普通路由或自动派发。
 
 **操作入口。** 在运维端用受保护进程环境/挂载提供下面的配置，不放到命令行、仓库、审计输出或聊天里。不要把 writer key 或常规 API 配置整个复制给操作者。
 

@@ -68,6 +68,18 @@ def go(d, after_provision=None):
         assert run(['dotnet',str(SEED),'readback',str(manifest)],apienv).returncode==3, 'different API route should never be ready'
         apienv['MUSE_TEST_API_BASE']='https://api.deepseek.com'
         assert must(['dotnet',str(SEED),'readback',str(manifest)],apienv).strip()=='synthetic-owner-readback: ready/held'
+        shared=dict(apienv,MUSE_TEST_API_DEDICATED_KEY='unset',MUSE_TEST_API_EXISTING_KEY='synthetic-key-not-live')
+        readback=['dotnet',str(SEED),'readback',str(manifest)]
+        assert run(readback,shared).returncode==3, 'shared credential is disabled by default'
+        shared['MUSE_TEST_API_REUSE_KEY']='true'
+        assert must(readback,shared)=='synthetic-owner-readback: ready/held'
+        assert run(readback,dict(shared,MUSE_TEST_API_EXISTING_KEY='different-synthetic-key')).returncode==3
+        assert run(readback,dict(shared,MUSE_TEST_API_DEDICATED_KEY='invalid override')).returncode==3
+        assert run(readback,dict(shared,MUSE_TEST_API_DEDICATED_KEY='synthetic-key-not-live')).returncode==3
+        assert must(readback,dict(shared,MUSE_TEST_API_DEDICATED_KEY='synthetic-key-not-live',
+                                 MUSE_TEST_API_EXISTING_KEY='different-synthetic-key'))=='synthetic-owner-readback: ready/held'
+        assert sql('fixture_meter','SELECT count(*) FROM first_case_meter.intent;')=='0'
+        print('PASS protected controller readback: opted-in existing and distinct override ready; default, mismatched hash and bad/conflicting overrides held, zero sends.')
         sql('fixture_app',f'''UPDATE background_tasks SET "CreatedAt"=now()-interval '6 minutes' WHERE "Id"='{m['taskId']}' ''')
         assert cli()==2 and sql('fixture_app','SELECT count(*) FROM background_tasks;')=='1'
         assert sql('fixture_app','SELECT count(*) FROM chapters WHERE "DraftText" IS NOT NULL OR "FinalText" IS NOT NULL;')=='0'

@@ -25,7 +25,9 @@ if(args is ["readback", var manifest])
     var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
     {
         ["DeepSeek:BaseUrl"]=Environment.GetEnvironmentVariable("MUSE_TEST_API_BASE"),
-        ["DeepSeek:FirstCaseOriginalDraftApiKey"]="synthetic-key-not-live",
+        ["DeepSeek:ApiKey"]=Environment.GetEnvironmentVariable("MUSE_TEST_API_EXISTING_KEY"),
+        ["DeepSeek:FirstCaseOriginalDraftApiKey"]=Environment.GetEnvironmentVariable("MUSE_TEST_API_DEDICATED_KEY") switch { "unset" => null, string value => value, _ => "synthetic-key-not-live" },
+        ["DeepSeek:FirstCaseOriginalDraftUseExistingApiKey"]=Environment.GetEnvironmentVariable("MUSE_TEST_API_REUSE_KEY"),
         ["DeepSeek:FirstCaseOriginalDraftModelName"]="fake",
         ["FirstCaseOriginalDraftMeter:RouteProofSha256"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_ROUTE_SHA256"),
         ["FirstCaseOriginalDraftMeter:StorageId"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_STORAGE_ID"),
