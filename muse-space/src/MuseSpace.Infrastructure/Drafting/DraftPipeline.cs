@@ -96,6 +96,18 @@ public sealed class DraftPipeline
                     await context.SaveTraceAsync(ct);
                 continueNext = await step.ExecuteAsync(context, ct);
             }
+            catch (Llm.ProtectedBlankPhysicalHoldException) when (context.UsesApprovedFirstChapterProjection)
+            {
+                sw.Stop();
+                context.StepTimings[step.Name] = sw.ElapsedMilliseconds;
+                CompleteTraceStep(context, step.Name, "Interrupted", sw.ElapsedMilliseconds);
+                context.ShouldAbort = true;
+                context.DraftValidated = false;
+                context.State = DraftState.Failed;
+                context.FailureCode = ChapterDraftTracker.ProtectedPhysicalHoldCode;
+                context.AbortReason = ChapterDraftTracker.ProtectedPhysicalHoldMessage;
+                return context;
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 context.State = DraftState.Failed;

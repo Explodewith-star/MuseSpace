@@ -3,11 +3,19 @@ name: Build & Push Docker Images
 on:
   push:
     branches: [main]
-  workflow_dispatch: # 允许在 GitHub 页面手动触发
+  workflow_dispatch:
+    inputs:
+      first_case_original_draft:
+        description: Build the isolated first-draft UI variant (does not activate the API)
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    env:
+      FIRST_CASE_ORIGINAL_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.first_case_original_draft || false }}
     permissions:
       contents: read
       packages: write # 推送到 ghcr.io 需要此权限
@@ -49,8 +57,8 @@ jobs:
           build-args: MUSESPACE_BUILD_REVISION=${{ github.sha }}
           push: true
           tags: |
-            ghcr.io/${{ env.OWNER }}/musespace-api:latest
-            ghcr.io/${{ env.OWNER }}/musespace-api:${{ github.sha }}
+            ${{ env.FIRST_CASE_ORIGINAL_DRAFT != 'true' && format('ghcr.io/{0}/musespace-api:latest', env.OWNER) || '' }}
+            ghcr.io/${{ env.OWNER }}/musespace-api:${{ github.sha }}${{ env.FIRST_CASE_ORIGINAL_DRAFT == 'true' && '-first-case-original-draft' || '' }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -63,9 +71,12 @@ jobs:
           file: ./muse-space-web/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ env.OWNER }}/musespace-web:latest
-            ghcr.io/${{ env.OWNER }}/musespace-web:${{ github.sha }}
+            ${{ env.FIRST_CASE_ORIGINAL_DRAFT != 'true' && format('ghcr.io/{0}/musespace-web:latest', env.OWNER) || '' }}
+            ghcr.io/${{ env.OWNER }}/musespace-web:${{ github.sha }}${{ env.FIRST_CASE_ORIGINAL_DRAFT == 'true' && '-first-case-original-draft' || '' }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
-          build-args: VITE_BUILD_REVISION=${{ github.sha }}
+          build-args: |
+            VITE_BUILD_REVISION=${{ github.sha }}
+            VITE_FIRST_CASE_ORIGINAL_DRAFT=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
+            VITE_FIRST_CASE_PREPARATION=${{ env.FIRST_CASE_ORIGINAL_DRAFT }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -11,6 +11,10 @@ namespace MuseSpace.Infrastructure.Drafting;
 
 public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 {
+    internal const string ProtectedPhysicalHoldCode = "PROTECTED_MODEL_RECEIPT_UNCONFIRMED";
+    internal const string ProtectedPhysicalHoldStage = "模型回执待核";
+    internal const string ProtectedPhysicalHoldMessage = "模型结果或回执未能确认。只核查原任务，不要重新提交或改用普通生成。";
+
     private static readonly JsonSerializerOptions TraceJson = new(JsonSerializerDefaults.Web);
 
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
@@ -24,7 +28,8 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         db.BackgroundTasks.AsNoTracking().Where(t => t.StoryProjectId == projectId && t.ChapterId == chapterId
             && (t.TaskType == BackgroundTaskType.ChapterDraftGeneration ||
                 t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft ||
-                t.TaskType == BackgroundTaskType.ApprovedSelectedChapterDraft));
+                t.TaskType == BackgroundTaskType.ApprovedSelectedChapterDraft ||
+                t.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft));
 
     public Task<BackgroundTaskRecord?> FindAsync(Guid projectId, Guid chapterId, Guid? taskId, CancellationToken ct) =>
         ForChapter(projectId, chapterId).Where(t => taskId.HasValue ? t.Id == taskId :
@@ -46,9 +51,12 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             runs.Count > pageSize ? offset + pageSize : null, Jobs.ChapterDraftJob.BuildVersion);
     }
 
-    public async Task<ChapterDraftTraceDetails?> ReadTraceAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
+    public async Task<ChapterDraftTraceDetails?> ReadTraceAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct,
+        Guid? verifiedOriginalDraftOwner = null)
     {
-        var row = await (from task in ForChapter(projectId, chapterId).Where(t => t.Id == taskId)
+        var row = await (from task in ForChapter(projectId, chapterId).Where(t => t.Id == taskId &&
+                             (t.TaskType != BackgroundTaskType.ApprovedBlankOriginalDraft ||
+                              verifiedOriginalDraftOwner.HasValue && t.UserId == verifiedOriginalDraftOwner))
                          join trace in db.ChapterDraftTraces.AsNoTracking() on task.Id equals trace.TaskId into traces
                          from trace in traces.DefaultIfEmpty()
                          select new
@@ -122,7 +130,11 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 
     private IQueryable<BackgroundTaskRecord> SubmissionConflicts(Guid projectId, Guid chapterId, Guid? requestId)
         => ForChapter(projectId, chapterId).Where(t => (requestId != null && t.RequestId == requestId)
-            || t.Status == BackgroundTaskStatus.Running || t.Status == BackgroundTaskStatus.Pending);
+            || t.Status == BackgroundTaskStatus.Running || t.Status == BackgroundTaskStatus.Pending
+            // An unresolved protected send must not become an ordinary submission, even with a new request ID.
+            || ((t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft ||
+                 t.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft) && t.Status == BackgroundTaskStatus.Failed
+                && t.FailureCode == ProtectedPhysicalHoldCode));
 
     public Task<bool> HasProtectedSubmissionConflictAsync(Guid projectId, Guid chapterId, Guid? requestId, CancellationToken ct)
         => SubmissionConflicts(projectId, chapterId, requestId)
@@ -217,6 +229,12 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         var finished = DateTime.UtcNow;
         var status = failureCode == null ? BackgroundTaskStatus.Completed : BackgroundTaskStatus.Failed;
         var progress = status == BackgroundTaskStatus.Completed ? 100 : 0;
+        // Keep the persisted task enum compatible; the failure code and stage distinguish a
+        // read-only HOLD from a retryable failure, and Running recovery will not pick it up.
+        var soloOriginal = task.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft;
+        var physicalHold = (task.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft || soloOriginal)
+            && expectedStatus == BackgroundTaskStatus.Running && failureCode == ProtectedPhysicalHoldCode;
+        var originalRecorded = soloOriginal && status == BackgroundTaskStatus.Completed;
 
         await using var transaction = candidate is null && trace is null ? null : await db.Database.BeginTransactionAsync(ct);
         if (trace is not null && !await WriteTraceAsync(task.Id, expectedStatus, trace, ct))
@@ -226,7 +244,10 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.Status, status)
                 .SetProperty(t => t.Progress, progress)
-                .SetProperty(t => t.StatusMessage, status == BackgroundTaskStatus.Completed ? "草稿已保存" : "草稿生成失败")
+                .SetProperty(t => t.Stage, t => physicalHold ? ProtectedPhysicalHoldStage
+                    : originalRecorded ? "初稿已保存（未评审）" : t.Stage)
+                .SetProperty(t => t.StatusMessage, physicalHold ? ProtectedPhysicalHoldStage
+                    : originalRecorded ? "初稿已保存（未评审）" : status == BackgroundTaskStatus.Completed ? "草稿已保存" : "草稿生成失败")
                 .SetProperty(t => t.FinishedAt, finished)
                 .SetProperty(t => t.UpdatedAt, finished)
                 .SetProperty(t => t.FailureCode, failureCode)

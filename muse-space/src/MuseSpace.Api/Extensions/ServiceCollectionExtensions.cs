@@ -158,6 +158,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<ChapterDraftRecoveryService>();
         services.AddScoped<ProjectDeletionService>();
         services.AddScoped<ChapterDraftTracker>();
+        services.AddOriginalDraftTrial(configuration); // Trial only; complete configuration and an exact meter row are required.
 
         // 生成日志（不再写入 JSON 文件，仅 Serilog 结构化日志）
         services.AddSingleton<IGenerationLogService, GenerationLogService>();

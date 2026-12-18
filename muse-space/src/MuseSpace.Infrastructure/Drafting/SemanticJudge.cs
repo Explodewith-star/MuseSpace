@@ -117,6 +117,12 @@ public sealed partial class SemanticJudge
             capture?.Invoke(result.Content);
             verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved);
         }
+        catch (Llm.ProtectedBlankPhysicalHoldException)
+        {
+            if (reviews is not null)
+                reviews[^1] = reviews[^1] with { Status = "Interrupted" };
+            throw;
+        }
         catch (Llm.ApprovedProjectionRevokedException)
         {
             if (reviews is not null)

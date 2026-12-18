@@ -12,6 +12,20 @@ using MuseSpace.Api.Middleware;
 using Scalar.AspNetCore;
 using Serilog;
 
+if (args.Contains("--provision-original-draft", StringComparer.Ordinal))
+{
+    var ok = false;
+    try
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        ok = args.Length == 1 && await MuseSpace.Infrastructure.Drafting.OriginalDraftProvisionCommand.RunAsync(limit.Token);
+    }
+    catch { /* No DSNs, material, IDs or exception text in operator output. */ }
+    Console.WriteLine(ok ? "original-draft-task: provisioned" : "original-draft-task: held");
+    Environment.ExitCode = ok ? 0 : 2;
+    return;
+}
+
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Information()
     .WriteTo.Console()

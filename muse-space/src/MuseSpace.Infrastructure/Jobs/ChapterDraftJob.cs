@@ -139,6 +139,7 @@ public sealed class ChapterDraftJob(
         timeout.CancelAfter(ChapterDraftTracker.RunTimeout);
         var ct = timeout.Token;
         DraftPipelineContext? result = null;
+        var physicalHold = false;
         var trace = new ChapterDraftTraceResponse { BuildVersion = BuildVersion, ChapterVersion = task.ChapterVersion };
         trace.Steps.Add(new("Prepare", "Running", null));
         try
@@ -216,12 +217,18 @@ public sealed class ChapterDraftJob(
             };
 
             result = await pipeline.RunAsync(result, ct);
-            if (result.ShouldAbort || result.State != DraftState.Completed || string.IsNullOrWhiteSpace(result.DraftText))
+            if (approved is not null && result.FailureCode == ChapterDraftTracker.ProtectedPhysicalHoldCode)
+                physicalHold = true;
+            else if (result.ShouldAbort || result.State != DraftState.Completed || string.IsNullOrWhiteSpace(result.DraftText))
             {
                 var code = result.FailureCode ?? (result.RequiresReview ? "VALIDATION_REJECTED" : "PIPELINE_ERROR");
                 var reason = result.AbortReason ?? "未能生成草稿，请稍后重试。";
                 return await FailAsync(task, trace, code, reason, result);
             }
+        }
+        catch (ProtectedBlankPhysicalHoldException) when (approved is not null)
+        {
+            physicalHold = true;
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
@@ -240,6 +247,10 @@ public sealed class ChapterDraftJob(
             if (!await DraftWasSavedAsync(task, protectedRun))
                 return await FailAsync(task, trace, "PIPELINE_ERROR", "草稿生成发生意外错误，请稍后重试。", result);
         }
+
+        // HOLD is irreversible here: failures to record or publish it must never enter ordinary
+        // recovery, overwrite the outcome with a retryable failure, or resume finalization.
+        if (physicalHold) return await HoldForPhysicalReceiptAsync(task, trace);
 
         // 草稿与任务标记在同一次章节保存中写入。若此处进程退出，恢复器可据此确认成功。
         await FinishWithTraceAsync(task, trace, null, null, postProcessingPending: !skipEnqueue);
@@ -266,6 +277,46 @@ public sealed class ChapterDraftJob(
         if (result is not null)
             await LogGenerationAsync(projectId, result);
         return true;
+    }
+
+    private async Task<bool> HoldForPhysicalReceiptAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace)
+    {
+        if (trace.Steps[^1] is { Status: "Running" } lastStep)
+            trace.Steps[^1] = lastStep with { Status = "Interrupted" };
+        // Preserve the original task/request; do not look up a generic save marker, expose a
+        // candidate for adoption, start post-processing, or mark an unconfirmed send successful.
+        try
+        {
+            await FinishWithTraceAsync(task, trace, ChapterDraftTracker.ProtectedPhysicalHoldCode,
+                ChapterDraftTracker.ProtectedPhysicalHoldMessage);
+        }
+        catch (Exception)
+        {
+            // Recording can fail or have an unknown outcome. No generic failure write and no replay.
+            logger.LogWarning("Could not confirm recording protected model HOLD for original task {TaskId}", task.Id);
+        }
+
+        try
+        {
+            // Confirm the exact original row even if finalization timed out after committing.
+            var retained = await tasks.FindAsync(task.StoryProjectId!.Value, task.ChapterId!.Value,
+                task.Id, CancellationToken.None);
+            if (retained is not { Status: BackgroundTaskStatus.Failed,
+                    FailureCode: ChapterDraftTracker.ProtectedPhysicalHoldCode } ||
+                retained.Id != task.Id || retained.RequestId != task.RequestId || retained.UserId != task.UserId)
+            {
+                logger.LogWarning("Protected model result remains unconfirmed for original task {TaskId}; HOLD record not verified", task.Id);
+            }
+            else if (retained.UserId is not null)
+            {
+                await taskProgress.PublishAsync(retained);
+            }
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("Could not read or publish protected model HOLD for original task {TaskId}", task.Id);
+        }
+        return false;
     }
 
     private async Task<bool> FailAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace,

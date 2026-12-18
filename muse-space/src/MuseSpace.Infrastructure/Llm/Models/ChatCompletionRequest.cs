@@ -21,6 +21,10 @@ public sealed class ChatCompletionRequest
     [JsonPropertyName("messages")]
     public List<ChatMessage> Messages { get; init; } = [];
 
+    [JsonPropertyName("max_tokens")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxTokens { get; init; }
+
     [JsonPropertyName("stream")]
     public bool Stream { get; init; } = true;
 
