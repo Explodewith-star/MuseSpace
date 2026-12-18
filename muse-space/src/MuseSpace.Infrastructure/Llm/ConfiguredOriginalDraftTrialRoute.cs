@@ -90,6 +90,13 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
     public async Task<OriginalDraftTrialRoute?> ReadCurrentAsync(ProtectedBlankScope b, CancellationToken ct)
     {
         await using var conn = await source.OpenConnectionAsync(ct);
+        var g = await ReadGrantAsync(conn,b,storage,batch,proof,model,endpoint.AbsoluteUri,credentialSha,ct);
+        return g.HasValue ? new OriginalDraftTrialRoute(b,writer,model,g.Value.MaxOutput,g.Value.Until) : null;
+    }
+
+    internal static async Task<(int MaxOutput, DateTimeOffset Until)?> ReadGrantAsync(NpgsqlConnection conn, ProtectedBlankScope b,
+        Guid storage, Guid batch, string proof, string model, string target, string credentialSha, CancellationToken ct)
+    {
         await using var read = new NpgsqlCommand("""
             SELECT max_output, admit_until
               FROM first_case_meter.read_one_writer(@storage,@batch,@proof,@run,@task,@owner,
@@ -105,13 +112,13 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
         Add("chapter", NpgsqlDbType.Uuid, b.ChapterId);
         Add("projection", NpgsqlDbType.Text, b.ProjectionSha256);
         Add("model", NpgsqlDbType.Text, model);
-        Add("target", NpgsqlDbType.Text, endpoint.AbsoluteUri);
+        Add("target", NpgsqlDbType.Text, target);
         Add("credential", NpgsqlDbType.Text, credentialSha);
         await using var reader = await read.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         var tokens = reader.GetInt32(0);
         var until = new DateTimeOffset(reader.GetDateTime(1), TimeSpan.Zero);
-        return await reader.ReadAsync(ct) ? null : new OriginalDraftTrialRoute(b, writer, model, tokens, until);
+        return await reader.ReadAsync(ct) ? null : (tokens, until);
 
         void Add(string name, NpgsqlDbType type, object value) => read.Parameters.AddWithValue(name, type, value);
     }
