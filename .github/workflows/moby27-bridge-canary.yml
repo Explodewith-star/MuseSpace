@@ -1,0 +1,230 @@
+name: Disposable Moby 27.5.1 bridge canary (no deploy)
+on:
+  push:
+    branches: [canary/moby27-bridge-75630]
+    paths: [.github/workflows/moby27-bridge-canary.yml]
+permissions: {}
+concurrency:
+  group: disposable-moby27-bridge-canary
+  cancel-in-progress: true
+jobs:
+  network-proof:
+    if: github.repository == 'Explodewith-star/MuseSpace' && github.ref == 'refs/heads/canary/moby27-bridge-75630'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify a two-bridge attach and roll back in a private nested engine
+        shell: bash
+        env:
+          DIND_REF: docker.io/library/docker@sha256:f649ef046008ca7f926a2571c32b0ac22e5c59eb61b959617f9acc2a4c638cf5
+          BOX_REF: docker.io/library/busybox@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          # Hosted x86_64 runner only; no repository checkout or credentials.
+          test "$(uname -m)" = x86_64
+          outer=moby27-isolated-canary
+          inner_box=canary-busybox:sealed
+          snapshot="$(mktemp -d)"
+          watch_pid=
+          own_outer=0
+          own_alias=0
+          finish() {
+            rc=$?
+            trap - EXIT
+            if [[ -n "$watch_pid" ]]; then kill "$watch_pid" 2>/dev/null || :; wait "$watch_pid" 2>/dev/null || :; fi
+            if (( own_outer )); then
+              if (( rc != 0 )); then docker logs --tail 32 "$outer" || :; fi
+              if ! docker rm -fv "$outer" >/dev/null; then rc=1; fi
+            fi
+            if (( own_alias )); then docker image rm "$inner_box" >/dev/null 2>&1 || :; fi
+            rm -rf -- "$snapshot"
+            exit "$rc"
+          }
+          trap finish EXIT
+          outer_net() {
+            ip -o -4 route show default
+            ip -o -6 route show default
+            ip -o link show | awk -F ': ' '{print $2}' | LC_ALL=C sort
+            docker network ls --format '{{.ID}} {{.Name}}' | LC_ALL=C sort
+          }
+          outer_net >"$snapshot/host.before"
+          if docker container inspect "$outer" >/dev/null 2>&1; then
+            echo 'FAIL: existing outer container name'; exit 1
+          fi
+          context="$(docker context show)" || exit 1
+          test "$context" = default
+          test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
+          test -S /var/run/docker.sock
+          for image in "$DIND_REF" "$BOX_REF"; do
+            timeout 120 docker pull --platform linux/amd64 "$image"
+            platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" || exit 1
+            test "$platform" = linux/amd64
+            docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
+              grep -Fq -- "@${image##*@}"
+          done
+          if docker image inspect "$inner_box" >/dev/null 2>&1; then echo "FAIL: existing image alias"; exit 1; fi
+          docker tag "$BOX_REF" "$inner_box"
+          own_alias=1
+          box_id="$(docker image inspect --format '{{.Id}}' "$inner_box")"
+          docker run -d --pull never --privileged --network none --name "$outer" \
+            --entrypoint /usr/local/bin/dockerd "$DIND_REF" \
+            --host=unix:///var/run/docker.sock --bridge=none --storage-driver=vfs --userland-proxy=true \
+            >/dev/null
+          own_outer=1
+          outer_mode="$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$outer")" || exit 1
+          outer_io="$(docker inspect --format '{{len .HostConfig.Binds}} {{len .HostConfig.PortBindings}}' "$outer")" || exit 1
+          test "$outer_mode" = none
+          test "$outer_io" = '0 0'
+          dk() { timeout --kill-after=2 20 docker exec -i "$outer" docker "$@"; }
+          for try in $(seq 1 25); do
+            dk info >/dev/null 2>&1 && break
+            sleep 1
+          done
+          engine_versions="$(dk version --format '{{.Client.Version}} {{.Server.Version}}')" || exit 1
+          test "$engine_versions" = '27.5.1 27.5.1'
+          outer_ns="$(docker exec "$outer" readlink /proc/self/ns/net)" || exit 1
+          hosted_ns="$(readlink /proc/self/ns/net)" || exit 1
+          test -n "$outer_ns" && test -n "$hosted_ns" && test "$outer_ns" != "$hosted_ns" || exit 1
+          outer_no4="$(docker exec "$outer" ip -4 route show default)" || exit 1
+          outer_no6="$(docker exec "$outer" ip -6 route show default)" || exit 1
+          test -z "$outer_no4" && test -z "$outer_no6" || exit 1
+          outer_loop6="$(docker exec "$outer" ip -6 addr show dev lo)" || exit 1
+          grep -Fq -- '::1/128' <<<"$outer_loop6"
+          printf 'PASS engine/client 27.5.1 linux/amd64; pinned inputs; private outer netns and Unix socket only\n'
+          docker save "$inner_box" | timeout --kill-after=2 40 docker exec -i "$outer" docker load >/dev/null
+          nested_box_id="$(dk image inspect --format '{{.Id}}' "$inner_box")" || exit 1
+          test -n "$box_id" && test "$nested_box_id" = "$box_id" || exit 1
+
+          # Two synthetic networks only; no live service addresses or external probes.
+          l4=172.31.224.0/28; l6=fd25:751:100::/64
+          p4=172.31.225.0/28
+          svc4=172.31.224.2; svc6=fd25:751:100::2
+          app4=172.31.224.3; app6=fd25:751:100::3
+          priv_svc=172.31.225.2; priv_app=172.31.225.3; priv_ops=172.31.225.4
+          dk network create --driver bridge --ipv6 --subnet "$l4" --subnet "$l6" legacy-bridge >/dev/null
+          dk network create --driver bridge --internal --ipv6=false --subnet "$p4" private-bridge >/dev/null
+          private_status() { dk network inspect --format '{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{len .Containers}}' private-bridge; }
+          bridge_before="$(private_status)" || exit 1
+          test "$bridge_before" = 'bridge true false 0'
+          dk run -d --pull never --name service --network legacy-bridge --network-alias old-service \
+            --ip "$svc4" --ip6 "$svc6" -p 0.0.0.0:6286:8080 -p '[::]:6286:8080' "$inner_box" \
+            sh -ec 'mkdir -p /srv; printf "moby27-legacy-ok\n" >/srv/check; exec httpd -f -p 8080 -h /srv' >/dev/null
+          dk run -d --pull never --name consumer --network legacy-bridge --ip "$app4" --ip6 "$app6" \
+            "$inner_box" sleep 420 >/dev/null
+          get() { dk exec "$1" wget -q -T 2 -O - "$2"; }
+          moved() {
+            local got
+            got="$(get "$1" "$2")" || return 1
+            test "$got" = moby27-legacy-ok
+          }
+          published() {
+            local via4 via6 ports
+            via4="$(timeout --kill-after=2 8 docker exec "$outer" wget -q -T 2 -O - http://127.0.0.1:6286/check)" || return 1
+            via6="$(timeout --kill-after=2 8 docker exec "$outer" wget -q -T 2 -O - 'http://[::1]:6286/check')" || return 1
+            ports="$(dk port service 8080/tcp | LC_ALL=C sort)" || return 1
+            test "$via4" = moby27-legacy-ok && test "$via6" = moby27-legacy-ok &&
+              test "$ports" = $'0.0.0.0:6286\n[::]:6286'
+          }
+          no_defaults() {
+            local no4 no6
+            no4="$(dk exec "$1" ip -4 route show default)" || return 1
+            no6="$(dk exec "$1" ip -6 route show default)" || return 1
+            test -z "$no4" && test -z "$no6"
+          }
+          dns_to() {
+            # The first line of BusyBox ping contains the IP actually selected by name.
+            # Capture whole output first, then compare the fixed bracketed IP.
+            local output
+            output="$(dk exec "$1" ping -4 -c 1 -W 2 "$2")" || return 1
+            grep -Fq -- "($3)" <<<"$output"
+          }
+          routes() {
+            local c="$1" a b
+            a="$(dk exec "$c" ip -4 route show default)" || return 1
+            b="$(dk exec "$c" ip -6 route show default)" || return 1
+            grep -q '^default ' <<<"$a" && grep -q '^default ' <<<"$b" || return 1
+            printf '%s\n' "$a" "$b"
+          }
+          stamp() {
+            dk inspect --format '{{.Id}} {{.State.StartedAt}} {{with index .NetworkSettings.Networks "legacy-bridge"}}{{.EndpointID}} {{.IPAddress}} {{.GlobalIPv6Address}} {{.Gateway}} {{.IPv6Gateway}}{{end}}' "$1"
+          }
+          assert_legacy() {
+            for c in service consumer; do
+              routes "$c" >"$snapshot/$c.now-route"
+              stamp "$c" >"$snapshot/$c.now-endpoint"
+              diff -u "$snapshot/$c.before-route" "$snapshot/$c.now-route"
+              diff -u "$snapshot/$c.before-endpoint" "$snapshot/$c.now-endpoint"
+            done
+            dns_to consumer old-service "$svc4"
+            moved consumer http://old-service:8080/check
+            moved consumer "http://[$svc6]:8080/check"
+            published
+          }
+          for try in $(seq 1 12); do moved consumer http://old-service:8080/check && break; sleep 0.3; done
+          for c in service consumer; do
+            routes "$c" >"$snapshot/$c.before-route"; stamp "$c" >"$snapshot/$c.before-endpoint"
+          done
+          assert_legacy
+          echo 'PASS before: legacy routes v4/v6, same endpoints, actual DNS+HTTP and nested published 6286 on 127.0.0.1 and ::1'
+          # Watch while attach/detach occurs. Sampling, not proof of zero sub-sample packet loss.
+          (
+            for tick in $(seq 1 120); do
+              moved consumer http://old-service:8080/check
+              moved consumer "http://[$svc6]:8080/check"
+              published
+              printf '%s\n' "$tick"
+              if [[ -f "$snapshot/watch-stop" ]]; then exit 0; fi
+              sleep 0.2
+            done
+            exit 1
+          ) >"$snapshot/watch" &
+          watch_pid=$!
+          for try in $(seq 1 20); do [[ -s "$snapshot/watch" ]] && break; sleep 0.2; done
+          test -s "$snapshot/watch"
+
+          # Mirror the reviewed ordering: fenced PG/DB transport is attached before trial clients.
+          dk network connect --ip "$priv_svc" --alias internal-service private-bridge service
+          phase_members="$(private_status)" || exit 1
+          test "$phase_members" = 'bridge true false 1'
+          assert_legacy
+          echo 'PASS service/PG first: one private member, unchanged old routes/DNS/peer/published v4+v6'
+          dk network connect --ip "$priv_app" private-bridge consumer
+          assert_legacy
+          dk run -d --pull never --name private-only --network private-bridge --ip "$priv_ops" \
+            "$inner_box" sleep 420 >/dev/null
+          no_defaults private-only
+          phase_members="$(private_status)" || exit 1
+          test "$phase_members" = 'bridge true false 3'
+          assert_legacy
+          dns_to consumer internal-service "$priv_svc"
+          dns_to private-only internal-service "$priv_svc"
+          moved consumer http://internal-service:8080/check
+          moved private-only http://internal-service:8080/check
+          no_defaults private-only
+          echo 'PASS attached: legacy unchanged, both private clients resolve and reach fixed private alias, private-only has no v4/v6 default'
+
+          # Rollback geometry: both pilot clients removed before PG/service.
+          dk network disconnect private-bridge consumer
+          assert_legacy
+          dk network disconnect private-bridge private-only
+          phase_members="$(private_status)" || exit 1
+          test "$phase_members" = 'bridge true false 1'
+          assert_legacy
+          dk network disconnect private-bridge service
+          phase_members="$(private_status)" || exit 1
+          test "$phase_members" = 'bridge true false 0'
+          assert_legacy
+          echo 'PASS detached in rollback order: old routes/DNS/peer/published v4+v6 unchanged; new bridge empty'
+          : >"$snapshot/watch-stop"
+          wait "$watch_pid"; watch_pid=
+          samples="$(wc -l <"$snapshot/watch")"
+          test "$samples" -ge 2
+          printf 'PASS old service continuous-window probes: %s samples\n' "$samples"
+          dk rm -f private-only consumer service >/dev/null
+          dk network rm private-bridge legacy-bridge >/dev/null
+          docker rm -fv "$outer" >/dev/null
+          own_outer=0
+          outer_net >"$snapshot/host.after"
+          diff -u "$snapshot/host.before" "$snapshot/host.after"
+          echo 'PASS cleanup: only disposable nested bridges affected; outer host networks, links, default routes unchanged'
