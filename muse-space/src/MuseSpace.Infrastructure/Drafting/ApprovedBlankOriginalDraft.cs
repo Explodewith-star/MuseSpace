@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
@@ -39,6 +38,18 @@ internal sealed class ApprovedBlankOriginalDraft(
         // settled result. Bound the accepted work independently of the HTTP request lifetime.
         using var acceptedOperation = new CancellationTokenSource(TimeSpan.FromSeconds(195));
         var accepted = acceptedOperation.Token;
+        WriterReceiptEvidence? observed = null;
+        ChapterDraftTraceResponse Trace(WriterReceiptEvidence evidence, string? body = null) => new()
+        {
+            BuildVersion = ChapterDraftJob.BuildVersion, ChapterVersion = approval.ChapterVersion,
+            WriterRequested = true, WriterResponded = true,
+            WriterInputTokens = evidence.Receipt.InputTokens, WriterOutputTokens = evidence.Receipt.OutputTokens,
+            OriginalWriter = new(evidence.Finish.ToString().ToLowerInvariant(), evidence.Done, evidence.Settled,
+                evidence.Receipt.ResponseSha256),
+            OriginalDraft = body,
+            Steps = [new(TrialMarker, body is null ? "Held" : "Completed", null)],
+        };
+
         string? original = null;
         try
         {
@@ -57,17 +68,15 @@ internal sealed class ApprovedBlankOriginalDraft(
                         new() { Role = "user", Content = approval.OriginalDraftTrialText },
                     ],
                 }, accepted);
-            if (string.IsNullOrWhiteSpace(actual.Content) || !await tasks.StillFreshAsync(approval, accepted))
-                return await HoldAsync(task);
+            observed = actual.Evidence;
+            if (!await tasks.StillFreshAsync(approval, accepted))
+                return await HoldAsync(task, Trace(observed));
             original = actual.Content; // Do not trim or amend the independently settled original bytes.
-            await tasks.SaveAsync(task, new ChapterDraftTraceResponse
-            {
-                BuildVersion = ChapterDraftJob.BuildVersion, ChapterVersion = approval.ChapterVersion,
-                WriterRequested = true, WriterResponded = true,
-                WriterInputTokens = actual.InputTokens, WriterOutputTokens = actual.OutputTokens,
-                OriginalDraft = original,
-                Steps = [new(TrialMarker, "Completed", null)],
-            }, accepted);
+            await tasks.SaveAsync(task, Trace(observed, original), accepted);
+        }
+        catch (ProtectedBlankPhysicalHoldException ex) when (ex.Evidence is { } evidence)
+        {
+            return await HoldAsync(task, Trace(evidence));
         }
         catch (Exception)
         {
@@ -86,15 +95,15 @@ internal sealed class ApprovedBlankOriginalDraft(
             }
             catch (Exception) { /* No confirmed draft. */ }
         }
-        return await HoldAsync(task);
+        return await HoldAsync(task, observed is null ? null : Trace(observed));
     }
 
-    private async Task<Outcome> HoldAsync(BackgroundTaskRecord task)
+    private async Task<Outcome> HoldAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace = null)
     {
         try
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await tasks.HoldAsync(task, cleanup.Token);
+            await tasks.HoldAsync(task, trace, cleanup.Token);
         }
         catch (Exception) { /* The committed send intent stays occupied even when the chapter store is unavailable. */ }
         return Outcome.Held;
@@ -106,7 +115,7 @@ internal interface IOriginalDraftTrialTasks
     Task<bool> ClaimAsync(ApprovedBlankFirstChapter approval, BackgroundTaskRecord task, CancellationToken ct);
     Task<bool> StillFreshAsync(ApprovedBlankFirstChapter approval, CancellationToken ct);
     Task SaveAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace, CancellationToken ct);
-    Task HoldAsync(BackgroundTaskRecord task, CancellationToken ct);
+    Task HoldAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace, CancellationToken ct);
     Task<string?> ReadAsync(Guid projectId, Guid chapterId, Guid taskId, Guid ownerId, CancellationToken ct);
 }
 
@@ -126,23 +135,15 @@ internal sealed class OriginalDraftTrialTasks(ChapterDraftTracker tasks, MuseSpa
             ? tasks.FinishAsync(task, BackgroundTaskStatus.Running, null, null, ct, trace: trace)
             : Task.CompletedTask;
 
-    public Task HoldAsync(BackgroundTaskRecord task, CancellationToken ct) =>
+    public Task HoldAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace, CancellationToken ct) =>
         task.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft
             ? tasks.FinishAsync(task, BackgroundTaskStatus.Running, ChapterDraftTracker.ProtectedPhysicalHoldCode,
-                ChapterDraftTracker.ProtectedPhysicalHoldMessage, ct)
+                ChapterDraftTracker.ProtectedPhysicalHoldMessage, ct, trace: trace)
             : Task.CompletedTask;
 
     public async Task<string?> ReadAsync(Guid projectId, Guid chapterId, Guid taskId, Guid ownerId, CancellationToken ct)
     {
-        if (!await db.StoryProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.UserId == ownerId, ct))
-            return null;
-        var exact = await tasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (exact is not { Status: BackgroundTaskStatus.Completed, TaskType: BackgroundTaskType.ApprovedBlankOriginalDraft } ||
-            exact.UserId != ownerId)
-            return null;
-        var result = await tasks.ReadTraceAsync(projectId, chapterId, taskId, ct, ownerId);
-        return result is { Task.Status: "Completed", Trace: { WriterRequested: true, WriterResponded: true } trace } &&
-            trace.Steps is [{ Step: ApprovedBlankOriginalDraft.TrialMarker, Status: "Completed" }]
-            ? trace.OriginalDraft : null;
+        var result = await tasks.ReadTraceAsync(projectId, chapterId, taskId, ct, ownerId, originalOnly: true);
+        return result?.Trace?.OriginalDraft;
     }
 }

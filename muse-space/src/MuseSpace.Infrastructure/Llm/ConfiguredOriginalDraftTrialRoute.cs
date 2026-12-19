@@ -11,7 +11,7 @@ namespace MuseSpace.Infrastructure.Llm;
 /// <summary>One configured trial through the already approved DeepSeek and R2 meter path, never a generic LLM route.</summary>
 internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRouteAuthority, IAsyncDisposable
 {
-    private readonly NpgsqlDataSource source;
+    private readonly ProtectedOriginalDraftPostgres.Lease sourceLease;
     private readonly Uri endpoint;
     private readonly string credentialSha;
     private readonly string model;
@@ -20,17 +20,17 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
     private readonly Guid batch;
     private readonly ProtectedBlankDeepSeekOnce writer;
 
-    private ConfiguredOriginalDraftTrialRoute(NpgsqlConnectionStringBuilder meter, Uri endpoint, string bearer,
+    private ConfiguredOriginalDraftTrialRoute(ProtectedOriginalDraftPostgres meter, Uri endpoint, string bearer,
         string model, Guid storage, Guid batch, string proof)
     {
-        source = NpgsqlDataSource.Create(meter.ConnectionString); // no connection until a scoped owner request
+        sourceLease = meter.CreateDataSource(); // no connection until a scoped owner request
         this.endpoint = endpoint;
         this.model = model;
         this.storage = storage;
         this.batch = batch;
         this.proof = proof;
         credentialSha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(bearer)));
-        writer = new(new ProtectedBlankNpgsqlPhysicalLedger(source, storage, batch, proof),
+        writer = new(new ProtectedBlankNpgsqlPhysicalLedger(sourceLease.Source, storage, batch, proof),
             endpoint, model, bearer, TimeProvider.System);
     }
 
@@ -77,7 +77,10 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
             meter.CommandTimeout = 3;
             meter.PersistSecurityInfo = false;
             meter.IncludeErrorDetail = false;
-            return () => new ConfiguredOriginalDraftTrialRoute(meter, endpoint, bearer, model, storage, batch, proof);
+            var scopedMeter = ProtectedOriginalDraftPostgres.Read(meter, options["TlsHost"], options["TlsPort"],
+                options["TlsRootCertificatePath"], options["TlsRootCertificateSha256"]);
+            if (scopedMeter is null) return null;
+            return () => new ConfiguredOriginalDraftTrialRoute(scopedMeter, endpoint, bearer, model, storage, batch, proof);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         {
@@ -104,7 +107,7 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
 
     public async Task<OriginalDraftTrialRoute?> ReadCurrentAsync(ProtectedBlankScope b, CancellationToken ct)
     {
-        await using var conn = await source.OpenConnectionAsync(ct);
+        await using var conn = await sourceLease.Source.OpenConnectionAsync(ct);
         var g = await ReadGrantAsync(conn,b,storage,batch,proof,model,endpoint.AbsoluteUri,credentialSha,ct);
         return g.HasValue ? new OriginalDraftTrialRoute(b,writer,model,g.Value.MaxOutput,g.Value.Until) : null;
     }
@@ -138,5 +141,5 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
         void Add(string name, NpgsqlDbType type, object value) => read.Parameters.AddWithValue(name, type, value);
     }
 
-    public ValueTask DisposeAsync() => source.DisposeAsync();
+    public ValueTask DisposeAsync() => sourceLease.DisposeAsync();
 }

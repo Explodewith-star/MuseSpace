@@ -13,9 +13,9 @@ public static class OriginalDraftProvisionCommand
 {
     private static string? E(string key) => Environment.GetEnvironmentVariable(key);
     private static bool Hash(string? s) => s is {Length: 64} && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') && s.Any(c=>c!='0');
-    private static bool Allowed(NpgsqlConnectionStringBuilder b) => !string.IsNullOrWhiteSpace(b.Host) &&
-        !b.Host.Contains(',') && !string.IsNullOrEmpty(b.Username) && !string.IsNullOrEmpty(b.Database) &&
-        (Path.IsPathFullyQualified(b.Host) || b.SslMode == SslMode.VerifyFull);
+    private static ProtectedOriginalDraftPostgres? Scoped(NpgsqlConnectionStringBuilder dsn) =>
+        ProtectedOriginalDraftPostgres.Read(dsn, E("MUSESPACE_PROVISION_TLS_HOST"), E("MUSESPACE_PROVISION_TLS_PORT"),
+            E("MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_PATH"), E("MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_SHA256"));
 
     public static async Task<bool> RunAsync(CancellationToken ct)
     {
@@ -30,13 +30,15 @@ public static class OriginalDraftProvisionCommand
             !Guid.TryParseExact(E("MUSESPACE_PROVISION_BATCH_ID"),"D",out var batch) || batch==Guid.Empty) return false;
         var app=new NpgsqlConnectionStringBuilder(E("MUSESPACE_PROVISION_APP_DSN") ?? "");
         var meter=new NpgsqlConnectionStringBuilder(E("MUSESPACE_PROVISION_METER_READER_DSN") ?? "");
-        if (!Allowed(app) || !Allowed(meter) || string.Equals(app.Database,meter.Database,StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(app.Username,meter.Username,StringComparison.OrdinalIgnoreCase)) return false;
-        var options=new DbContextOptionsBuilder<MuseSpaceDbContext>().UseNpgsql(app.ConnectionString,o=>o.UseVector()).Options;
+        if (string.Equals(app.Database,meter.Database,StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(app.Username,meter.Username,StringComparison.OrdinalIgnoreCase) ||
+            Scoped(app) is not { } scopedApp || Scoped(meter) is not { } scopedMeter) return false;
+        await using var appSource=scopedApp.CreateDataSource();
+        var options=new DbContextOptionsBuilder<MuseSpaceDbContext>().UseNpgsql(appSource.Source,o=>o.UseVector()).Options;
         await using var db=new MuseSpaceDbContext(options);
-        await using var source=NpgsqlDataSource.Create(meter.ConnectionString);
+        await using var meterSource=scopedMeter.CreateDataSource();
         // Read-only role must not also be able to claim/settle credits or write meter tables.
-        await using var conn=await source.OpenConnectionAsync(ct);
+        await using var conn=await meterSource.Source.OpenConnectionAsync(ct);
         await using (var role=new NpgsqlCommand("""
             SELECT has_function_privilege(current_user,'first_case_meter.read_one_writer(uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,text,text,text,text)','execute')
             AND NOT has_function_privilege(current_user,'first_case_meter.begin_intent(uuid,uuid,text,jsonb)','execute')

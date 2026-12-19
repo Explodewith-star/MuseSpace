@@ -19,11 +19,11 @@
 
 - 启用：`MUSESPACE_ENABLE_ORIGINAL_DRAFT_PROVISION=1`（未显式设置时命令拒绝，正常 web 启动不调用命令）。
 - 固定材料：`MUSESPACE_APPROVED_CH1_ORIGINAL_DRAFT_MANIFEST`、`MUSESPACE_APPROVED_CH1_ORIGINAL_DRAFT_SHA256`。
-- 配置：`MUSESPACE_PROVISION_APP_DSN`、`MUSESPACE_PROVISION_METER_READER_DSN`、`MUSESPACE_PROVISION_STORAGE_ID`、`MUSESPACE_PROVISION_BATCH_ID`、`MUSESPACE_PROVISION_ROUTE_SHA256`、`MUSESPACE_PROVISION_CREDENTIAL_SHA256`、`MUSESPACE_PROVISION_MODEL` 与 `MUSESPACE_PROVISION_TARGET`。两库与用户名均须不同；TCP 使用 VerifyFull。
+- 配置：`MUSESPACE_PROVISION_APP_DSN`、`MUSESPACE_PROVISION_METER_READER_DSN`、`MUSESPACE_PROVISION_STORAGE_ID`、`MUSESPACE_PROVISION_BATCH_ID`、`MUSESPACE_PROVISION_ROUTE_SHA256`、`MUSESPACE_PROVISION_CREDENTIAL_SHA256`、`MUSESPACE_PROVISION_MODEL` 与 `MUSESPACE_PROVISION_TARGET`。两库与用户名均须不同。TCP 必须使用 VerifyFull，并设置专用 `MUSESPACE_PROVISION_TLS_HOST`（单一私网别名）、`MUSESPACE_PROVISION_TLS_PORT`、`MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_PATH`（绝对路径、单一私有 CA PEM）和 `MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_SHA256`（PEM 文件原字节的 SHA-256，小写）；入口不使用系统 CA 兜底。API 专用 meter writer 对应 `FirstCaseOriginalDraftMeter:TlsHost`、`:TlsPort`、`:TlsRootCertificatePath`、`:TlsRootCertificateSha256`，不影响默认应用库或 DeepSeek。仅使用明确配置的本地 Unix socket 时不填该组 TCP 配置；TCP 检查失败不会切换到 socket。
 - 执行 `dotnet MuseSpace.Api.dll --provision-original-draft`。只输出固定状态；0 = 与本 manifest 匹配的新鲜 Pending 预置成功或同任务回读，2 = 停止。异常或提交回执不确定时只核对原 ID；绝不创建新 ID、自动补额度、重新发送或转普通生成。过期或有已有候选/作业/活动即挡住。
 - 任务的五分钟新鲜期从业务库写记录开始。预置成功**不证明 API 已配置同一组库/模型或能生成**。正式单次发送前，用同一版本、同一用户在实际试点 API 无 taskId 只读查询必须为 ready；带原 taskId 的查询 Pending 应为 held。任一未满足不得发送。后续读取 owner 的同一任务记录，非该用户或不匹配的版本不展示原文；不把提示词或操作元数据给盲审者。
 
-**计量边界。** 一组已绑定许可只能由 writer/slot 1 申领。持久事务提交意图后才可发；丢失提交确认时不补发。按原 attempt 和绑定记录确定或不确定回执；不确定仍占位，不得自动释放。单次隔离验证见 [数据库契约](../../tests/FirstCaseMeter/contract.sql) 与 [CLI/并发回归](../../tests/FirstCaseMeter/smoke.py)。脚本仅启动自己创建的本地 TLS/SCRAM PostgreSQL 实例；需已安装 PG17+pgvector、OpenSSL、.NET 10 与 Python3，在仓库内先构建 API 和 tests/FirstCaseMeter/seed，再运行 python3 smoke.py。解包版 PG 用 `MUSE_TEST_PG_SHARE` 指明与该版本匹配的 share 目录。测试不接触真实模型。隔离通过不是发布许可或产品成品验收。
+**计量边界。** 一组已绑定许可只能由 writer/slot 1 申领。持久事务提交意图后才可发；丢失提交确认时不补发。按原 attempt 和绑定记录确定或不确定回执；不确定仍占位，不得自动释放。单次隔离验证见 [数据库契约](../../tests/FirstCaseMeter/contract.sql) 与 [CLI/并发回归](../../tests/FirstCaseMeter/smoke.py)。脚本仅启动自己创建的本地 TLS/SCRAM PostgreSQL 实例；需 Linux 本地具备 PG17+pgvector、OpenSSL、.NET 10、Python3 与 cc（仅编译回环测试 DNS 映射），在仓库内先构建 API 和 tests/FirstCaseMeter/seed，再运行 python3 smoke.py。解包版 PG 用 `MUSE_TEST_PG_SHARE` 指明与该版本匹配的 share 目录。测试不接触真实模型。隔离通过不是发布许可或产品成品验收。
 
 ## 受限首稿 POST 慢响应与断线回归
 

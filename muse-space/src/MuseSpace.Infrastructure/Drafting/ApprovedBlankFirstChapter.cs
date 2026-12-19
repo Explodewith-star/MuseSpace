@@ -52,7 +52,10 @@ public sealed class ApprovedBlankFirstChapter
         => ReadConfiguredCore(originalDraftTrial: false, out materialConfigured);
 
     internal static ApprovedBlankFirstChapter? ReadConfiguredForOriginalDraft()
-        => ReadConfiguredCore(originalDraftTrial: true, out _);
+        => ReadConfiguredForOriginalDraft(out _);
+
+    public static ApprovedBlankFirstChapter? ReadConfiguredForOriginalDraft(out bool materialConfigured)
+        => ReadConfiguredCore(originalDraftTrial: true, out materialConfigured);
 
     private static ApprovedBlankFirstChapter? ReadConfiguredCore(bool originalDraftTrial, out bool materialConfigured)
     {

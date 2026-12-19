@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -16,7 +17,7 @@ using MuseSpace.Infrastructure.Persistence;
 using Npgsql;
 
 if (args is not [var path, var portText, var replyText] || !int.TryParse(portText, out var port) ||
-    port is < 1024 or > 65535 || replyText is not ("settled" or "uncertain"))
+    port is < 1024 or > 65535 || replyText is not ("settled" or "uncertain" or "combined" or "length" or "missing" or "conflict" or "no-done"))
     return 2;
 
 static string E(string key) => Environment.GetEnvironmentVariable(key) ?? throw new InvalidOperationException(key);
@@ -41,7 +42,7 @@ const string token = "synthetic-key-not-live";
 const string model = "fake";
 const string target = "https://api.deepseek.com/chat/completions";
 var provider = new ProtectedBlankDeepSeekOnce(new ProtectedBlankNpgsqlPhysicalLedger(meter, storage, batch, proof),
-    new Uri(target), model, token, TimeProvider.System, () => new SyntheticWriter(state, replyText == "settled"));
+    new Uri(target), model, token, TimeProvider.System, () => new SyntheticWriter(state, replyText));
 var binding = new ProtectedBlankScope(Id("runId"), Id("taskId"), Id("ownerId"), Id("projectId"), Id("chapterId"),
     E("MUSESPACE_APPROVED_CH1_ORIGINAL_DRAFT_SHA256"));
 
@@ -56,12 +57,15 @@ builder.Services.AddScoped<ChapterDraftTracker>();
 builder.Services.AddOriginalDraftTrial();
 builder.Services.AddSingleton<IOriginalDraftTrialRouteAuthority>(new SyntheticRoute(meter, binding, storage, batch,
     proof, provider, model, target, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)))));
-builder.Services.AddControllers().ConfigureApplicationPartManager(parts =>
+builder.Services.AddControllers(o => o.Conventions.Add(new TraceActionOnly())).ConfigureApplicationPartManager(parts =>
 {
     parts.ApplicationParts.Clear();
     parts.ApplicationParts.Add(new AssemblyPart(typeof(FirstCaseOriginalDraftController).Assembly));
     parts.FeatureProviders.Add(new OnlyTrialController());
-});
+}).AddControllersAsServices();
+// Only the trace action is exposed. No chapter mutation or job dispatch services in this fixture.
+builder.Services.AddScoped(sp => new ChaptersController(null!, null!, sp.GetRequiredService<ChapterDraftTracker>(),
+    sp.GetRequiredService<ILogger<ChaptersController>>()));
 await using var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -99,8 +103,19 @@ sealed class OnlyTrialController : IApplicationFeatureProvider<ControllerFeature
 {
     public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
     {
-        foreach (var other in feature.Controllers.Where(c => c.AsType() != typeof(FirstCaseOriginalDraftController)).ToArray())
+        foreach (var other in feature.Controllers.Where(c => c.AsType() != typeof(FirstCaseOriginalDraftController) &&
+                     c.AsType() != typeof(ChaptersController)).ToArray())
             feature.Controllers.Remove(other);
+    }
+}
+
+sealed class TraceActionOnly : IApplicationModelConvention
+{
+    public void Apply(ApplicationModel app)
+    {
+        var controller = app.Controllers.Single(c => c.ControllerType.AsType() == typeof(ChaptersController));
+        foreach (var action in controller.Actions.Where(a => a.ActionName != nameof(ChaptersController.GetDraftTrace)).ToArray())
+            controller.Actions.Remove(action);
     }
 }
 
@@ -117,7 +132,7 @@ sealed class SyntheticRoute(NpgsqlDataSource meter, ProtectedBlankScope binding,
     }
 }
 
-sealed class SyntheticWriter(Events state, bool settled) : HttpMessageHandler
+sealed class SyntheticWriter(Events state, string reply) : HttpMessageHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
@@ -125,10 +140,23 @@ sealed class SyntheticWriter(Events state, bool settled) : HttpMessageHandler
         // The synthetic handler has no URL/network client and cannot send to the recorded provider.
         await Task.Delay(2400, ct);
         const string sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Synthetic writer result.\"}}]}\n\n";
-        const string completion = "data: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":10}}\n\ndata: [DONE]\n\n";
+        const string stop = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+        const string usage = "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":10}";
+        const string counts = "data: {\"choices\":[]," + usage + "}\n\n";
+        const string done = "data: [DONE]\n\n";
+        var ending = reply switch
+        {
+            "settled" => stop + counts + done,
+            "combined" => stop.TrimEnd()[..^1] + "," + usage + "}\n\n" + done,
+            "length" => stop.Replace("stop", "length") + counts + done,
+            "missing" => counts + done,
+            "conflict" => stop + stop.Replace("stop", "length") + counts + done,
+            "no-done" => stop + counts,
+            _ => "",
+        };
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent(settled ? sse + completion : sse, Encoding.UTF8, "text/event-stream"),
+            Content = new StringContent(sse + ending, Encoding.UTF8, "text/event-stream"),
         };
     }
 }

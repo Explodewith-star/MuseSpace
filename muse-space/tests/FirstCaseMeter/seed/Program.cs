@@ -17,6 +17,16 @@ var conn=Environment.GetEnvironmentVariable("MUSE_TEST_APP_CONNECTION") ?? throw
 var dsn=new Npgsql.NpgsqlConnectionStringBuilder(conn);
 if (dsn.Database!="fixture_app" || dsn.Host!="127.0.0.1" || dsn.Username!="fixture_app") return 2;
 using var db=new MuseSpaceDbContext(new DbContextOptionsBuilder<MuseSpaceDbContext>().UseNpgsql(conn,o=>o.UseVector()).Options);
+if (args is ["ordinary-tls-control"])
+{
+    var control = new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("MUSE_TEST_API_METER_DSN"));
+    if (control is not { Host: "muse-firstcase-pg-tls", Database: "fixture_meter", Username: "fixture_writer",
+        SslMode: Npgsql.SslMode.VerifyFull }) return 2;
+    await using var client = new Npgsql.NpgsqlConnection(control.ConnectionString);
+    await client.OpenAsync();
+    await using var check = new Npgsql.NpgsqlCommand("SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()", client);
+    return await check.ExecuteScalarAsync() is true ? 0 : 2;
+}
 if(args is ["readback", var manifest])
 {
     using var input=JsonDocument.Parse(File.ReadAllBytes(manifest));
@@ -32,6 +42,10 @@ if(args is ["readback", var manifest])
         ["FirstCaseOriginalDraftMeter:RouteProofSha256"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_ROUTE_SHA256"),
         ["FirstCaseOriginalDraftMeter:StorageId"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_STORAGE_ID"),
         ["FirstCaseOriginalDraftMeter:BatchId"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_BATCH_ID"),
+        ["FirstCaseOriginalDraftMeter:TlsHost"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_TLS_HOST"),
+        ["FirstCaseOriginalDraftMeter:TlsPort"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_TLS_PORT"),
+        ["FirstCaseOriginalDraftMeter:TlsRootCertificatePath"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_PATH"),
+        ["FirstCaseOriginalDraftMeter:TlsRootCertificateSha256"]=Environment.GetEnvironmentVariable("MUSESPACE_PROVISION_TLS_ROOT_CERTIFICATE_SHA256"),
         ["ConnectionStrings:DefaultConnection"]=conn,
         ["ConnectionStrings:FirstCaseOriginalDraftMeter"]=Environment.GetEnvironmentVariable("MUSE_TEST_API_METER_DSN"),
     }).Build();

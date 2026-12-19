@@ -13,12 +13,16 @@ public sealed record ChapterDraftRunPage(
 public sealed record ChapterDraftTraceDetails(
     ChapterDraftRunSummary Task, ChapterDraftTraceResponse? Trace, string? CandidateText);
 
+public sealed record OriginalWriterReceipt(string Finish, bool Done, bool Settled, string ResponseSha256);
+
 public sealed class ChapterDraftTraceResponse
 {
     public required string BuildVersion { get; init; }
     public long? ChapterVersion { get; init; }
     public JsonElement? Contract { get; set; }
     public ChapterDraftWriterInput? WriterInput { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public OriginalWriterReceipt? OriginalWriter { get; init; }
     public bool WriterRequested { get; set; }
     public bool WriterResponded { get; set; }
     public int WriterInputTokens { get; set; }

@@ -5,11 +5,14 @@ using MuseSpace.Infrastructure.Llm.Models;
 
 namespace MuseSpace.Infrastructure.Llm;
 
-/// <summary>
-/// SSE 流读取结果，包含拼接内容和 Token 用量。
-/// </summary>
+internal enum WriterFinish { Missing, Stop, Length, Invalid, Inconsistent }
+
+/// <summary>完整流的正文与用量。只有受保护的单次请求校验结束证据。</summary>
+
 internal sealed class SseReadResult
 {
+    internal WriterFinish Finish { get; init; }
+    internal bool Done { get; init; }
     public string Content { get; init; } = string.Empty;
     public int PromptTokens { get; init; }
     public int CompletionTokens { get; init; }
@@ -40,6 +43,7 @@ internal static class SseStreamReader
         var sb = new StringBuilder();
         ChatCompletionUsage? usage = null;
         bool done = false, strictUsage = false;
+        var finish = WriterFinish.Missing;
         int strictInput = 0, strictOutput = 0;
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -67,7 +71,9 @@ internal static class SseStreamReader
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object || !Unique(root) || root.TryGetProperty("error", out _))
                     throw new ProtectedBlankPhysicalHoldException();
-                if (root.TryGetProperty("usage", out var wire) && wire.ValueKind != JsonValueKind.Null)
+                var priorUsage = strictUsage;
+                var hasUsage = root.TryGetProperty("usage", out var wire) && wire.ValueKind != JsonValueKind.Null;
+                if (hasUsage)
                 {
                     if (wire.ValueKind != JsonValueKind.Object || !Unique(wire))
                         throw new ProtectedBlankPhysicalHoldException();
@@ -75,10 +81,15 @@ internal static class SseStreamReader
                         throw new ProtectedBlankPhysicalHoldException();
                     if (!TryReadCount(wire, "completion_tokens", out var output))
                         throw new ProtectedBlankPhysicalHoldException();
+                    if (wire.TryGetProperty("total_tokens", out _) &&
+                        (!TryReadCount(wire, "total_tokens", out var total) || total != (long)input + output))
+                        throw new ProtectedBlankPhysicalHoldException();
                     if (strictUsage && (input != strictInput || output != strictOutput))
                         throw new ProtectedBlankPhysicalHoldException();
                     strictUsage = true; strictInput = input; strictOutput = output;
                 }
+                finish = ReadWriterChoice(root, hasUsage, priorUsage, finish, sb);
+                continue;
             }
 
             ChatCompletionStreamChunk? chunk;
@@ -88,7 +99,6 @@ internal static class SseStreamReader
             }
             catch (JsonException)
             {
-                if (requireTerminalEvidence) throw;
                 continue;
             }
 
@@ -100,19 +110,62 @@ internal static class SseStreamReader
                 usage = chunk.Usage;
         }
 
-        if (requireTerminalEvidence && (!done || !strictUsage || cancellationToken.IsCancellationRequested))
+        if (requireTerminalEvidence && (!strictUsage || cancellationToken.IsCancellationRequested))
             throw new ProtectedBlankPhysicalHoldException();
         return new SseReadResult
         {
+            Finish = finish, Done = done,
             Content = sb.ToString(),
             PromptTokens = requireTerminalEvidence ? strictInput : usage?.PromptTokens ?? 0,
             CompletionTokens = requireTerminalEvidence ? strictOutput : usage?.CompletionTokens ?? 0
         };
     }
 
+    // The provider may send usage with the last choice or in a separate choices:[] frame.
+    // Keep reading through [DONE] after a non-stop finish: its charge may still be verifiable.
+    private static WriterFinish ReadWriterChoice(JsonElement root, bool hasUsage, bool priorUsage,
+        WriterFinish prior, StringBuilder text)
+    {
+        if (root.TryGetProperty("finish_reason", out _)) return WriterFinish.Invalid;
+        if (!root.TryGetProperty("choices", out var choices))
+            return hasUsage ? prior : WriterFinish.Invalid;
+        if (choices.ValueKind != JsonValueKind.Array) return WriterFinish.Invalid;
+        if (choices.GetArrayLength() == 0) return hasUsage ? prior : WriterFinish.Invalid;
+        if (choices.GetArrayLength() != 1) return WriterFinish.Invalid;
+        var choice = choices[0];
+        if (choice.ValueKind != JsonValueKind.Object) return WriterFinish.Invalid;
+
+        if (choice.TryGetProperty("delta", out var delta))
+        {
+            if (delta.ValueKind != JsonValueKind.Object || !Unique(delta)) return WriterFinish.Invalid;
+            if (delta.TryGetProperty("content", out var content) && content.ValueKind != JsonValueKind.Null)
+            {
+                if (content.ValueKind != JsonValueKind.String) return WriterFinish.Invalid;
+                text.Append(content.GetString());
+            }
+        }
+
+        // Never let a later stop repair an invalid choice, a second terminal or data after a terminal.
+        if (priorUsage || prior != WriterFinish.Missing) return WriterFinish.Inconsistent;
+        if (!Unique(choice) || choice.EnumerateObject().Any(p =>
+                p.Name.Equals("finish_reason", StringComparison.OrdinalIgnoreCase) && p.Name != "finish_reason") ||
+            (choice.TryGetProperty("index", out _) &&
+            (!TryReadCount(choice, "index", out var index) || index != 0)))
+            return WriterFinish.Invalid;
+        if (!choice.TryGetProperty("finish_reason", out var reason) || reason.ValueKind == JsonValueKind.Null)
+            return WriterFinish.Missing;
+        if (reason.ValueKind != JsonValueKind.String) return WriterFinish.Invalid;
+        return reason.GetString() switch
+        {
+            "stop" => WriterFinish.Stop,
+            "length" => WriterFinish.Length,
+            _ => WriterFinish.Invalid,
+        };
+    }
+
     private static bool Unique(JsonElement value)
     {
-        // Match the existing case-insensitive DTO deserializer.
+        // Reject ambiguous keys even when they differ only in casing.
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in value.EnumerateObject())
             if (!names.Add(property.Name)) return false;
