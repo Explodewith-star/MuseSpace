@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
-using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Infrastructure.Llm.Models;
 
 namespace MuseSpace.Infrastructure.Llm;
@@ -43,8 +42,16 @@ internal static class ProtectedBlankPhysicalProfile
     };
 }
 
-internal sealed class ProtectedBlankPhysicalHoldException()
-    : Exception("受保护模型发送未获确认；停止并对账，不得重发。");
+// Safe to retain on a held task. No provider text or arbitrary finish strings cross this boundary.
+internal sealed record WriterReceiptEvidence(ProtectedBlankSendReceipt Receipt, WriterFinish Finish, bool Done, bool Settled);
+
+internal sealed record ProtectedBlankResponse(string Content, WriterReceiptEvidence Evidence);
+
+internal sealed class ProtectedBlankPhysicalHoldException(WriterReceiptEvidence? evidence = null)
+    : Exception("受保护模型结果未获确认，停止并对账，不得重发。")
+{
+    internal WriterReceiptEvidence? Evidence { get; } = evidence;
+}
 
 /// <summary>
 /// Deliberately unregistered, protected Blank V2 only. Never pass an ordinary provider/key or wrap
@@ -86,11 +93,11 @@ internal sealed class ProtectedBlankDeepSeekOnce
         PooledConnectionLifetime = TimeSpan.Zero,
     };
 
-    internal Task<LlmChatResult> SendOnceAsync(ProtectedBlankScope scope, string purpose,
+    internal Task<ProtectedBlankResponse> SendOnceAsync(ProtectedBlankScope scope, string purpose,
         ChatCompletionRequest request, CancellationToken ct)
         => SendOnceAsync(scope, purpose, slot: 1, request, ct);
 
-    internal async Task<LlmChatResult> SendOnceAsync(ProtectedBlankScope scope, string purpose, int slot,
+    internal async Task<ProtectedBlankResponse> SendOnceAsync(ProtectedBlankScope scope, string purpose, int slot,
         ChatCompletionRequest request, CancellationToken ct)
     {
         if (scope.RunId == Guid.Empty || scope.TaskId == Guid.Empty || scope.OwnerId == Guid.Empty ||
@@ -117,6 +124,7 @@ internal sealed class ProtectedBlankDeepSeekOnce
             attempt.ExpiresAt <= clock.GetUtcNow())
             throw new ProtectedBlankPhysicalHoldException();
 
+        WriterReceiptEvidence? evidence = null;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -140,12 +148,20 @@ internal sealed class ProtectedBlankDeepSeekOnce
                 !string.Equals(reply.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
                 throw new ProtectedBlankPhysicalHoldException();
             var result = await SseStreamReader.ReadApprovedBlankAsync(reply, sendCt);
-            if (result.CompletionTokens > maxOutput) throw new ProtectedBlankPhysicalHoldException();
             var receipt = new ProtectedBlankSendReceipt(result.PromptTokens, result.CompletionTokens,
                 Hash(System.Text.Encoding.UTF8.GetBytes(result.Content)));
-            if (!await ledger.CompleteAsync(attempt, receipt, sendCt)) throw new ProtectedBlankPhysicalHoldException();
-            return new LlmChatResult { Content = result.Content, InputTokens = result.PromptTokens, OutputTokens = result.CompletionTokens };
+            evidence = new(receipt, result.Finish, result.Done, Settled: false);
+            if (!result.Done || result.CompletionTokens > maxOutput || !await ledger.CompleteAsync(attempt, receipt, sendCt))
+                throw new ProtectedBlankPhysicalHoldException();
+
+            // Settlement accounts for the send, not editorial completeness. Never downgrade
+            // a confirmed charge to uncertain, nor release a truncated response to the caller.
+            evidence = evidence with { Settled = true };
+            if (result.Finish != WriterFinish.Stop || result.CompletionTokens == 0 || string.IsNullOrWhiteSpace(result.Content))
+                throw new ProtectedBlankPhysicalHoldException(evidence);
+            return new(result.Content, evidence);
         }
+        catch (ProtectedBlankPhysicalHoldException) when (evidence?.Settled == true) { throw; }
         catch (Exception)
         {
             // Even when settling acknowledgement is ambiguous, do not resend, do not return
@@ -156,7 +172,7 @@ internal sealed class ProtectedBlankDeepSeekOnce
                 await ledger.MarkUncertainAsync(attempt, cleanup.Token);
             }
             catch (Exception) { /* The begin intent, not this best-effort notice, is the fence. */ }
-            throw new ProtectedBlankPhysicalHoldException();
+            throw new ProtectedBlankPhysicalHoldException(evidence);
         }
     }
 
