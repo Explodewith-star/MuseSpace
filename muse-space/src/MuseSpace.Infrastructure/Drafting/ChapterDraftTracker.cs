@@ -17,6 +17,15 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 
     private static readonly JsonSerializerOptions TraceJson = new(JsonSerializerDefaults.Web);
 
+    // Protected receipts are evidence. Never use a last-wins duplicate or a coerced token count.
+    private static readonly JsonSerializerOptions OriginalTraceJson = new(JsonSerializerDefaults.Web)
+    {
+        AllowDuplicateProperties = false,
+        PropertyNameCaseInsensitive = false,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+    };
+
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(1);
@@ -52,9 +61,10 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     }
 
     public async Task<ChapterDraftTraceDetails?> ReadTraceAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct,
-        Guid? verifiedOriginalDraftOwner = null)
+        Guid? verifiedOriginalDraftOwner = null, bool originalOnly = false)
     {
         var row = await (from task in ForChapter(projectId, chapterId).Where(t => t.Id == taskId &&
+                             (!originalOnly || t.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft) &&
                              (t.TaskType != BackgroundTaskType.ApprovedBlankOriginalDraft ||
                               verifiedOriginalDraftOwner.HasValue && t.UserId == verifiedOriginalDraftOwner))
                          join trace in db.ChapterDraftTraces.AsNoTracking() on task.Id equals trace.TaskId into traces
@@ -64,10 +74,30 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                              Task = new ChapterDraftRunSummary(task.Id, task.Status.ToString(), task.Stage, task.FailureCode,
                                  task.ErrorMessage, task.CreatedAt, task.Provider, task.Model,
                                  task.PostProcessingPending, task.PostProcessingWarning, task.TraceWarning),
-                             task.CandidateText,
+                             task.TaskType, task.ChapterVersion, task.RequestId, task.CandidateText,
                              Payload = trace == null ? null : trace.Payload
                          }).SingleOrDefaultAsync(ct);
         if (row is null) return null;
+        // Both the trial status GET and the independent trace GET must pass this gate.
+        // A hold retains the private database evidence, never an API-readable candidate/body.
+        if (row.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft)
+        {
+            if (row.Task is not { Status: "Completed", FailureCode: null, PostProcessingPending: false } ||
+                row.CandidateText is not null || row.Payload is null || row.RequestId is not Guid request ||
+                verifiedOriginalDraftOwner is not Guid owner)
+                return null;
+
+            var approval = ApprovedBlankFirstChapter.ReadConfiguredForOriginalDraft();
+            if (approval is not { IsOriginalDraftTrial: true } || approval.TaskId != taskId ||
+                !approval.MatchesAdmission(owner, projectId, chapterId, request) ||
+                row.ChapterVersion != approval.ChapterVersion)
+                return null;
+
+            var verified = VerifyOriginalTrace(row.Payload, approval.ChapterVersion);
+            return verified is not null && await approval.TargetMatchesAsync(db, ct)
+                ? new(row.Task, verified, null) : null;
+        }
+
         if (row.Payload is null) return new(row.Task, null, row.CandidateText);
         try
         {
@@ -79,6 +109,23 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         }
         catch (JsonException) { /* Keep task metadata and candidate independently readable. */ }
         return new(row.Task with { TraceWarning = "历史快照格式异常，无法还原该任务的完整评审。" }, null, row.CandidateText);
+    }
+
+    internal static ChapterDraftTraceResponse? VerifyOriginalTrace(string payload, uint chapterVersion)
+    {
+        ChapterDraftTraceResponse? trace;
+        try { trace = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(payload, OriginalTraceJson); }
+        catch (JsonException) { return null; }
+
+        if (trace is not { WriterRequested: true, WriterResponded: true, WriterInputTokens: > 0,
+                WriterOutputTokens: > 0 and <= 20000,
+                OriginalWriter: { Finish: "stop", Done: true, Settled: true } evidence,
+                Steps: [{ Step: ApprovedBlankOriginalDraft.TrialMarker, Status: "Completed" }] } ||
+            trace.ChapterVersion != chapterVersion || string.IsNullOrWhiteSpace(trace.OriginalDraft) ||
+            !string.Equals(evidence.ResponseSha256, ChapterStoryText.Fingerprint(trace.OriginalDraft),
+                StringComparison.OrdinalIgnoreCase))
+            return null;
+        return trace;
     }
 
     public async Task<List<AgentSuggestionResponse>> ReadChecksAsync(Guid projectId, Guid chapterId, CancellationToken ct)

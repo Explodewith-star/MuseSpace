@@ -91,15 +91,55 @@ def scenario(case, browser, web, api_port, d, manifest, m, env, sql):
             else:
                 expect(panel.locator("pre")).to_have_count(0)
             trace_row = sql("fixture_app", 'SELECT "Payload" FROM chapter_draft_traces')
+            # Independently request both production MVC reads. A held UI never fetches the trace
+            # itself, so a regression in the direct trace endpoint would otherwise be invisible.
+            def check_reads(release):
+                headers = {"Authorization": "Bearer fixture-owner"}
+                status = page.request.get(api + endpoint + "?taskId=" + m["taskId"], headers=headers,
+                                          max_redirects=0)
+                body = page.request.get(api + trace, headers=headers, max_redirects=0)
+                assert status.status == 200 and status.json()["data"]["state"] == ("saved" if release else "held")
+                assert "Synthetic writer result." not in status.text()
+                if release:
+                    assert body.status == 200
+                    assert body.json()["data"]["trace"]["originalDraft"] == "Synthetic writer result."
+                else:
+                    assert body.status == 404 and body.json().get("data") is None
+                    assert all(v not in body.text() for v in ("Synthetic writer result.", "Different synthetic body",
+                                                               "Rejected candidate"))
+
+            check_reads(saved)
             if saved:
-                # A historical Completed flag alone must not silently promote an unverified draft.
-                alter = ("- 'originalWriter'" if case == "combined" else
-                         "|| jsonb_build_object('originalDraft', 'Different synthetic body')")
-                sql("fixture_app", f'''UPDATE chapter_draft_traces SET "Payload" = ("Payload"::jsonb {alter})::text''')
+                # Corrupt one field at a time in this disposable synthetic row, preserving
+                # the original fixture for the next check. No submit during any recovery.
+                def replace_trace(expression):
+                    sql("fixture_app", f'''UPDATE chapter_draft_traces SET "Payload" = ({expression})::text''')
+
+                baseline = "$fixture$" + trace_row + "$fixture$::jsonb"
+                defects = (
+                    "- 'originalWriter'",
+                    "#- '{originalWriter,finish}'",
+                    "#- '{originalWriter,done}'",
+                    "#- '{originalWriter,settled}'",
+                    "#- '{originalWriter,responseSha256}'",
+                    "|| jsonb_build_object('chapterVersion',0)",
+                    "|| jsonb_build_object('originalDraft','Different synthetic body')",
+                )
+                for defect in defects:
+                    replace_trace(baseline + " " + defect)
+                    check_reads(False)
                 page.reload()
                 expect(panel.get_by_role("status")).to_have_text("原任务结果尚未确认。只重查原任务，不要再次提交。")
                 expect(start).to_be_disabled()
                 expect(panel.locator("pre")).to_have_count(0)
+                replace_trace(baseline)
+                sql("fixture_app", """UPDATE background_tasks SET "CandidateText"='Rejected candidate'""")
+                check_reads(False)
+                sql("fixture_app", 'UPDATE background_tasks SET "CandidateText"=NULL')
+                check_reads(True)
+                # Bump the real PostgreSQL xmin while leaving task and trace versions intact.
+                sql("fixture_app", 'UPDATE chapters SET "Title"="Title"')
+                check_reads(False)
             assert posts == [endpoint]
             assert page.request.get(api + "/events").json()["sends"] == 1
         finally:
@@ -121,7 +161,7 @@ def scenario(case, browser, web, api_port, d, manifest, m, env, sql):
         if settled:
             assert sql("fixture_meter", "SELECT inp,outp,response_hash FROM first_case_meter.intent") == (
                 "12|10|" + receipt["responseSha256"])
-    print(f"PASS {case}: {expected} on exact GET + refresh, meter={intent}, 1 POST, 1 synthetic send, chapter unchanged")
+    print(f"PASS {case}: {expected} on exact GET + refresh, meter={intent}, 1 POST, 1 synthetic send, both MVC reads agree, no draft/final writes")
 
 
 if __name__ == "__main__":

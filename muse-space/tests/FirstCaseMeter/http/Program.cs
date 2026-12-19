@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -56,12 +57,15 @@ builder.Services.AddScoped<ChapterDraftTracker>();
 builder.Services.AddOriginalDraftTrial();
 builder.Services.AddSingleton<IOriginalDraftTrialRouteAuthority>(new SyntheticRoute(meter, binding, storage, batch,
     proof, provider, model, target, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)))));
-builder.Services.AddControllers().ConfigureApplicationPartManager(parts =>
+builder.Services.AddControllers(o => o.Conventions.Add(new TraceActionOnly())).ConfigureApplicationPartManager(parts =>
 {
     parts.ApplicationParts.Clear();
     parts.ApplicationParts.Add(new AssemblyPart(typeof(FirstCaseOriginalDraftController).Assembly));
     parts.FeatureProviders.Add(new OnlyTrialController());
-});
+}).AddControllersAsServices();
+// Only the trace action is exposed. No chapter mutation or job dispatch services in this fixture.
+builder.Services.AddScoped(sp => new ChaptersController(null!, null!, sp.GetRequiredService<ChapterDraftTracker>(),
+    sp.GetRequiredService<ILogger<ChaptersController>>()));
 await using var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -79,11 +83,6 @@ app.MapGet("/fixture-trace", async (ChapterDraftTracker tracker, CancellationTok
     var result = await tracker.ReadTraceAsync(binding.ProjectId, binding.ChapterId, binding.TaskId, ct, binding.OwnerId);
     return new { raw = result?.Trace?.OriginalDraft };
 }).RequireAuthorization();
-// Expose only this fixture's exact trace, using the same scoped reader as the chapter API.
-app.MapGet($"/api/projects/{binding.ProjectId}/chapters/{binding.ChapterId}/generate-draft/runs/{binding.TaskId}",
-    async (ChapterDraftTracker tracker, CancellationToken ct) =>
-        new { success = true, data = await tracker.ReadTraceAsync(binding.ProjectId, binding.ChapterId,
-            binding.TaskId, ct, binding.OwnerId) }).RequireAuthorization();
 await app.RunAsync();
 return 0;
 
@@ -104,8 +103,19 @@ sealed class OnlyTrialController : IApplicationFeatureProvider<ControllerFeature
 {
     public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
     {
-        foreach (var other in feature.Controllers.Where(c => c.AsType() != typeof(FirstCaseOriginalDraftController)).ToArray())
+        foreach (var other in feature.Controllers.Where(c => c.AsType() != typeof(FirstCaseOriginalDraftController) &&
+                     c.AsType() != typeof(ChaptersController)).ToArray())
             feature.Controllers.Remove(other);
+    }
+}
+
+sealed class TraceActionOnly : IApplicationModelConvention
+{
+    public void Apply(ApplicationModel app)
+    {
+        var controller = app.Controllers.Single(c => c.ControllerType.AsType() == typeof(ChaptersController));
+        foreach (var action in controller.Actions.Where(a => a.ActionName != nameof(ChaptersController.GetDraftTrace)).ToArray())
+            controller.Actions.Remove(action);
     }
 }
 

@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
@@ -144,19 +143,7 @@ internal sealed class OriginalDraftTrialTasks(ChapterDraftTracker tasks, MuseSpa
 
     public async Task<string?> ReadAsync(Guid projectId, Guid chapterId, Guid taskId, Guid ownerId, CancellationToken ct)
     {
-        if (!await db.StoryProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.UserId == ownerId, ct))
-            return null;
-        var exact = await tasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (exact is not { Status: BackgroundTaskStatus.Completed, TaskType: BackgroundTaskType.ApprovedBlankOriginalDraft } ||
-            exact.UserId != ownerId)
-            return null;
-        var result = await tasks.ReadTraceAsync(projectId, chapterId, taskId, ct, ownerId);
-        return result is { Task.Status: "Completed", Trace: { WriterRequested: true, WriterResponded: true } trace } &&
-            trace.OriginalWriter is { Finish: "stop", Done: true, Settled: true } evidence &&
-            trace.WriterInputTokens > 0 && trace.WriterOutputTokens > 0 &&
-            !string.IsNullOrWhiteSpace(trace.OriginalDraft) &&
-            string.Equals(evidence.ResponseSha256, ChapterStoryText.Fingerprint(trace.OriginalDraft), StringComparison.OrdinalIgnoreCase) &&
-            trace.Steps is [{ Step: ApprovedBlankOriginalDraft.TrialMarker, Status: "Completed" }]
-            ? trace.OriginalDraft : null;
+        var result = await tasks.ReadTraceAsync(projectId, chapterId, taskId, ct, ownerId, originalOnly: true);
+        return result?.Trace?.OriginalDraft;
     }
 }
