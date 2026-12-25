@@ -36,6 +36,15 @@ async function makePage(browser, formal=true, mode='default') {
     const url = new URL(route.request().url()), pathname = url.pathname, method = route.request().method()
     if (url.origin !== host) return route.abort('blockedbyclient')
     const reply = (data, status=200) => route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:true,data})})
+    if (mode === 'history' && pathname.startsWith(nativePath + '/requests/')) {
+      assert.equal(method, 'GET')
+      const requestId = pathname.split('/').at(-1)
+      if (requestId === id(70)) return reply({ requestId, taskId: id(80), outcome: 'notSent',
+        feeState: 'noCharge', qualification: 'approvalRequired', receiptState: 'missing' })
+      if (requestId === id(71)) return reply({ requestId, taskId: id(81), outcome: 'inFlight',
+        feeState: 'unknown', qualification: 'blocked', receiptState: 'unconfirmed' })
+      return reply(null, 404)
+    }
     if (pathname === nativePath) {
       if (method === 'POST') {
         stats.posts++
@@ -87,6 +96,27 @@ async function makePage(browser, formal=true, mode='default') {
   const browser=await chromium.launch({executablePath:process.env.MUSE_TEST_CHROMIUM,chromiumSandbox:true,headless:true,
     args:['--disable-background-networking','--disable-dev-shm-usage']})
   try {
+    const historical = await makePage(browser, true, 'history')
+    const historyInput = historical.page.getByLabel('历史请求编号')
+    const lookup = historical.page.getByRole('button', { name: '查询历史请求' })
+    const historyResult = historical.page.getByLabel('历史请求结果')
+    for (const [requestId, taskId, outcome] of [
+      [id(70), id(80), '原任务已确认未派发'],
+      [id(71), id(81), '原任务仍在处理'],
+    ]) {
+      await historyInput.fill(requestId)
+      await lookup.click()
+      await historyResult.getByText(taskId, { exact: true }).waitFor()
+      await historyResult.getByText(outcome, { exact: true }).waitFor()
+    }
+    await historyInput.fill(id(72))
+    await lookup.click()
+    await historical.page.getByText('未能核对这个请求编号。').waitFor()
+    assert.equal(await historyResult.count(), 0)
+    assert.equal(historical.stats.posts, 0)
+    assert.deepEqual(historical.stats.otherPosts, [])
+    console.log('PASS native read-only page: two request IDs, exact tasks, missing request, zero POST')
+    await historical.ctx.close()
     for (const mode of ['identity-empty','identity-stale']) {
       const fixture=await makePage(browser,true,mode)
       const page=fixture.page

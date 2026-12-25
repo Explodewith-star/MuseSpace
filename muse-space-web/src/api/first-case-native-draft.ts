@@ -1,5 +1,5 @@
 import request from './http'
-import type { NativePage, NativePin } from './first-case-native-draft-contract'
+import { validNativeUuid, type NativePage, type NativePin } from './first-case-native-draft-contract'
 
 const pathFor = (page: NativePage) => `/projects/${page.projectId}/chapters/${page.chapterId}/first-case-native-draft-v1`
 function requireSameOrigin() {
@@ -13,6 +13,29 @@ export function readFirstCaseNativeDraft(page: NativePage, requestId?: string, s
     headers: { 'Cache-Control': 'no-cache, no-store', Pragma: 'no-cache' },
   })
 }
+
+export type NativeRequestStatus = {
+  requestId: string
+  taskId: string
+  outcome: 'inFlight' | 'recoverable' | 'published' | 'notSent' | 'unconfirmed'
+  feeState: 'noCharge' | 'unknown'
+  qualification: 'approvalRequired' | 'blocked'
+  receiptState: string
+}
+
+export async function readFirstCaseNativeRequest(page: NativePage, requestId: string, signal: AbortSignal) {
+  requireSameOrigin()
+  if (!validNativeUuid(requestId)) throw Error('Invalid request ID')
+  const value = await request.get<NativeRequestStatus>(pathFor(page) + '/requests/' + requestId,
+    { readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' } })
+  if (!value || value.requestId !== requestId || !validNativeUuid(value.taskId) ||
+      !['inFlight', 'recoverable', 'published', 'notSent', 'unconfirmed'].includes(value.outcome) ||
+      !['noCharge', 'unknown'].includes(value.feeState) ||
+      !['approvalRequired', 'blocked'].includes(value.qualification))
+    throw Error('Native historical request mismatch')
+  return value
+}
+
 export async function submitFirstCaseNativeDraft(page: NativePage, pin: NativePin): Promise<unknown> {
   requireSameOrigin()
   const token = localStorage.getItem('musespace_token')

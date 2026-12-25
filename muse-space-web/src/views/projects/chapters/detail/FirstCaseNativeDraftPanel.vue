@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import {
   matchNativeDraft, nativeCanStart, nativeMarkerKey, nativeReadbackNeedsRefresh, readNativeMarker, sameNativePage, sameNativePin, submitNativeOnce,
-  type NativeDraft, type NativePage, type NativePin,
+  validNativeUuid, type NativeDraft, type NativePage, type NativePin,
 } from '@/api/first-case-native-draft-contract'
-import { readFirstCaseNativeDraft, submitFirstCaseNativeDraft } from '@/api/first-case-native-draft'
+import { readFirstCaseNativeDraft, readFirstCaseNativeRequest, submitFirstCaseNativeDraft,
+  type NativeRequestStatus } from '@/api/first-case-native-draft'
 
 const props = defineProps<{ readPage: () => NativePage | undefined; identityConfirmed: boolean; roleEvidence?: boolean }>()
 const emit = defineEmits<{ settled: [taskId: string]; adoptable: [candidate: { taskId: string; chapterVersion: number } | null]; refreshPage: [] }>()
@@ -13,6 +14,10 @@ const result = shallowRef<NativeDraft>()
 const frozen = shallowRef<NativePin>()
 const phase = ref<'loading' | 'submitting' | 'held' | 'loaded' | 'refreshRequired'>('loading')
 const blocked = ref(false)
+const historyId = ref('')
+const history = shallowRef<NativeRequestStatus>()
+const historyError = ref(false)
+let historyRead: AbortController | undefined
 let alive = true
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -82,6 +87,10 @@ async function load(bound: NativePage, mine: number) {
 watch(page, bound => {
   const mine = ++generation
   stopReads()
+  historyRead?.abort()
+  historyId.value = ''
+  history.value = undefined
+  historyError.value = false
   result.value = undefined
   frozen.value = undefined
   blocked.value = false
@@ -91,7 +100,30 @@ watch(page, bound => {
   try { readLatch(bound) } catch { blocked.value = true }
   void load(bound, mine)
 }, { immediate: true, flush: 'sync' })
-onBeforeUnmount(() => { alive = false; generation++; stopReads(); emit('adoptable', null) })
+onBeforeUnmount(() => { alive = false; generation++; stopReads(); historyRead?.abort(); emit('adoptable', null) })
+async function checkHistory() {
+  const bound = page.value
+  const id = historyId.value.trim().toLowerCase()
+  if (!bound || !validNativeUuid(id)) return
+  historyRead?.abort()
+  const read = new AbortController()
+  historyRead = read
+  history.value = undefined
+  historyError.value = false
+  try {
+    const matched = await readFirstCaseNativeRequest(bound, id, read.signal)
+    if (!read.signal.aborted) history.value = matched
+  } catch {
+    if (!read.signal.aborted) historyError.value = true
+  }
+}
+const historyLabels: Record<NativeRequestStatus['outcome'], string> = {
+  inFlight: '原任务仍在处理',
+  recoverable: '原候选稿可在本章找回',
+  published: '原任务的草稿已采用',
+  notSent: '原任务已确认未派发',
+  unconfirmed: '原任务结果待核',
+}
 async function start() {
   const bound = page.value
   const permit = result.value?.pin
@@ -154,6 +186,18 @@ const labels: Record<NativeDraft['state'], string> = {
       <dt>请求编号</dt><dd>{{ (frozen || result?.pin)?.requestId }}</dd>
       <dt>任务编号</dt><dd>{{ (frozen || result?.pin)?.taskId }}</dd>
       <dt>批准章版本</dt><dd>{{ (frozen || result?.pin)?.approvedChapterVersion }}</dd>
+    </dl>
+    <form @submit.prevent="checkHistory">
+      <label>历史请求编号 <input v-model="historyId" autocomplete="off" /></label>
+      <button type="submit" :disabled="!validNativeUuid(historyId.trim().toLowerCase())">查询历史请求</button>
+    </form>
+    <p v-if="historyError" role="status">未能核对这个请求编号。</p>
+    <dl v-if="history" class="native-pin" aria-label="历史请求结果">
+      <dt>历史请求编号</dt><dd>{{ history.requestId }}</dd>
+      <dt>历史任务编号</dt><dd>{{ history.taskId }}</dd>
+      <dt>原任务结果</dt><dd>{{ historyLabels[history.outcome] }}</dd>
+      <dt>费用</dt><dd>{{ history.feeState === 'noCharge' ? '确认未产生本次派发费用' : '费用待核' }}</dd>
+      <dt>新尝试资格</dt><dd>{{ history.qualification === 'approvalRequired' ? '仍需独立批准新请求和费用' : '当前不可新建请求' }}</dd>
     </dl>
   </aside>
 </template>

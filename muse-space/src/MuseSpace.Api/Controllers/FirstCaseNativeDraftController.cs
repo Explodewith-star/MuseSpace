@@ -45,6 +45,12 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
             pin.BranchId == t.BranchId && pin.OutlineId == t.OutlineId && pin.ChapterId == t.Chapter.Id &&
             pin.TaskId == t.Chapter.Id && pin.ChapterNumber == t.Chapter.Number;
 
+    private Task<BackgroundTaskRecord?> FindNativeRequest(Guid owner, Guid project, Guid chapter, Guid request,
+        CancellationToken ct) => db.BackgroundTasks.AsNoTracking().SingleOrDefaultAsync(t =>
+            t.UserId == owner && t.StoryProjectId == project && t.ChapterId == chapter &&
+            t.RequestId == request && t.TaskType == BackgroundTaskType.ChapterDraftGeneration &&
+            t.Provider == LocalDotPhases.Provider, ct);
+
     [HttpGet]
     [SkipLlmPreference]
     public async Task<ActionResult<ApiResponse<Status>>> Get(Guid projectId, Guid chapterId, CancellationToken ct)
@@ -63,7 +69,9 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
         }
         try
         {
-            var original = await tasks.FindLocalOriginalAsync(projectId, chapterId, ct);
+            var original = request is Guid exact
+                ? await FindNativeRequest(owner, projectId, chapterId, exact, ct)
+                : await tasks.FindLocalOriginalAsync(projectId, chapterId, ct);
             var pin = NativeFirstCaseApproval.ReadRetainedAdmission(chapterId);
             if (pin is not null)
             {
@@ -75,7 +83,8 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
                 var state = original.Status switch {
                     BackgroundTaskStatus.Pending => "pending",
                     BackgroundTaskStatus.Running => "running",
-                    BackgroundTaskStatus.Completed => await PublicationStatus(owner, target.Chapter, ct),
+                    BackgroundTaskStatus.Completed when target.Chapter.LastDraftTaskId == original.Id =>
+                        await PublicationStatus(owner, target.Chapter, ct),
                     _ => "held"
                 };
                 var receipt = await tasks.DescribeReceiptAsync(original, ct);
@@ -99,6 +108,76 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
             ex is LocalDotHoldException or JsonException or IOException or System.Data.Common.DbException)
         { return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, "held"))); }
     }
+
+    public sealed record RequestStatus(Guid RequestId, Guid TaskId, string Outcome, string FeeState,
+        string Qualification, string ReceiptState);
+
+    [HttpGet("requests/{requestId:guid}")]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<RequestStatus>>> ReadRequest(Guid projectId, Guid chapterId,
+        Guid requestId, CancellationToken ct)
+    {
+        if (!ProjectRequesterIdentity.TryRead(User, out var who) || who is not Guid owner)
+            return Unauthorized(ApiResponse<RequestStatus>.Fail("请使用本项目个人账号。"));
+        if (requestId == Guid.Empty || Request.Query.Count != 0)
+            return UnprocessableEntity(ApiResponse<RequestStatus>.Fail("仅核查原请求编号。"));
+        var target = await Target(owner, projectId, chapterId, ct);
+        if (target is null || await FindNativeRequest(owner, projectId, chapterId, requestId, ct) is not { } task)
+            return NotFound(ApiResponse<RequestStatus>.Fail("未找到本章对应的原请求。"));
+
+        var receipt = await tasks.DescribeReceiptAsync(task, ct);
+        var receiptState = receipt.ReceiptState ?? "unconfirmed";
+        var outcome = "unconfirmed";
+        var fee = "unknown";
+        var qualification = "blocked";
+        var chapter = target.Chapter;
+        var pin = NativeFirstCaseApproval.ReadRetainedAdmission(task.Id);
+        var bound = pin is not null && MatchesTarget(pin, owner, projectId, target) &&
+            pin.RequestId == requestId && pin.TaskId == task.Id && pin.ChapterVersion == task.ChapterVersion;
+        if (task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
+            outcome = "inFlight";
+        else if (bound && chapter.LastDraftTaskId == task.Id && task.Status == BackgroundTaskStatus.Completed)
+        {
+            outcome = await PublicationStatus(owner, chapter, ct) switch
+            {
+                "candidateReady" => "recoverable",
+                "published" => "published",
+                "running" => "inFlight",
+                _ => "unconfirmed"
+            };
+        }
+        else if (task is { Status: BackgroundTaskStatus.Failed, StartedAt: null, FinishedAt: not null,
+                    FailureCode: "QUEUE_TIMEOUT" or "ENQUEUE_INTERRUPTED" } &&
+                 receipt.CostState == "notStarted" && receiptState == "missing")
+        {
+            outcome = "notSent";
+            fee = "noCharge";
+            if (bound && task.ChapterVersion == chapter.Version && chapter.LastDraftTaskId is null &&
+                chapter.DraftText is null && chapter.FinalText is null &&
+                !await db.BackgroundTasks.AsNoTracking().AnyAsync(t => t.StoryProjectId == projectId &&
+                    t.ChapterId == chapterId && t.Id != task.Id, ct) &&
+                await VerifyOriginalApprovalAsync(pin!, ct))
+                qualification = "approvalRequired";
+        }
+
+        return Ok(ApiResponse<RequestStatus>.Ok(new(requestId, task.Id, outcome, fee, qualification, receiptState)));
+    }
+
+    private async Task<bool> VerifyOriginalApprovalAsync(NativeFirstCaseApproval.Admission pin, CancellationToken ct)
+    {
+        try
+        {
+            if (!NativeFirstCaseApproval.IsConfigured || !LocalDotPhases.Enabled) return false;
+            var approval = NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
+            return approval.Binding == pin && approval.MatchesSealedAdmission() &&
+                await approval.VerifyAsync(db, false, ct) is { } chapter &&
+                await approval.VerifyContinuationPreflightAsync(chapter, templates, renderer, tokens, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is LocalDotHoldException or JsonException or
+            IOException or UnauthorizedAccessException or System.Data.Common.DbException)
+        { return false; }
+    }
+
     private async Task<string> PublicationStatus(Guid owner, Chapter c, CancellationToken ct)
     {
         var r = new ChapterResponse { Id = c.Id, StoryProjectId = c.StoryProjectId,
