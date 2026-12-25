@@ -91,6 +91,10 @@ public sealed class ChapterAppService
     private static ChapterResponse ToChapterResponse(Chapter chapter)
     {
         var response = chapter.Adapt<ChapterResponse>();
+        response.AdoptionVersion = chapter.Version;
+        response.IdentityPolicy = ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson);
+        response.IdentityPolicyStale = chapter.IdentityPolicyStale;
+        response.IdentityPolicySha256 = response.IdentityPolicy is null ? null : ChapterIdentityPolicy.SHA(chapter.IdentityPolicyJson!);
         response.DraftTextHash = chapter.DraftText is { Length: > 0 } text ? ChapterStoryText.Fingerprint(text) : null;
         if (chapter.Status is ChapterStatus.AwaitingReview or ChapterStatus.PartiallyProcessed
             && !string.IsNullOrWhiteSpace(chapter.FinalText))
@@ -139,6 +143,8 @@ public sealed class ChapterAppService
         var existing = await _repository.GetByIdAsync(projectId, chapterId, cancellationToken);
         if (existing is null) return null;
 
+        if ((request.Title is not null && request.Title != existing.Title) || (request.Goal is not null && request.Goal != existing.Goal) || (request.Summary is not null && request.Summary != existing.Summary))
+            existing.IdentityPolicyStale=existing.IdentityPolicyJson is not null || existing.IdentityPolicyStale;
         if (request.Title is not null) existing.Title = request.Title;
         if (request.Summary is not null) existing.Summary = request.Summary;
         if (request.Goal is not null) existing.Goal = request.Goal;

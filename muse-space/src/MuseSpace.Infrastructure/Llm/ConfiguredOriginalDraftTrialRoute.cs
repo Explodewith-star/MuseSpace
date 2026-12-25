@@ -39,7 +39,7 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
         if (cfg is null) return null;
         var deepSeek = cfg.GetSection(DeepSeekOptions.SectionName);
         var baseAddress = deepSeek["BaseUrl"] ?? new DeepSeekOptions().BaseUrl;
-        var bearer = deepSeek["FirstCaseOriginalDraftApiKey"];
+        var bearer = SelectBearer(deepSeek);
         var model = deepSeek["FirstCaseOriginalDraftModelName"];
         var options = cfg.GetSection("FirstCaseOriginalDraftMeter");
         var proof = options["RouteProofSha256"];
@@ -51,9 +51,7 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
             "https://api.deepseek.com/v1" or "https://api.deepseek.com/v1/" => new Uri("https://api.deepseek.com/v1/chat/completions"),
             _ => null,
         };
-        if (endpoint is null || bearer is not { Length: > 0 and <= 512 } ||
-            !bearer.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ||
-            string.Equals(bearer, deepSeek["ApiKey"]?.Trim(), StringComparison.Ordinal) ||
+        if (endpoint is null || bearer is null ||
             model is not { Length: > 0 and <= 150 } ||
             !model.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') ||
             proof is not { Length: 64 } || !proof.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
@@ -85,6 +83,23 @@ internal sealed class ConfiguredOriginalDraftTrialRoute : IOriginalDraftTrialRou
         {
             return null; // No connection/credential/path diagnostics leave this route.
         }
+    }
+
+    internal static string? SelectBearer(IConfigurationSection deepSeek)
+    {
+        var dedicated = deepSeek["FirstCaseOriginalDraftApiKey"];
+        var existing = deepSeek["ApiKey"];
+        if (!string.IsNullOrEmpty(dedicated))
+            // A present but invalid or conflicting override fails closed; never falls back to the shared key.
+            return IsBearer(dedicated) && !string.Equals(dedicated, existing?.Trim(), StringComparison.Ordinal)
+                ? dedicated
+                : null;
+
+        return bool.TryParse(deepSeek["FirstCaseOriginalDraftUseExistingApiKey"], out var reuse) && reuse &&
+            IsBearer(existing) ? existing : null;
+
+        static bool IsBearer(string? value) => value is { Length: > 0 and <= 512 } &&
+            value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
     }
 
     public async Task<OriginalDraftTrialRoute?> ReadCurrentAsync(ProtectedBlankScope b, CancellationToken ct)

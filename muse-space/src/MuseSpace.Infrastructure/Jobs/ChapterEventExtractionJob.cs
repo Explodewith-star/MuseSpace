@@ -13,6 +13,7 @@ using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Jobs;
 
@@ -89,7 +90,7 @@ public sealed class ChapterEventExtractionJob
             }
             var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
-            var characters = await _characterRepo.GetByProjectAsync(projectId);
+            var characters = NativeFirstCaseApproval.IsConfigured ? [] : await _characterRepo.GetByProjectAsync(projectId);
             var charsText = characters.Count == 0
                 ? "（暂无角色）"
                 : string.Join("\n", characters.Select(c => $"- {c.Id} | {c.Name}"));
@@ -107,6 +108,7 @@ public sealed class ChapterEventExtractionJob
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
 
             var ctx = new AgentRunContext { UserId = userId, ProjectId = projectId };
+            LocalDotPhases.PinStructuralAgentContext(ctx, origin);
             var result = await _agentRunner.RunAsync(
                 ChapterEventExtractionAgentDefinition.AgentName, prompt, ctx);
 
@@ -149,6 +151,14 @@ public sealed class ChapterEventExtractionJob
                     IsIrreversible = e.IsIrreversible,
                 })
                 .ToList();
+
+            if (origin is not null && await StagedDerivedPublication.RequiresStagingAsync(_db, origin))
+            {
+                if (output.Events is null || entities.Count != output.Events.Count) return false;
+                var staged = await StagedDerivedPublication.StageAsync(_db, origin, "events", entities);
+                if (staged) await _progressNotifier.NotifyDoneAsync(projectId, TaskType, "事件候选待采用，尚未发布");
+                return staged;
+            }
 
             await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "events",
                 entities.Select(ev => new MuseSpace.Contracts.Chapters.DraftOutputItem(

@@ -49,6 +49,9 @@ const selectedOutline = computed(() =>
   outlines.value.find((o) => o.id === selectedOutlineId.value) ?? null,
 )
 const selectedOutlineChapters = computed(() => chapters.value)
+const firstCaseNativeOutline = computed(() =>
+  (projectStore.current?.id === projectId && projectStore.current.firstCaseNativeDraft === true) ||
+  chapters.value.some(chapter => chapter.firstCaseNativeDraft === true))
 const hasSelectedOutline = computed(() => !!selectedOutline.value)
 const hasChapters = computed(() => chapters.value.length > 0)
 
@@ -146,6 +149,7 @@ const outlineForm = reactive({
 })
 
 function openOutlineModal(mode?: GenerationMode) {
+  if (firstCaseNativeOutline.value || roleProtectedOutline.value) return
   Object.assign(outlineForm, {
     name: '',
     mode: mode ?? selectedMode.value,
@@ -160,6 +164,7 @@ function openOutlineModal(mode?: GenerationMode) {
 }
 
 async function submitOutline() {
+  if (firstCaseNativeOutline.value || roleProtectedOutline.value) return
   if (!outlineForm.name.trim()) return
   if (outlineForm.withAiPlan && !outlineForm.aiGoal.trim()) return
   outlineSaving.value = true
@@ -201,6 +206,8 @@ async function submitOutline() {
 const {
   chapters,
   loading,
+  roleProtectedOutline,
+  roleOrdinaryMutationBlocked,
   loadChapters,
   drawerOpen,
   createTrigger,
@@ -278,6 +285,8 @@ async function loadContextStats() {
 
 // "继续规划" —— 仅用于已有大纲追加章节计划的场景
 function openPlanModal() {
+  if (roleOrdinaryMutationBlocked.value) return
+  if (firstCaseNativeOutline.value) return
   planForm.mode = hasChapters.value ? 'continue' : 'new'
   planForm.goal = ''
   planForm.chapterCount = selectedOutline.value?.targetChapterCount
@@ -348,6 +357,8 @@ const planCountLabel = computed(() => (hasChapters.value ? '追加章节数' : '
 const planSubmitLabel = computed(() => (hasChapters.value ? '开始规划' : '生成章节规划'))
 
 async function submitPlan() {
+  if (roleOrdinaryMutationBlocked.value) return
+  if (firstCaseNativeOutline.value) return
   if (!planForm.goal.trim()) return
   planLoading.value = true
   try {
@@ -462,7 +473,8 @@ const BATCH_STAGE_LABELS: Record<string, string> = {
 }
 
 function openBatchModal() {
-  if (selectedOutlineChapters.value.length === 0) return
+  if (roleOrdinaryMutationBlocked.value) return
+  if (firstCaseNativeOutline.value || selectedOutlineChapters.value.length === 0) return
   const first = selectedOutlineChapters.value[0].number
   const planned = selectedOutlineChapters.value.find((c) => c.status === 0)
   const start = planned ? planned.number : first
@@ -516,6 +528,8 @@ function stopBatchPolling() {
 }
 
 async function submitBatch() {
+  if (roleOrdinaryMutationBlocked.value) return
+  if (firstCaseNativeOutline.value) return
   if (batchSize.value <= 0) {
     toast.error('请填写有效的章节范围')
     return
@@ -661,10 +675,15 @@ async function confirmOutlineDelete() {
 // ── 编辑模式（批量章节删除 + AI 调整） ────────────────────
 const editMode = ref(false)
 const selectedChapterIds = ref<Set<string>>(new Set())
+watch(roleOrdinaryMutationBlocked, blocked => {
+  if (blocked) { editMode.value = false; selectedChapterIds.value = new Set() }
+}, { flush: 'sync' })
+
 const batchChapterDeleteLoading = ref(false)
 const batchChapterDeleteConfirmVisible = ref(false)
 
 function toggleEditMode() {
+  if (roleOrdinaryMutationBlocked.value) return
   editMode.value = !editMode.value
   if (!editMode.value) selectedChapterIds.value = new Set()
 }
@@ -689,6 +708,7 @@ function toggleSelectAll() {
 }
 
 async function confirmBatchChapterDelete() {
+  if (roleOrdinaryMutationBlocked.value) return
   if (selectedChapterIds.value.size === 0) return
   batchChapterDeleteLoading.value = true
   try {
@@ -725,6 +745,7 @@ const lastModeOutline = computed(() =>
 )
 
 function openChainPlanModal() {
+  if (roleOrdinaryMutationBlocked.value) return
   chainPlanForm.goal = ''
   chainPlanForm.chapterCount = '15'
   loadContextStats()
@@ -732,6 +753,7 @@ function openChainPlanModal() {
 }
 
 async function submitChainPlan() {
+  if (roleOrdinaryMutationBlocked.value) return
   if (!chainPlanForm.goal.trim()) return
   chainPlanLoading.value = true
   try {
@@ -770,12 +792,14 @@ const adjustForm = reactive({
 const adjustLoading = ref(false)
 
 function openAdjustModal() {
+  if (roleOrdinaryMutationBlocked.value) return
   adjustForm.instruction = ''
   adjustForm.targetCount = ''
   adjustModalOpen.value = true
 }
 
 async function submitAdjust() {
+  if (roleOrdinaryMutationBlocked.value) return
   if (!adjustForm.instruction.trim()) return
   if (selectedChapterIds.value.size === 0) return
   adjustLoading.value = true
@@ -817,6 +841,7 @@ watch(latestEvent, async (e) => {
 // 批量补充章节计划字段
 const isEnrichingPlan = ref(false)
 async function handleEnrichChapterPlans() {
+  if (roleOrdinaryMutationBlocked.value) return
   if (!selectedOutlineId.value || isEnrichingPlan.value) return
   isEnrichingPlan.value = true
   try {
@@ -871,6 +896,7 @@ async function handleEnrichChapterPlans() {
           </button>
         </button>
         <button
+          v-if="!firstCaseNativeOutline && !roleProtectedOutline"
           type="button"
           class="batch-tab batch-tab--add"
           @click="openOutlineModal(selectedMode)"
@@ -889,7 +915,7 @@ async function handleEnrichChapterPlans() {
           导出章节
         </AppButton>
         <AppButton
-          v-if="chapters.length > 0"
+          v-if="chapters.length > 0 && !roleOrdinaryMutationBlocked"
           variant="ghost"
           size="sm"
           :loading="reorderLoading"
@@ -900,7 +926,7 @@ async function handleEnrichChapterPlans() {
           重排编号
         </AppButton>
         <AppButton
-          v-if="chapters.length > 0"
+          v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && chapters.length > 0"
           variant="ghost"
           size="sm"
           :disabled="isBatchRunning"
@@ -911,7 +937,7 @@ async function handleEnrichChapterPlans() {
           批量生成草稿
         </AppButton>
         <AppButton
-          v-if="hasSelectedOutline"
+          v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && hasSelectedOutline"
           variant="ghost"
           size="sm"
           :title="planActionTitle"
@@ -921,7 +947,7 @@ async function handleEnrichChapterPlans() {
           {{ planActionLabel }}
         </AppButton>
         <AppButton
-          v-if="modeOutlines.length > 0"
+          v-if="!roleOrdinaryMutationBlocked && modeOutlines.length > 0"
           variant="ghost"
           size="sm"
           title="AI 分析当前模式已有大纲，辅助规划下一段故事"
@@ -931,7 +957,7 @@ async function handleEnrichChapterPlans() {
           AI 续规建议
         </AppButton>
         <AppButton
-          v-if="hasSelectedOutline && chapters.length > 0"
+          v-if="!roleOrdinaryMutationBlocked && hasSelectedOutline && chapters.length > 0"
           variant="ghost"
           size="sm"
           :disabled="isEnrichingPlan"
@@ -942,7 +968,7 @@ async function handleEnrichChapterPlans() {
           {{ isEnrichingPlan ? '提交中…' : '补充章节计划' }}
         </AppButton>
         <AppButton
-          v-if="hasSelectedOutline"
+          v-if="hasSelectedOutline && !roleOrdinaryMutationBlocked"
           variant="secondary"
           size="sm"
           title="通过多轮对话梳理创作方向，再确认生成大纲"
@@ -952,7 +978,8 @@ async function handleEnrichChapterPlans() {
           创作引导
         </AppButton>
         <AppButton
-          :disabled="!hasSelectedOutline"
+          v-if="!roleProtectedOutline"
+          :disabled="!hasSelectedOutline || roleOrdinaryMutationBlocked"
           :title="hasSelectedOutline ? undefined : '请先新建或选择大纲'"
           @click="openCreate"
         >
@@ -960,6 +987,7 @@ async function handleEnrichChapterPlans() {
           添加章节
         </AppButton>
         <AppButton
+          v-if="!roleOrdinaryMutationBlocked"
           :variant="editMode ? 'primary' : 'ghost'"
           size="sm"
           @click="toggleEditMode"
@@ -970,6 +998,7 @@ async function handleEnrichChapterPlans() {
       </div>
     </div>
 
+    <p v-if="roleProtectedOutline" role="status">角色 ID 章节按已采用前章逐章放置；请进入前章页面核对原任务及定稿，不使用普通添加或批量生成。</p>
     <!-- 当前批次概览 -->
     <div v-if="selectedOutline" class="batch-info" :class="{ 'batch-info--editing': summaryEditing }">
       <div class="batch-info__left">
@@ -1140,7 +1169,7 @@ async function handleEnrichChapterPlans() {
     </div>
 
     <!-- 编辑模式工具栏 -->
-    <div v-if="editMode && chapters.length > 0" class="edit-toolbar">
+    <div v-if="editMode && !roleOrdinaryMutationBlocked && chapters.length > 0" class="edit-toolbar">
       <label class="edit-toolbar__select-all">
         <input
           type="checkbox"
@@ -1186,16 +1215,16 @@ async function handleEnrichChapterPlans() {
       v-else-if="!chapters.length"
       icon="i-lucide-book-text"
       :title="selectedOutline ? '当前大纲暂无章节' : '开始规划你的故事'"
-      :description="selectedOutline ? '点击「AI 规划章节」生成首批章节，或手动添加' : '点击「规划大纲」新建大纲，可选择是否立即让 AI 生成章节计划'"
+      :description="firstCaseNativeOutline ? '按批准章序手动添加空白章节；不要使用普通 AI 规划创建材料。' : selectedOutline ? '点击「AI 规划章节」生成首批章节，或手动添加' : '点击「规划大纲」新建大纲，可选择是否立即让 AI 生成章节计划'"
     >
       <template #action>
         <div class="empty-actions">
-          <AppButton v-if="!selectedOutline" @click="openOutlineModal(selectedMode)">
+          <AppButton v-if="!firstCaseNativeOutline && !selectedOutline" @click="openOutlineModal(selectedMode)">
             <i class="i-lucide-sparkles" />
             规划大纲
           </AppButton>
-          <template v-else>
-            <AppButton @click="openPlanModal">
+          <template v-else-if="selectedOutline">
+            <AppButton v-if="!firstCaseNativeOutline" @click="openPlanModal">
               <i class="i-lucide-sparkles" />
               {{ planActionLabel }}
             </AppButton>
@@ -1232,7 +1261,7 @@ async function handleEnrichChapterPlans() {
           {{ STATUS_LABELS[chapter.status] }}
         </AppBadge>
         <button
-          v-if="!editMode"
+          v-if="!editMode && !roleOrdinaryMutationBlocked"
           class="row-delete-btn"
           title="删除章节"
           @click.stop="openDelete(chapter)"
@@ -1352,7 +1381,7 @@ async function handleEnrichChapterPlans() {
     />
 
     <!-- A3 批量生成草稿 Modal -->
-    <AppModal v-model="batchModalOpen" title="批量生成章节草稿" width="480px">
+    <AppModal v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked" v-model="batchModalOpen" title="批量生成章节草稿" width="480px">
       <div class="batch-form">
         <div class="batch-section">
           <label class="batch-label">章节范围</label>

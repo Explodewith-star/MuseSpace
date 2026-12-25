@@ -160,7 +160,7 @@ public sealed class ApprovedBlankFirstChapter
             (!IsOriginalDraftTrial || o.PreviousOutlineId == null), ct);
         return outline && await db.Chapters.AsNoTracking().AnyAsync(c => c.Id == ChapterId &&
             c.StoryProjectId == ProjectId && c.StoryOutlineId == OutlineId &&
-            c.Number == 1 && c.Version == ChapterVersion &&
+            c.Number == 1 && c.Version == ChapterVersion && c.IdentityPolicyJson == null && !c.IdentityPolicyStale &&
             (!IsOriginalDraftTrial || c.Status == ChapterStatus.Planned &&
                 (c.DraftText == null || c.DraftText == "") && (c.FinalText == null || c.FinalText == "") &&
                 (c.DraftSummary == null || c.DraftSummary == "")), ct);

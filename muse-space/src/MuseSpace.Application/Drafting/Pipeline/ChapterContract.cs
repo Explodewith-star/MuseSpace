@@ -19,10 +19,13 @@ public sealed record ChapterContract
 
     // ── 必须完成的内容 ──
     public string? SceneGoal { get; init; }
+    public ChapterIdentityPolicy? IdentityPolicy { get; init; }
     public string? Conflict { get; init; }
     public string? EmotionCurve { get; init; }
     public IReadOnlyList<string> MustIncludePoints { get; init; } = [];
     public string? PlanSummary { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ApprovedStyleRules { get; init; }
 
     // ── 角色约束 ──
     public IReadOnlyList<Guid> RequiredCharacterIds { get; init; } = [];
@@ -61,7 +64,12 @@ public sealed record ChapterContract
     public const string ApprovedCh2Predecessor = "ApprovedCh2Predecessor";
     public string? ContinuitySourcePolicy { get; init; }
     public ChapterContinuationSource? ContinuationSource { get; init; }
+    // Null for legacy generation. An explicit empty array is the verified no-predecessor case.
+    public SelectedPredecessorPin[]? SelectedPredecessors { get; init; }
 }
 
 public sealed record ChapterContinuationSource(
     Guid ChapterId, Guid OutlineId, int Number, string? Title, bool IsFinal, string TextHash);
+
+public sealed record SelectedPredecessorPin(Guid ChapterId, Guid OutlineId, int Number, Guid TaskId,
+    uint Version, string FinalSha256, string SummarySha256);

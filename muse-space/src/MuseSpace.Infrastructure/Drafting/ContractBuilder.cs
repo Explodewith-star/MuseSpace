@@ -52,7 +52,8 @@ public static class ContractBuilder
             SceneGoal = chapter.Goal,
             Conflict = chapter.Conflict,
             EmotionCurve = chapter.EmotionCurve,
-            MustIncludePoints = chapter.MustIncludePoints?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList() ?? [],
+            IdentityPolicy = ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson),
+            MustIncludePoints = (chapter.MustIncludePoints?.Where(p => !string.IsNullOrWhiteSpace(p)) ?? Enumerable.Empty<string>()).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredActions ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredIdentityChecks() ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredRoleActionChecks() ?? []).ToList(),
             PlanSummary = chapter.Summary,
 
             RequiredCharacterIds = chapter.KeyCharacterIds ?? [],

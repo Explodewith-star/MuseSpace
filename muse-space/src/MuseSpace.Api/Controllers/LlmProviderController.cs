@@ -93,6 +93,12 @@ public class LlmProviderController : ControllerBase
     [HttpGet]
     public ActionResult<ApiResponse<LlmProviderStatusResponse>> Get()
     {
+        if (MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadScope() is { } local)
+        {
+            if (CurrentUserId != local.Owner || !User.IsInRole("User")) return Forbid();
+            return Ok(ApiResponse<LlmProviderStatusResponse>.Ok(
+                new LlmProviderStatusResponse(LlmProviderType.DotCloud, "本机云端子代理（调用用量未计量）", [])));
+        }
         // 非管理员持有 Venice 偏好时（理论上不应发生，作为防御层）回落到 DeepSeek
         if (_selector.Active == LlmProviderType.Venice && !IsAdminRequest)
         {
@@ -116,6 +122,7 @@ public class LlmProviderController : ControllerBase
             return BadRequest(ApiResponse<LlmProviderStatusResponse>.Fail(
                 $"未知渠道 '{request.Provider}'，可选值：OpenRouter, DeepSeek, Venice"));
 
+        if (provider == LlmProviderType.DotCloud) return Forbid();
         if (provider == LlmProviderType.Venice && !IsAdminRequest)
             return Forbid();
 

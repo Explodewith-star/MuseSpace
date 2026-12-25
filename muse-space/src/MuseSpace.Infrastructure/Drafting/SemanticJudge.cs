@@ -42,11 +42,19 @@ public sealed partial class SemanticJudge
     {
         var systemPrompt = BuildJudgeSystemPrompt();
         var userPrompt = BuildJudgeUserPrompt(contract, draftText, reviewContext);
+        // Scope of this V5 judge: no predecessor text is authorized here; independent selected-source
+        // phase retains its strict cross-chapter proof. Keep every score and blocker unchanged.
+        if(contract.ApprovedStyleRules is not null&&contract.ContinuitySourcePolicy==NativeFirstCaseApproval.Policy&&contract.ChapterNumber>=2)
+        {
+            const string localContinuity="本轮 continuity 仍按原评分与门槛，评价给定本章章卡及原稿内部时间、地点、人物、动作因果和场景转接。前章定稿不在本轮资料范围，不可假装读过或自动打满分；未提供的前章事实由独立承接证据相位验证，本轮仍严格举出本章内部连续性证据与问题。";
+            systemPrompt+="\n\n"+localContinuity;
+            userPrompt+="\n\n"+localContinuity;
+        }
         // Local to this exact draft and this invocation. Never carry review state across repairs.
         string? original = null;
         var first = await JudgeAttemptAsync(contract, draftText, systemPrompt, userPrompt, draftContext, 1, ct,
             capture: raw => original = raw);
-        if (!first.ReviewUnavailable) return first;
+        if (!first.ReviewUnavailable || contract.IdentityPolicy?.Version==2) return first; // one-shot prototype never reissues a semantic phase
 
         var unresolved = first.MustIncludeChecks
             .Where(p => p.Met is null || (p.Met == true && !p.EvidenceFound))
@@ -113,10 +121,20 @@ public sealed partial class SemanticJudge
         ValidationVerdict verdict;
         try
         {
+        using var phase = MuseSpace.Infrastructure.Llm.LocalDotPhases.Stage("SemanticJudge");
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
+            if(contract.IdentityPolicy is {Version:2} &&
+                LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber))
+            {
+                if(draftContext?.Trace is not { } trace||draftContext.SaveTraceAsync is null||result.Content is not {Length:>0 and <=400000})
+                    throw new LocalDotHoldException();
+                trace.RoleSemanticReply=result.Content;trace.RoleSemanticReplySha256=ChapterIdentityPolicy.SHA(result.Content);
+                await draftContext.SaveTraceAsync(ct);
+            }
             capture?.Invoke(result.Content);
             verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved);
         }
+        catch (Llm.LocalDotHoldException) { throw; }
         catch (Llm.ProtectedBlankPhysicalHoldException)
         {
             if (reviews is not null)
@@ -233,8 +251,22 @@ public sealed partial class SemanticJudge
             $"- 场景目标: {contract.SceneGoal}",
         };
 
+        if (contract.IdentityPolicy is { } identity)
+        {
+            parts.Add("## 本章作者已确认身份与动作边界");
+            parts.Add(MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.Serialize(identity));
+            parts.Add("独立从正文核角色本人及动作主体：地名、店名、标题、摘要中的相同字不代表角色本人出现。批准别名可识别同一人，非歧义代词可延续此前识别，不因 optional 未登场扣分。错误身份、混淆或明确禁名在 character_fidelity 给低于0.6并以原文举证；required 的身份与动作按对应必中要点核验。deferredOrOptionalActions 未执行不扣分，不把未来动作当当前必需。不要从自由文猜身份。");
+        }
+        if(contract.IdentityPolicy is { Version:2 })
+            parts.Add("角色ID协议仅保证授权称谓原字；必须根据确定性渲染后的正文核对每一角色身份及 roleActions 的 actorId 对应真实动作主体、动作时序。标记/人物同名、模型自报、索引或摘要不等于原文证据。optional/deferred 的 roleActions 不要求发生。自由叙事中未批准人物或替代身份仍需识别和举证。");
         if (!string.IsNullOrWhiteSpace(contract.PlanSummary))
             parts.Add($"- 章纲概要: {contract.PlanSummary}");
+        if(contract.ApprovedStyleRules is { } approvedStyles)
+        {
+            if(contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy)throw new LocalDotHoldException();
+            if(contract.ChapterNumber>=2){if(string.IsNullOrWhiteSpace(contract.ChapterTitle)||!string.IsNullOrWhiteSpace(reviewContext))throw new LocalDotHoldException();parts.Add("## 作者明确批准的本章标题\n"+contract.ChapterTitle);}
+            parts.Add(PreparedRoleSourceGrant.FormatStyles(approvedStyles));
+        }
         if (contract.MustIncludePoints.Count > 0)
         {
             parts.Add("## 必中要点（按编号逐项核对）");
@@ -262,6 +294,14 @@ public sealed partial class SemanticJudge
                 仅据本轮草稿作答。缺少明确证据时用 uncertain。此项独立核对，不改变原评分规则。
                 """);
         parts.AddRange(EvidenceInstructions(contract.MustIncludePoints));
+        if (contract.IdentityPolicy is { Version:2 })
+        {
+            // Prefix is product-owned and binds the exact full body suffix. The actor
+            // selects a source range, not a manually retyped quote. Old product gates
+            // independently re-check the final original quote in the response.
+            parts.Insert(0, $"muse-evidence-source-v1 utf16={draftText.Length} sha256={ChapterIdentityPolicy.SHA(draftText)}");
+            parts.Add("【本轮原始引证交付】实际 Dot actor 使用共享 muse_actor_response 的冻结原文切片（编号及 UTF-16 坐标）构造每条引文。必须自己决定语义和相关范围，不得近义改写、补字、拼接非连续原文或事后修正；最终按原 JSON 协议仅提交一次。");
+        }
         parts.Add("\n## 草稿全文");
         parts.Add(draftText);
         return string.Join("\n", parts);
@@ -346,6 +386,10 @@ public sealed partial class SemanticJudge
             else yield return $"{label} · 未核验，缺少可唯一定位且包含角色名的明确判断";
         }
     }
+
+    internal static bool VerifyRoleRaw(string raw, ChapterContract contract,string text)
+        => new SemanticJudge(null!,Microsoft.Extensions.Logging.Abstractions.NullLogger<SemanticJudge>.Instance)
+            .ParseVerdict(raw,contract,text,null,null).Passed;
 
     private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText,
         string? original, int[]? unresolved)

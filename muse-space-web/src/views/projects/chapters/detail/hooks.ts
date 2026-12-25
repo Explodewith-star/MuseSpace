@@ -8,6 +8,8 @@ import {
   getChapterDraftTask,
   type ChapterDraftTask,
   adoptChapterDraft,
+  adoptManagedChapterDraft,
+  placeNextRoleChapter,
   reviseDraft,
   type AdoptDraftResponse,
   type GenerateChapterDraftRequest,
@@ -18,9 +20,15 @@ import { getStoryOutline } from '@/api/outlines'
 import { getChapterChecks } from '@/api/suggestions'
 import { useToast } from '@/composables/useToast'
 import { useAgentProgress } from '@/composables/useAgentProgress'
+import { useAuthStore } from '@/store/modules/auth'
+import { useProjectStore } from '@/store/modules/project'
+import { identityEditable, identityUpdate, isIdentityReceipt, roleIdentityPrototypeEligible, type IdentityScope } from './chapterIdentityPolicy'
+import { submitManagedAdoptionOnce } from './managedAdoptionLatch'
+import { nativeRoleEvidenceEnabled, nativeIdentityConfirmed, roleContinuationEnabled, roleAdoptionPin, rolePlacementPin, rolePlacementMaterial, sameRolePin, validRoleGuid, type RolePlacementMaterial } from './roleContinuation'
 import type {
   AgentSuggestionResponse,
   ChapterResponse,
+  ChapterIdentityPolicy,
   CharacterResponse,
   StoryOutlineResponse,
   UpdateChapterRequest,
@@ -66,6 +74,8 @@ export function initChapterDetailState() {
   const route = useRoute()
   const toast = useToast()
   const agentProgress = useAgentProgress()
+  const adoptionAuth = useAuthStore()
+  const adoptionProjects = useProjectStore()
 
   const projectId = computed(() => route.params.id as string)
   const chapterId = computed(() => route.params.chapterId as string)
@@ -100,8 +110,27 @@ export function initChapterDetailState() {
   const draftSubmitting = ref(false)
   const draftTask = ref<ChapterDraftTask | null>(null)
   const draftStatusError = ref(false)
+  const draftStatusKnown = ref(false)
+  const rolePrototype = computed(() => chapter.value?.identityPolicy?.version === 2)
+  const roleContinuation = computed(() => roleContinuationEnabled(chapter.value))
   const draftActive = computed(() => draftTask.value?.status === 'Pending' || draftTask.value?.status === 'Running')
   const generateDraftLoading = computed(() => draftSubmitting.value || draftActive.value)
+  const privateSubmitLatched = ref(false)
+  const singleAttemptRequired = computed(() => !!chapter.value?.privateSingleSubmit || rolePrototype.value)
+  const rolePrototypeLocked = computed(() => rolePrototype.value && (!chapter.value ||
+    !identityEditable(chapter.value) || !!draftTask.value || draftSubmitting.value || privateSubmitLatched.value ||
+    !chapterReadFresh.value || !draftStatusKnown.value || draftStatusError.value))
+  // An author configuration allowance alone is not an approved runtime writer scope.
+  const rolePrototypeGenerationBlocked = computed(() => rolePrototype.value &&
+    (rolePrototypeLocked.value || chapter.value?.privateSingleSubmit !== true))
+  function privateSubmitKey() {
+    return `musespace.private.chapter.once.${projectId.value}.${chapterId.value}`
+  }
+  watch(() => [singleAttemptRequired.value, projectId.value, chapterId.value], () => {
+    try { privateSubmitLatched.value = singleAttemptRequired.value && !!localStorage.getItem(privateSubmitKey()) }
+    catch { privateSubmitLatched.value = singleAttemptRequired.value }
+  }, { immediate: true })
+
   const goalMissing = computed(() => !chapter.value?.goal?.trim())
   let draftStatusVersion = 0
   let generationRequestId: string | undefined
@@ -117,6 +146,161 @@ export function initChapterDetailState() {
   const adoptDraftLoading = ref(false)
   const adoptDraftConfirmVisible = ref(false)
   const adoptDraftConfirmInfo = ref<AdoptDraftResponse | null>(null)
+  let adoptScopeEpoch = 0
+  watch([projectId, chapterId, () => adoptionAuth.user?.id, () => adoptionAuth.token], () => {
+    ++adoptScopeEpoch
+    adoptDraftLoading.value = false
+    adoptDraftConfirmVisible.value = false
+    adoptDraftConfirmInfo.value = null
+  }, { flush: 'sync' })
+
+  let identityScopeEpoch = 0
+  const identityScopeVersion = ref(0)
+  watch([projectId, chapterId, () => route.fullPath, () => adoptionAuth.user?.id, () => adoptionAuth.token,
+    () => adoptionProjects.current?.id, () => adoptionProjects.current?.userId], () => {
+    ++identityScopeEpoch
+    identityScopeVersion.value = identityScopeEpoch
+  }, { flush: 'sync' })
+  let identityReadOwner: string | undefined
+  let identityReadToken: string | null | undefined
+
+  function readIdentityScope(): IdentityScope | undefined {
+    const ownerId = adoptionAuth.user?.id
+    const record = chapter.value
+    const version = record?.adoptionVersion
+    if (!ownerId || !adoptionAuth.isTokenValid() || adoptionAuth.user?.role !== 'User' ||
+      adoptionProjects.current?.id !== projectId.value || adoptionProjects.current?.userId !== ownerId ||
+      identityReadOwner !== ownerId || identityReadToken !== adoptionAuth.token ||
+      !chapterReadFresh.value || !record || record.id !== chapterId.value ||
+      record.storyProjectId !== projectId.value || version == null || !Number.isInteger(version) ||
+      version < 0 || version > 0xffffffff) return undefined
+    return { ownerId, projectId: projectId.value, chapterId: chapterId.value,
+      chapterVersion: version, epoch: identityScopeVersion.value }
+  }
+
+  const roleCanAdopt = computed(() => draftStatusKnown.value && !draftStatusError.value && !!readIdentityScope() &&
+    !saving.value && !editingSection.value && !!roleAdoptionPin(chapter.value, draftTask.value))
+  const rolePlaceBusy = ref(false)
+  const rolePlaceMessage = ref('')
+  const rolePlaceForm = reactive<RolePlacementMaterial>({ title: '', goal: '', summary: '' })
+  const rolePlaceVisible = ref(false)
+  const currentRolePlacePin = computed(() => !!readIdentityScope() && !saving.value && !editingSection.value &&
+    !adoptDraftLoading.value && !generateDraftLoading.value ? rolePlacementPin(chapter.value) : undefined)
+  const roleCanPlaceNext = computed(() => !!currentRolePlacePin.value && !rolePlaceBusy.value)
+  const roleNextChapterId = computed(() => {
+    const current = chapter.value
+    return current && roleContinuation.value && !!readIdentityScope() && current.managedPublicationState === 'published' &&
+      validRoleGuid(current.roleSelectionId) && validRoleGuid(current.roleContinuationNextChapterId)
+      ? current.roleContinuationNextChapterId : undefined
+  })
+  let placementScope: { scope: IdentityScope; pin: NonNullable<ReturnType<typeof rolePlacementPin>>; token: string } | undefined
+  watch([projectId, chapterId, () => adoptionAuth.user?.id, () => adoptionAuth.token], () => {
+    placementScope = undefined
+    rolePlaceVisible.value = false
+    rolePlaceBusy.value = false
+    rolePlaceMessage.value = ''
+  }, { flush: 'sync' })
+
+  function openRolePlacement() {
+    const scope = readIdentityScope(), pin = currentRolePlacePin.value, token = adoptionAuth.token
+    if (!scope || !pin || !token || !roleCanPlaceNext.value) return
+    placementScope = { scope, pin, token }
+    Object.assign(rolePlaceForm, { title: '', goal: '', summary: '' })
+    rolePlaceMessage.value = ''
+    rolePlaceVisible.value = true
+  }
+
+  async function submitRolePlacement(): Promise<string | undefined> {
+    const expected = placementScope, material = rolePlacementMaterial(rolePlaceForm), currentChapter = chapter.value
+    if (!expected || !material || !currentChapter || !rolePlaceVisible.value || rolePlaceBusy.value) {
+      rolePlaceMessage.value = '请填写明确的下一章标题、目标和概要。'
+      return undefined
+    }
+    const { scope, pin, token } = expected
+    const epoch = adoptScopeEpoch, readEpoch = loadVersion
+    const sameScope = () => epoch === adoptScopeEpoch && projectId.value === scope.projectId &&
+      chapterId.value === scope.chapterId && adoptionAuth.user?.id === scope.ownerId &&
+      adoptionAuth.token === token
+    const stillCurrent = () => sameScope() && readEpoch === loadVersion && !!readIdentityScope() &&
+      readIdentityScope()!.epoch === scope.epoch && sameRolePin(currentRolePlacePin.value, pin)
+    if (!stillCurrent()) { rolePlaceMessage.value = '前章已变化，请刷新核对已选定稿后再操作。'; return undefined }
+    rolePlaceBusy.value = true
+    rolePlaceMessage.value = ''
+    const key = `musespace-role-place:${scope.ownerId}:${scope.projectId}:${scope.chapterId}:${pin.expectedSelectionId}`
+    try {
+      if (!navigator.locks) throw Error('cannot verify one-attempt placement')
+      const response = await submitManagedAdoptionOnce(key, (name, body) => navigator.locks.request(name, body),
+        localStorage, stillCurrent, () => placeNextRoleChapter(scope.projectId, scope.chapterId, token, { ...pin, ...material }))
+      if (!sameScope() || readEpoch !== loadVersion) return undefined
+      if (!validRoleGuid(response.id) || response.id === currentChapter.id ||
+        response.storyProjectId !== scope.projectId || response.storyOutlineId !== currentChapter.storyOutlineId ||
+        response.number !== currentChapter.number + 1 || !roleContinuationEnabled(response) ||
+        (response.firstCaseNativeDraft === true) !== (currentChapter.firstCaseNativeDraft === true) ||
+        response.status !== 0 || !!response.draftText || !!response.finalText || !!response.lastDraftTaskId) throw Error('placement unconfirmed')
+      const readback = await getChapter(scope.projectId, response.id)
+      if (!sameScope() || readEpoch !== loadVersion) return undefined
+      if (readback.id !== response.id || readback.storyProjectId !== scope.projectId ||
+        readback.storyOutlineId !== currentChapter.storyOutlineId || readback.number !== response.number ||
+        !roleContinuationEnabled(readback) ||
+        (readback.firstCaseNativeDraft === true) !== (currentChapter.firstCaseNativeDraft === true) ||
+        readback.title !== material.title || readback.goal !== material.goal ||
+        readback.summary !== material.summary || readback.status !== 0 || !!readback.draftText ||
+        !!readback.finalText || !!readback.lastDraftTaskId) throw Error('placement readback unconfirmed')
+      await load()
+      if (!sameScope() || !chapterReadFresh.value) return undefined
+      // Require authoritative parent readback rather than accepting an arbitrary same-number row.
+      if (roleNextChapterId.value !== readback.id) throw Error('placement parent readback unconfirmed')
+      rolePlaceVisible.value = false
+      placementScope = undefined
+      toast.success('下一章已放置；请核对继承的角色 ID 并确认本章动作，生成不会自动启动。')
+      return readback.id
+    } catch {
+      if (sameScope()) {
+        await load().catch(() => undefined)
+        if (sameScope()) {
+          rolePlaceVisible.value = false
+          rolePlaceMessage.value = '放置结果待核，请只读取原已选前章与服务器返回的下一章；不会重复提交。'
+          placementScope = undefined
+        }
+      }
+      return undefined
+    } finally {
+      if (sameScope()) rolePlaceBusy.value = false
+    }
+  }
+
+  async function saveIdentityPolicy(expected: IdentityScope, policy: ChapterIdentityPolicy): Promise<boolean> {
+    if (saving.value || editingSection.value || !chapter.value || !identityEditable(chapter.value) ||
+      draftTask.value || draftSubmitting.value || privateSubmitLatched.value ||
+      (policy.version === 2 && (!roleIdentityPrototypeEligible(chapter.value) || !draftStatusKnown.value || draftStatusError.value)) ||
+      (chapter.value.identityPolicy?.version === 2 && policy.version !== 2) ||
+      (nativeRoleEvidenceEnabled(chapter.value) && policy.version !== 2)) return false
+    const payload = identityUpdate(expected, readIdentityScope(), policy)
+    if (!payload) return false
+    const current = () => identityScopeEpoch === expected.epoch && adoptionAuth.user?.id === expected.ownerId &&
+      projectId.value === expected.projectId && chapterId.value === expected.chapterId
+    saving.value = true
+    try {
+      const updated = await updateChapter(expected.projectId, expected.chapterId, payload)
+      if (!current()) return false
+      if (!isIdentityReceipt(updated, expected, policy)) {
+        await load()
+        return false
+      }
+      // Confirm the server's persisted canonical policy and fresh xmin with an ordinary chapter GET.
+      await load()
+      if (!current()) return false
+      if (!chapterReadFresh.value || !chapter.value || chapter.value.adoptionVersion !== updated.adoptionVersion ||
+        chapter.value.identityPolicySha256 !== updated.identityPolicySha256 ||
+        !isIdentityReceipt(chapter.value, expected, policy)) return false
+      return true
+    } catch {
+      if (current()) await load()
+      return false
+    } finally {
+      saving.value = false
+    }
+  }
 
   // 本地编辑表单
   const metaForm = reactive({ title: '', goal: '', summary: '', status: 0 })
@@ -144,6 +328,8 @@ export function initChapterDetailState() {
     chapterReadFresh.value = false
     const pid = projectId.value
     const cid = chapterId.value
+    const ownerAtRead = adoptionAuth.user?.id
+    const tokenAtRead = adoptionAuth.token
     chapterLoadError.value = false
     if (!chapter.value) loading.value = true
     let chapterData: ChapterResponse
@@ -194,11 +380,19 @@ export function initChapterDetailState() {
       .catch(() => { if (version === loadVersion) checksFailed.value = true })
 
     if (version === loadVersion && pid === projectId.value && cid === chapterId.value &&
-      chapterData.storyProjectId === pid && chapterData.id === cid) chapterReadFresh.value = true
+      chapterData.storyProjectId === pid && chapterData.id === cid &&
+      ownerAtRead === adoptionAuth.user?.id && tokenAtRead === adoptionAuth.token) {
+      identityReadOwner = ownerAtRead
+      identityReadToken = tokenAtRead
+      chapterReadFresh.value = true
+    }
   }
 
   function startEdit(section: EditableSection) {
     if (!chapter.value || saving.value) return
+    if (chapter.value.firstCaseNativeDraft && (section === 'draft' || section === 'final')) return
+    if (nativeRoleEvidenceEnabled(chapter.value)) return
+    if (rolePrototype.value && (section !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value) {
       toast.error('请先保存或取消当前编辑。')
       return
@@ -257,16 +451,19 @@ export function initChapterDetailState() {
 
   async function saveEdit() {
     if (!chapter.value || !editingSection.value || saving.value) return
+    if (chapter.value.firstCaseNativeDraft && (editingSection.value === 'draft' || editingSection.value === 'final')) return
+    if (rolePrototype.value && (editingSection.value !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value === 'plan' && !addPlanPoint()) return
     const pid = projectId.value
     const cid = chapterId.value
+    const isPrototypeMeta = rolePrototype.value && editingSection.value === 'meta'
     saving.value = true
     const payload: UpdateChapterRequest = {}
     if (editingSection.value === 'meta') {
       payload.title = metaForm.title || undefined
       payload.goal = metaForm.goal || undefined
       payload.summary = metaForm.summary || undefined
-      payload.status = metaForm.status
+      if (!chapter.value.firstCaseNativeDraft && !rolePrototype.value) payload.status = metaForm.status
     } else if (editingSection.value === 'plan') {
       payload.conflict = planForm.conflict
       payload.emotionCurve = planForm.emotionCurve
@@ -283,6 +480,7 @@ export function initChapterDetailState() {
       if (pid !== projectId.value || cid !== chapterId.value) return
       chapter.value = updated
       editingSection.value = null
+      if (isPrototypeMeta) await load() // Fresh GET also refreshes the scoped, default-off configuration allowance.
       toast.success('保存成功')
     } catch {
       // handled
@@ -293,7 +491,7 @@ export function initChapterDetailState() {
 
   // ── 自动规划 ────────────────────────────────────────────────
   async function triggerAutoPlan() {
-    if (autoPlanLoading.value) return
+    if (chapter.value?.firstCaseNativeDraft || rolePrototype.value || autoPlanLoading.value) return
     autoPlanLoading.value = true
     try {
       await autoPlanChapter(projectId.value, chapterId.value)
@@ -313,12 +511,14 @@ export function initChapterDetailState() {
       const previous = draftTask.value
       draftTask.value = task
       draftStatusError.value = false
+      draftStatusKnown.value = true
       if (task?.status === 'Completed' && previous && (previous.id !== task.id || previous.status !== 'Completed'
           || (previous.postProcessingPending && !task.postProcessingPending)))
         void load()
     } catch {
       if (version !== draftStatusVersion) return
       draftStatusError.value = true
+      draftStatusKnown.value = false
     } finally {
       if (version === draftStatusVersion && (draftActive.value || draftTask.value?.postProcessingPending || draftStatusError.value)) {
         generateDraftTimer = setTimeout(() => void refreshDraftTask(taskId ?? draftTask.value?.id),
@@ -359,7 +559,8 @@ export function initChapterDetailState() {
   }
 
   async function triggerGenerateDraft() {
-    if (originalDraftReceiptState.value || generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
+    if (saving.value || chapter.value?.identityPolicyStale === true || chapter.value?.firstCaseNativeDraft || chapter.value?.privateRecoveryParentTaskId || originalDraftReceiptState.value || generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
+    if (rolePrototype.value && (rolePrototypeGenerationBlocked.value || !readIdentityScope() || chapter.value?.identityPolicyStale !== false || !chapter.value?.identityPolicySha256)) return
     if (goalMissing.value) {
       startEdit('meta')
       toast.error('请先填写并保存本章目标。')
@@ -367,7 +568,7 @@ export function initChapterDetailState() {
     }
     const pid = projectId.value
     const cid = chapterId.value
-    const bounds = disclosures.value.map(({ actor, knowledge, expression, readerLimit }) => ({
+    const bounds = (rolePrototype.value ? [] : disclosures.value).map(({ actor, knowledge, expression, readerLimit }) => ({
       actor: actor.trim(), knowledge: knowledge.trim(), expression: expression.trim(), readerLimit: readerLimit.trim(),
     }))
     if (bounds.some(row => !row.actor || row.actor.length > 80 ||
@@ -380,13 +581,27 @@ export function initChapterDetailState() {
     try {
       const payload: GenerateChapterDraftRequest = { requestId: generationRequestId }
       if (bounds.length) payload.disclosures = bounds
-      const referenceText = referenceForm.text.trim()
+      const referenceText = rolePrototype.value ? '' : referenceForm.text.trim()
       if (referenceText) {
         payload.referenceText = referenceText
         payload.referenceFocus = referenceForm.focus
         payload.referenceStrength = referenceForm.strength
       }
-      const submitted = await generateChapterDraft(pid, cid, payload)
+      let submitted: Awaited<ReturnType<typeof generateChapterDraft>>
+      if (singleAttemptRequired.value) {
+        const lockApi = navigator.locks
+        if (!lockApi) { privateSubmitLatched.value = true; toast.error('不能确认安全提交，仅查询原任务。'); return }
+        const lock = privateSubmitKey()
+        const reply = await lockApi.request(lock, async () => {
+          if (localStorage.getItem(lock)) return null
+          localStorage.setItem(lock, payload.requestId!)
+          if (localStorage.getItem(lock) !== payload.requestId) throw new Error('single submit marker not confirmed')
+          privateSubmitLatched.value = true
+          return generateChapterDraft(pid, cid, { requestId: payload.requestId })
+        })
+        if (!reply) { privateSubmitLatched.value = true; await refreshDraftTask(); return }
+        submitted = reply
+      } else submitted = await generateChapterDraft(pid, cid, payload)
       if (pid !== projectId.value || cid !== chapterId.value) return
       generationRequestId = undefined
       draftTask.value = submitted
@@ -405,7 +620,7 @@ export function initChapterDetailState() {
 
   // ── 草稿修改 ────────────────────────────────────────────────
   async function triggerRevision() {
-    if (revisionLoading.value) return
+    if (chapter.value?.firstCaseNativeDraft || rolePrototype.value || revisionLoading.value) return
     if (!revisionForm.instruction.trim()) return
     revisionLoading.value = true
     showRevisionModal.value = false
@@ -424,26 +639,86 @@ export function initChapterDetailState() {
   }
 
   // ── 采用草稿为定稿 ──────────────────────────────────────────
-  async function adoptDraft(overrideExisting: boolean) {
-    if (!chapter.value) return
-    if (adoptDraftLoading.value) return
-    if (!chapter.value.draftText || chapter.value.draftText.trim().length === 0) {
+  async function adoptDraft(overrideExisting: boolean, nativeCandidate?: { taskId: string; chapterVersion: number }) {
+    if (!chapter.value || adoptDraftLoading.value) return
+    const scope = chapter.value
+    const scopedRole = rolePrototype.value && scope.firstCaseNativeDraft !== true
+    const nativeRole = nativeRoleEvidenceEnabled(scope)
+    if (scope.firstCaseNativeDraft && rolePrototype.value && !nativeRole) return
+    if (nativeRole && !nativeIdentityConfirmed(scope)) return
+    if (scopedRole && (!roleCanAdopt.value || overrideExisting || nativeCandidate)) return
+    if (scope.firstCaseNativeDraft && (!chapterReadFresh.value || !scope.managedPublication ||
+      !scope.managedPublicationCanAdopt || overrideExisting || !nativeCandidate ||
+      (nativeRole && (scope.managedPublicationState !== 'ready' || !!scope.finalText)) ||
+      nativeCandidate.taskId !== scope.lastDraftTaskId || nativeCandidate.chapterVersion !== scope.adoptionVersion)) return
+    if (!scope.draftText || scope.draftText.trim().length === 0) {
       toast.error('草稿为空，无法采用')
       return
     }
+    const pin = scopedRole ? roleAdoptionPin(scope, draftTask.value) : scope.managedPublication &&
+      scope.lastDraftTaskId && scope.draftTextHash && scope.adoptionVersion
+      ? { expectedTaskId: scope.lastDraftTaskId, expectedDraftHash: scope.draftTextHash, expectedChapterVersion: scope.adoptionVersion }
+      : undefined
+    if (scopedRole && !pin) return
+    if (scope.managedPublication && (!pin || overrideExisting)) {
+      toast.error('没有可核对的待采用版本，请查看原任务')
+      return
+    }
+    const pid = projectId.value, cid = chapterId.value, owner = adoptionAuth.user?.id, token = adoptionAuth.token
+    const epoch = adoptScopeEpoch, readEpoch = loadVersion
+    const stillInScope = () => epoch === adoptScopeEpoch && pid === projectId.value && cid === chapterId.value &&
+      owner === adoptionAuth.user?.id && token === adoptionAuth.token
+    const stillCurrent = () => {
+      const ch = chapter.value
+      return stillInScope() && readEpoch === loadVersion && chapterReadFresh.value && !!ch &&
+        ch.id === cid && ch.storyProjectId === pid && ch.managedPublication === true &&
+        ch.managedPublicationCanAdopt === true && ch.lastDraftTaskId === pin?.expectedTaskId &&
+        ch.draftTextHash === pin?.expectedDraftHash && ch.adoptionVersion === pin?.expectedChapterVersion &&
+        !!owner && !!token && adoptionAuth.isTokenValid() && adoptionProjects.current?.id === pid &&
+        adoptionProjects.current.userId === owner &&
+        (!scopedRole || (roleCanAdopt.value && sameRolePin(roleAdoptionPin(ch, draftTask.value), pin))) &&
+        (!nativeRole || (nativeIdentityConfirmed(ch) && nativeRoleEvidenceEnabled(ch) &&
+          ch.managedPublicationState === 'ready' && !ch.finalText)) &&
+        (!scope.firstCaseNativeDraft || (nativeCandidate?.taskId === ch.lastDraftTaskId &&
+          nativeCandidate?.chapterVersion === ch.adoptionVersion))
+    }
     adoptDraftLoading.value = true
+    const key = pin ? `musespace-adopt:${pid}:${cid}:${pin.expectedTaskId}:${pin.expectedChapterVersion}` : null
     try {
-      const res = await adoptChapterDraft(projectId.value, chapterId.value, overrideExisting)
-      if (chapter.value && res.status !== undefined) {
+      let res: AdoptDraftResponse
+      if (key && pin) {
+        if (!navigator.locks || !token || !stillCurrent()) throw Error('cannot verify a one-attempt adoption')
+        res = await submitManagedAdoptionOnce(key, (name, body) => navigator.locks.request(name, body),
+          localStorage, stillCurrent, () => adoptManagedChapterDraft(pid, cid, token, pin))
+      } else {
+        if (scopedRole || scope.firstCaseNativeDraft || !stillInScope()) return
+        res = await adoptChapterDraft(pid, cid, overrideExisting)
+      }
+      // A late response may not update a different chapter or account, including a switch away and back.
+      if (!stillInScope() || readEpoch !== loadVersion) return
+      if (chapter.value?.id === cid && chapter.value.storyProjectId === pid && res.status !== undefined) {
         chapter.value = { ...chapter.value, status: res.status }
       }
-      // 成功：刷新章节、关闭确认框
       adoptDraftConfirmVisible.value = false
       adoptDraftConfirmInfo.value = null
       await load()
-      toast.success(`已采用为定稿（${res.finalLength} 字）`)
+      if (stillInScope() && (scopedRole || nativeRole)) {
+        const readback = chapter.value
+        if (!pin || !chapterReadFresh.value || !readback || !roleContinuationEnabled(readback) ||
+          (nativeRole && (!nativeRoleEvidenceEnabled(readback) || !nativeIdentityConfirmed(readback))) ||
+          readback.managedPublicationState !== 'published' || !validRoleGuid(readback.roleSelectionId) ||
+          readback.lastDraftTaskId !== pin?.expectedTaskId || readback.draftTextHash !== pin.expectedDraftHash ||
+          readback.adoptionVersion === pin.expectedChapterVersion || readback.finalText !== scope.draftText)
+          { toast.error('采用结果待核，请只查看原任务与定稿；不会重复提交。'); return }
+      }
+      if (stillInScope()) toast.success(`已采用为定稿（${res.finalLength} 字）`)
     } catch (err: unknown) {
-      // 409：定稿已有内容，弹二次确认
+      if (!stillInScope() || readEpoch !== loadVersion) return
+      if (scope.managedPublication) {
+        await load().catch(() => undefined)
+        if (stillInScope()) toast.error('采用未确认，请查看原任务和本章定稿；不会重复提交')
+        return
+      }
       const e = err as { response?: { status?: number; data?: { data?: AdoptDraftResponse } } }
       if (e.response?.status === 409 && e.response.data?.data) {
         adoptDraftConfirmInfo.value = e.response.data.data
@@ -452,12 +727,12 @@ export function initChapterDetailState() {
         toast.error('采用失败')
       }
     } finally {
-      adoptDraftLoading.value = false
+      if (stillInScope()) adoptDraftLoading.value = false
     }
   }
 
-  function triggerAdoptDraft() {
-    void adoptDraft(false)
+  function triggerAdoptDraft(nativeCandidate?: { taskId: string; chapterVersion: number }) {
+    void adoptDraft(false, nativeCandidate)
   }
 
   function confirmAdoptDraftOverride() {
@@ -518,6 +793,7 @@ export function initChapterDetailState() {
     generationRequestId = undefined
     disclosures.value = []
     draftTask.value = null
+    draftStatusKnown.value = false
     draftSubmitting.value = false
     checks.value = []
     chapter.value = null
@@ -540,6 +816,8 @@ export function initChapterDetailState() {
   }, { immediate: true })
 
   onUnmounted(() => {
+    ++adoptScopeEpoch
+    ++identityScopeEpoch
     ++loadVersion
     ++draftStatusVersion
     ++originalDraftReceiptVersion
@@ -560,6 +838,21 @@ export function initChapterDetailState() {
     slowLoading,
     chapterLoadError,
     chapterReadFresh,
+    rolePrototype,
+    rolePrototypeLocked,
+    rolePrototypeGenerationBlocked,
+    roleContinuation,
+    roleCanAdopt,
+    roleCanPlaceNext,
+    roleNextChapterId,
+    rolePlaceVisible,
+    rolePlaceBusy,
+    rolePlaceMessage,
+    rolePlaceForm,
+    openRolePlacement,
+    submitRolePlacement,
+    readIdentityScope,
+    saveIdentityPolicy,
     retryChapterLoad: load,
     saving,
     editingSection,
@@ -581,6 +874,7 @@ export function initChapterDetailState() {
     triggerGenerateDraft,
     autoPlanLoading,
     generateDraftLoading,
+    privateSubmitLatched,
     originalDraftReceiptState,
     refreshOriginalDraftReceipt,
     goalMissing,

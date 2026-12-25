@@ -2,6 +2,8 @@
 
 // ---------- StoryProject ----------
 export interface StoryProjectResponse {
+  /** Explicit server-owned formal Native first-case project. */
+  firstCaseNativeDraft?: boolean
   id: string
   userId?: string | null
   name: string
@@ -23,9 +25,55 @@ export interface CreateStoryProjectRequest {
 }
 
 // ---------- Chapter ----------
+export interface ChapterIdentityCharacter {
+  name: string
+  aliases: string[]
+  forbiddenNames: string[]
+  required: boolean
+}
+
+export interface ChapterIdentityRoleAction {
+  id: string
+  actorId: string
+  description: string
+  required: boolean
+}
+
+interface ChapterIdentityPolicyCommon {
+  requiredActions: string[]
+  deferredOrOptionalActions: string[]
+}
+
+export type ChapterIdentityPolicy = ChapterIdentityPolicyCommon & (
+  | { version: 1; characters: (ChapterIdentityCharacter & { id?: never })[]; roleActions?: never }
+  | { version: 2; characters: (ChapterIdentityCharacter & { id: string })[]; roleActions: ChapterIdentityRoleAction[] }
+)
+
 export interface ChapterResponse {
+  /** Server-owned discriminator for the explicit first-case Native lane. */
+  firstCaseNativeDraft?: boolean
+  /** Explicit server-owned native role/summary-evidence protocol capability; not a writer approval. */
+  firstCaseNativeRoleEvidence?: boolean
   lastDraftTaskId?: string
   draftTextHash?: string
+  privateSingleSubmit?: boolean
+  privateRecoveryParentTaskId?: string
+  privateRecoveryChapterVersion?: number
+  managedPublication?: boolean
+  managedPublicationCanAdopt?: boolean
+  managedPublicationState?: "pending" | "ready" | "held" | "published"
+  adoptionVersion?: number
+  identityPolicy?: ChapterIdentityPolicy | null
+  identityPolicySha256?: string | null
+  identityPolicyStale?: boolean
+  /** Server-scoped, default-off author configuration allowance for the isolated role-ID prototype. */
+  rolePrototypeConfigurable?: boolean
+  /** Explicit default-off scope for the role-ID adoption/continuation extension. */
+  roleContinuationEnabled?: boolean
+  roleContinuationCanPlaceNext?: boolean
+  roleSelectionId?: string | null
+  /** Authoritative successor belonging to the current selected predecessor (not an arbitrary number match). */
+  roleContinuationNextChapterId?: string | null
   id: string
   storyProjectId: string
   storyOutlineId: string
@@ -67,6 +115,8 @@ export interface CreateChapterRequest {
 }
 
 export interface UpdateChapterRequest {
+  identityPolicy?: ChapterIdentityPolicy | null
+  identityPolicyExpectedChapterVersion?: number
   title?: string
   summary?: string
   goal?: string
@@ -224,7 +274,7 @@ export interface ChatResponse {
 }
 
 // ---------- LLM Provider ----------
-export type LlmProviderType = 'OpenRouter' | 'DeepSeek' | 'Venice'
+export type LlmProviderType = 'OpenRouter' | 'DeepSeek' | 'Venice' | 'DotCloud'
 
 export interface LlmModelOption {
   id: string

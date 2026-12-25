@@ -7,6 +7,7 @@ using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -42,6 +43,8 @@ public sealed class PromptCompileStep : IDraftPipelineStep
     {
         var contract = context.Contract!;
         var vars = context.PromptVariables;
+        if(contract.ApprovedStyleRules is not null)
+            return await ExecuteSourceBoundAsync(context,ct);
         if (contract.ContinuitySourcePolicy == ChapterContract.BlankFirstChapter)
         {
             // Fail closed if another step ever seeds continuity evidence despite the boundary.
@@ -59,26 +62,10 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             }
         }
 
-        // ── 从 Contract 填充场景级变量 ──
-        vars.TryAdd("scene_goal", contract.SceneGoal ?? string.Empty);
-        vars.TryAdd("plan_summary", contract.PlanSummary ?? string.Empty);
-        vars.TryAdd("must_include_points", string.Join("\n", contract.MustIncludePoints.Select((point, i) => $"{i + 1}. {AuthorRequirement.ForWriter(point)}")));
-        vars.TryAdd("conflict", contract.Conflict ?? string.Empty);
-        vars.TryAdd("emotion_curve", contract.EmotionCurve ?? string.Empty);
-        vars.TryAdd("chapter_boundary", contract.BoundaryInstruction ?? string.Empty);
-        vars.TryAdd("reserved_future_beats", string.Empty); // RE S0-1: 已移除
-
-        // ── 参考文本 ──
-        vars.TryAdd("reference_text", contract.ReferenceText ?? string.Empty);
-        vars.TryAdd("reference_focus", BuildReferenceFocusText(contract.ReferenceFocus));
-        vars.TryAdd("reference_strength", BuildReferenceStrengthText(contract.ReferenceStrength));
-
-        // ── 创作引导上下文 ──
-        if (!string.IsNullOrWhiteSpace(contract.CreativeContext))
-            vars.TryAdd("creative_context", contract.CreativeContext);
+        PopulateContractVariables(contract,vars);
 
         // ── 文风 ──
-        var styleProfile = context.UsesApprovedWriterInputs ? null
+        var styleProfile = (context.UsesApprovedWriterInputs || contract.ContinuitySourcePolicy == NativeFirstCaseApproval.Policy || contract.IdentityPolicy?.Version==2) ? null
             : await _styleProfileRepo.GetByProjectAsync(contract.ProjectId, ct);
         if (styleProfile is not null)
             vars.TryAdd("style_requirement", FormatStyleRequirement(styleProfile));
@@ -89,7 +76,11 @@ public sealed class PromptCompileStep : IDraftPipelineStep
 
         // ── 加载模板 + 渲染 ──
         var template = await _templateProvider.GetTemplateAsync("drafting", "scene-v1", ct);
-        if (contract.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor)
+        if (contract.ContinuitySourcePolicy == NativeFirstCaseApproval.Policy || (contract.IdentityPolicy is {Version:2} && LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber)))
+        {
+            (context.RenderedSystemPrompt,context.RenderedUserPrompt)=RenderNativeLiteral(contract,vars,template,_renderer);
+        }
+        else if (contract.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor)
         {
             // Insert the already verified text as a literal after template replacement, not as
             // a value on which later replacements could rewrite literal {{...}} in the draft.
@@ -117,6 +108,35 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             context.RenderedSystemPrompt = _renderer.RenderSystemPrompt(template, vars);
             context.RenderedUserPrompt = _renderer.RenderUserPrompt(template, vars);
         }
+        if(contract.ApprovedStyleRules is { } sourceStyles)
+        {
+            if(contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy)throw new LocalDotHoldException();
+            context.RenderedUserPrompt+=PreparedRoleSourceGrant.FormatStyles(sourceStyles);
+        }
+        // Owner-confirmed recovery direction is literal and writer-only, not prior evidence.
+        if (context.RecoveryWriterInstruction is { Length: > 0 } direction)
+            context.RenderedUserPrompt += "\n\n**本章新尝试：作者明确更正（仅用于本章写作，不证明既往事实）**\n" + direction;
+        if (contract.IdentityPolicy is { } identities) context.RenderedUserPrompt += IdentitySuffix(identities);
+        if(contract.IdentityPolicy is {Version:2} roles)
+        {
+            if(!LocalIdentityPolicyPin.RoleWriterAllowed(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber,contract.ContinuitySourcePolicy))
+            {
+                context.ShouldAbort=true;context.FailureCode="ROLE_PROTOCOL_SCOPE_HOLD";context.State=DraftState.Failed;return false;
+            }
+            // This is an explicit, versioned override of the generic scene-v1 output schema, not a second writer call.
+            var instructions = RoleInstructions;
+            if(LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber))
+            {
+                if(context.Trace is not { } evidenceTrace)
+                {
+                    context.ShouldAbort=true;context.FailureCode="ROLE_PROTOCOL_SUMMARY_HOLD";context.State=DraftState.Failed;return false;
+                }
+                evidenceTrace.RequiredSummaryEvidenceProtocol=ChapterSummaryEvidence.Protocol;
+                instructions += "\n\n" + ChapterSummaryEvidence.WriterInstruction;
+            }
+            context.RenderedSystemPrompt += "\n\n"+instructions;
+            context.RenderedUserPrompt += "\n\n"+instructions;
+        }
         context.WriterInputTokens = _tokenCounter.CountTokens(context.RenderedSystemPrompt)
             + _tokenCounter.CountTokens(context.RenderedUserPrompt);
         if (context.Trace is { } trace)
@@ -143,6 +163,170 @@ public sealed class PromptCompileStep : IDraftPipelineStep
 
         _logger.LogDebug("Prompt 渲染完成 | vars={VarCount}, sysLen={SysLen}, userLen={UserLen}",
             vars.Count, context.RenderedSystemPrompt.Length, context.RenderedUserPrompt.Length);
+        return true;
+    }
+
+    private static void PopulateContractVariables(ChapterContract contract,Dictionary<string,string> vars)
+    {
+        // ── 从 Contract 填充场景级变量 ──
+        vars.TryAdd("scene_goal", contract.SceneGoal ?? string.Empty);
+        vars.TryAdd("plan_summary", contract.PlanSummary ?? string.Empty);
+        vars.TryAdd("must_include_points", string.Join("\n", contract.MustIncludePoints.Select((point, i) => $"{i + 1}. {AuthorRequirement.ForWriter(point)}")));
+        vars.TryAdd("conflict", contract.Conflict ?? string.Empty);
+        vars.TryAdd("emotion_curve", contract.EmotionCurve ?? string.Empty);
+        vars.TryAdd("chapter_boundary", contract.BoundaryInstruction ?? string.Empty);
+        vars.TryAdd("reserved_future_beats", string.Empty); // RE S0-1: 已移除
+
+        // ── 参考文本 ──
+        vars.TryAdd("reference_text", contract.ReferenceText ?? string.Empty);
+        vars.TryAdd("reference_focus", BuildReferenceFocusText(contract.ReferenceFocus));
+        vars.TryAdd("reference_strength", BuildReferenceStrengthText(contract.ReferenceStrength));
+
+        // ── 创作引导上下文 ──
+        if (!string.IsNullOrWhiteSpace(contract.CreativeContext))
+            vars.TryAdd("creative_context", contract.CreativeContext);
+
+    }
+
+    private static (string System,string User) RenderNativeLiteral(ChapterContract contract,Dictionary<string,string> vars,PromptTemplate template,IPromptTemplateRenderer renderer)
+    {
+            var literal = new Dictionary<string,string>();
+            foreach (var key in new[]{"scene_goal","plan_summary","previous_chapter_tail"})
+            {
+                if (!vars.TryGetValue(key,out var v) || string.IsNullOrEmpty(v)) continue;
+                var mark = "MUSE_APPROVED_"+ Guid.NewGuid().ToString("N");
+                literal.Add(mark,v); vars[key] = mark;
+            }
+            var system = renderer.RenderSystemPrompt(template,vars);
+            var user = renderer.RenderUserPrompt(template,vars);
+            foreach (var (marker, value) in literal)
+            {
+                if (!user.Contains(marker,StringComparison.Ordinal) || system.Contains(marker,StringComparison.Ordinal) || (contract.IdentityPolicy is {Version:2} && user.IndexOf(marker,StringComparison.Ordinal)!=user.LastIndexOf(marker,StringComparison.Ordinal)))
+                    throw new LocalDotHoldException();
+                user = user.Replace(marker,value,StringComparison.Ordinal);
+            }
+            vars["scene_goal"] = contract.SceneGoal ?? "";
+            vars["plan_summary"] = contract.PlanSummary ?? "";
+            if (contract.ContinuationSource is not null) vars["previous_chapter_tail"] = literal.Values.Last();
+            return (system,user);
+    }
+
+    private static string IdentitySuffix(ChapterIdentityPolicy identities) => "\n\n【作者明确确认的本章身份及动作边界】\n" +
+                ChapterIdentityPolicy.Serialize(identities) +
+                "\n姓名使用精确原字或已准别名，不得使用明确禁名；required=true 必须在正文中出现原字或别名；optional无需强迫出场。可使用不歧义代词但不替代必需身份的至少一次明确识别。requiredActions是本章必须完成；deferredOrOptionalActions不是必完成项，不为凑数提前写。不得将新动作冒称前史。";
+    private const string RoleInstructions = """
+                【输出协议 identity-role-v1（唯一有效输出；替换上文通用 scene_text/summary/characters_appeared 格式）】
+                仅输出一个 JSON 对象，精确字段 protocol、scene_segments、summary_segments、characters_appeared。
+                protocol 固定为 identity-role-v1。scene_segments 与 summary_segments 为有序片段数组，每个片段只能是 {"text":"自由叙事"} 或 {"role_id":"作者确认的实体ID","variant":"canonical"}；variant 可用 canonical 或 alias:0、alias:1 等已有批准别名序号。所有实体姓名/别名只能由 role_id 片段表达，禁止在 text 中直接拼写人物姓名、别名、禁名或标记。characters_appeared 仅列正文实际 role_id（不可增减，不是姓名）。必需角色必须在正文以对应 role_id 出现，摘要不能代替。叙事自然连贯；不歧义代词可用于自由文本，角色必须本人完成已绑定的动作，不能用角色出现代替动作证明。roleActions.required=true 才必须完成，否则不强制；禁止把待后续事件提前写。正文和摘要都会由产品确定性渲染为作者批准的原字，提交前自查角色ID、动作归属和事件时序。 实际 Dot actor 先构造本次原生有序对象，再用共享 muse_actor_response 标准 JSON 序列化一次提交，换行由序列化器无损转义；不手拼 JSON，不修改已提交的正文或另行重抽。创作目标篇幅仍需努力达成，产品自行按实际规则校验，不以 actor 自设汉字数量阈值阻止合法首答投递。
+                """;
+
+    public sealed record PreparedWriterEvidence(string TemplateName,string TemplateVersion,string TemplateSha256,
+        int SystemBytes,string SystemSha256,int UserBytes,string UserSha256,string OfferPayloadSha256,
+        int WriterInputTokens,int AvailableForPrompt,bool FitsBudget,IReadOnlyList<ChapterDraftPromptField> Fields,
+        bool PriorEmpty,bool HiddenEvidenceEmpty,string CompilerVersion,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SelectedPriorSha256=null,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ApprovedTitleSha256=null,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SemanticJudgePriorExcluded=null);
+    private sealed record PreparedRender(DraftPipelineContext Context,PreparedWriterEvidence Evidence);
+    private static string Sha(string text)=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static async Task<PreparedRender> RenderPreparedWriterAsync(ChapterContract contract,TokenBudget budget,
+        IPromptTemplateProvider provider,IPromptTemplateRenderer renderer,ITokenCounter counter,CancellationToken ct,string? previous=null)
+    {
+        var continuation=previous is not null;
+        if(continuation){
+            if(contract.ChapterNumber is <2 or >8||contract.SelectedPredecessors is not {Length:>0} pins||
+               pins.Length!=contract.ChapterNumber-1||pins.Where((p,i)=>p.Number!=i+1||p.OutlineId!=contract.OutlineId).Any()||
+               contract.ContinuationSource is not {IsFinal:true} source||source.ChapterId!=pins[^1].ChapterId||source.OutlineId!=contract.OutlineId||
+               source.Number!=contract.ChapterNumber-1||source.TextHash!=pins[^1].FinalSha256||
+               string.IsNullOrWhiteSpace(previous)||!string.Equals(Sha(previous),pins[^1].FinalSha256,StringComparison.OrdinalIgnoreCase))throw new LocalDotHoldException();
+        }else if(contract.ChapterNumber!=1||contract.SelectedPredecessors is not {Length:0}||contract.ContinuationSource is not null)throw new LocalDotHoldException();
+        if(contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy||
+           contract.GenerationMode!=GenerationMode.Original||contract.IdentityPolicy is not {Version:2} identities||
+           !ChapterIdentityPolicy.Valid(identities)||contract.ApprovedStyleRules is not {Length:3} styles||
+           styles.Any(string.IsNullOrWhiteSpace)||contract.SceneGoal is not {Length:>0}||contract.PlanSummary is not {Length:>0}||
+           contract.Conflict is not null||contract.EmotionCurve is not null||contract.BoundaryInstruction is not null||
+           contract.Disclosures is not null||contract.AllowedRevealLevel.HasValue||contract.FutureChapterSignatures.Count!=0||
+           contract.ReferenceText is not null||contract.ReferenceFocus is not null||contract.ReferenceStrength is not null||
+           contract.CreativeContext is not null||contract.ProjectGenre is not null||contract.SourceNovelId.HasValue||
+           contract.SourceRangeStart.HasValue||contract.SourceRangeEnd.HasValue||contract.BranchTopic is not null||
+           contract.ContinuationAnchor is not null||contract.RequiredCharacterIds.Count!=0||contract.AllowedLocations.Count!=0||
+           contract.ForbiddenLocations.Count!=0||!contract.MustIncludePoints.SequenceEqual(identities.RequiredActions.Concat(identities.RequiredIdentityChecks()).Concat(identities.RequiredRoleActionChecks())))
+            throw new LocalDotHoldException();
+        var local=new DraftPipelineContext{ProjectId=contract.ProjectId,OutlineId=contract.OutlineId,ChapterId=contract.ChapterId,Contract=contract,Budget=budget};
+        var vars=local.PromptVariables;
+        if(continuation)vars.Add("previous_chapter_tail",previous!);
+        PopulateContractVariables(contract,vars);
+        EnsureDefaults(vars); BuildViews(local,vars);
+        if(continuation){local.ReviewContext=null;local.RepairContext=null;} // selected prior belongs only to Writer/SelectedSourceEvidence.
+        var template=await provider.GetTemplateAsync("drafting","scene-v1",ct);
+        (local.RenderedSystemPrompt,local.RenderedUserPrompt)=RenderNativeLiteral(contract,vars,template,renderer);
+        if(continuation){if(string.IsNullOrWhiteSpace(contract.ChapterTitle))throw new LocalDotHoldException();local.RenderedUserPrompt+="\n\n【作者明确批准的本章标题】\n"+contract.ChapterTitle;}
+        local.RenderedUserPrompt+=PreparedRoleSourceGrant.FormatStyles(styles)+IdentitySuffix(identities);
+        var protocol=RoleInstructions+"\n\n"+ChapterSummaryEvidence.WriterInstruction;
+        local.RenderedSystemPrompt+="\n\n"+protocol;
+        local.RenderedUserPrompt+="\n\n"+protocol;
+        local.WriterInputTokens=counter.CountTokens(local.RenderedSystemPrompt)+counter.CountTokens(local.RenderedUserPrompt);
+        var templateText=string.Join("\n",new[]{template.System,template.Instruction,template.Context,template.OutputFormat});
+        var fields=vars.Select(v=>new ChapterDraftPromptField(v.Key,!string.IsNullOrWhiteSpace(v.Value),
+            templateText.Contains($"{{{{{v.Key}}}}}",StringComparison.Ordinal))).ToList();
+        string[] allowed=continuation?["scene_goal","plan_summary","must_include_points","chapter_boundary","previous_chapter_tail"]:["scene_goal","plan_summary","must_include_points","chapter_boundary"];
+        var hiddenEmpty=vars.All(v=>allowed.Contains(v.Key,StringComparer.OrdinalIgnoreCase)||string.IsNullOrWhiteSpace(v.Value));
+        var priorEmpty=string.IsNullOrWhiteSpace(vars["previous_chapter_tail"]);
+        if(!hiddenEmpty||priorEmpty==continuation||continuation&&(vars["previous_chapter_tail"]!=previous||local.RenderedSystemPrompt.Contains(previous!,StringComparison.Ordinal)||local.RenderedUserPrompt.IndexOf(previous!,StringComparison.Ordinal)<0||local.RenderedUserPrompt.IndexOf(previous!,StringComparison.Ordinal)!=local.RenderedUserPrompt.LastIndexOf(previous!,StringComparison.Ordinal)))throw new LocalDotHoldException();
+        var evidence=new PreparedWriterEvidence(template.Name,template.Version,Sha(templateText),
+            Encoding.UTF8.GetByteCount(local.RenderedSystemPrompt),Sha(local.RenderedSystemPrompt),
+            Encoding.UTF8.GetByteCount(local.RenderedUserPrompt),Sha(local.RenderedUserPrompt),
+            Sha(local.RenderedSystemPrompt+"\0"+local.RenderedUserPrompt),local.WriterInputTokens,budget.AvailableForPrompt,
+            local.WriterInputTokens<=budget.AvailableForPrompt,fields,priorEmpty,hiddenEmpty,continuation?"source-bound-continuation-writer-v1":"source-bound-writer-v1",
+            continuation?Sha(previous!):null,continuation?Sha(contract.ChapterTitle!):null,continuation?local.ReviewContext is null&&local.RepairContext is null:null);
+        return new(local,evidence);
+    }
+    // Public result is hashes/lengths and field booleans only. No session, trace, task, or dispatch can be created here.
+    public static async Task<PreparedWriterEvidence> PreviewPreparedWriterAsync(ChapterContract contract,
+        IPromptTemplateProvider provider,IPromptTemplateRenderer renderer,ITokenCounter counter,CancellationToken ct)
+        => (await RenderPreparedWriterAsync(contract,TokenBudget.CreateDefault(),provider,renderer,counter,ct)).Evidence;
+
+    public static async Task<PreparedWriterEvidence> PreviewPreparedContinuationWriterAsync(ChapterContract contract,string previous,
+        IPromptTemplateProvider provider,IPromptTemplateRenderer renderer,ITokenCounter counter,CancellationToken ct)
+        => (await RenderPreparedWriterAsync(contract,TokenBudget.CreateDefault(),provider,renderer,counter,ct,previous)).Evidence;
+
+    private async Task<bool> ExecuteSourceBoundAsync(DraftPipelineContext context,CancellationToken ct)
+    {
+        var contract=context.Contract!;
+        if(!LocalDotPhases.HasSession||context.TaskId is not Guid task||context.Trace is not { } trace||
+           context.CheckApprovedFirstChapterTargetAsync is null||!await context.CheckApprovedFirstChapterTargetAsync(ct)||
+           !LocalIdentityPolicyPin.RoleWriterAllowed(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber,contract.ContinuitySourcePolicy)||
+           !LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber)||
+           context.Options is not null||context.RecoveryWriterInstruction is not null||
+           context.OriginalEvidence.Count!=0||context.OriginalFactIds.Count!=0||context.ReviewOnlyConstraints.Count!=0||
+           context.RepairContext is not null||context.ReviewContext is not null||context.DraftText is not null||
+           context.DraftSummary is not null||context.OpeningScene is not null||context.RenderedSystemPrompt is not null||
+           context.RenderedUserPrompt is not null||context.ParagraphReview is not null||context.Budget is not { } budget||
+           budget.ModelContextWindow!=128000||budget.ReservedForOutput!=8000)
+            throw new LocalDotHoldException();
+        var approval=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
+        if(!approval.SourceBound||approval.Value.TaskId!=task||!approval.MatchesSealedAdmission())throw new LocalDotHoldException();
+        string? previous=null;
+        if(approval.ContinuationBound){
+            if(context.PromptVariables.Count!=1||!context.PromptVariables.TryGetValue("previous_chapter_tail",out previous)||
+               contract.SelectedPredecessors is not {Length:>0} pins||pins.Length!=approval.Value.Prior.Length||
+               pins.Where((p,i)=>p.ChapterId!=approval.Value.Prior[i].ChapterId||p.TaskId!=approval.Value.Prior[i].TaskId||p.Version!=approval.Value.Prior[i].Version||
+                 !string.Equals(p.FinalSha256,approval.Value.Prior[i].FinalSha256,StringComparison.OrdinalIgnoreCase)||!string.Equals(p.SummarySha256,approval.Value.Prior[i].SummarySha256,StringComparison.OrdinalIgnoreCase)).Any())throw new LocalDotHoldException();
+        }else if(context.PromptVariables.Count!=0)throw new LocalDotHoldException();
+        var built=await RenderPreparedWriterAsync(contract,budget,_templateProvider,_renderer,_tokenCounter,ct,previous);
+        if(approval.ContinuationBound&&!approval.MatchesContinuationWriterOffer(built.Evidence.OfferPayloadSha256))throw new LocalDotHoldException();
+        var local=built.Context;var evidence=built.Evidence;
+        if(!evidence.FitsBudget){context.ShouldAbort=true;context.FailureCode="INPUT_TOO_LARGE";context.State=DraftState.Failed;return false;}
+        if(approval.ContinuationBound)context.PromptVariables.Clear();
+        foreach(var kv in local.PromptVariables)context.PromptVariables.Add(kv.Key,kv.Value);
+        context.ReviewContext=local.ReviewContext;context.RepairContext=local.RepairContext;
+        RecordVisibility(context,"原创章节自动隔离已启用。全书简介、大纲、旧卡、世界规则和伏笔仅供评审。请核对章计划中的必要限制。");
+        context.RenderedSystemPrompt=local.RenderedSystemPrompt;context.RenderedUserPrompt=local.RenderedUserPrompt;
+        context.WriterInputTokens=local.WriterInputTokens;
+        trace.RequiredSummaryEvidenceProtocol=ChapterSummaryEvidence.Protocol;
+        trace.WriterInput=new(evidence.TemplateName,evidence.TemplateVersion,evidence.TemplateSha256.ToUpperInvariant(),context.RenderedSystemPrompt!,
+            context.RenderedUserPrompt!,evidence.Fields.ToList(),context.WriterInputTokens,budget.AvailableForPrompt);
+        context.State=DraftState.Generating;
         return true;
     }
 

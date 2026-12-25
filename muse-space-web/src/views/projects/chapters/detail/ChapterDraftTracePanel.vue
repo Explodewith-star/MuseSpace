@@ -36,12 +36,20 @@ const statusLabels: Record<string, string> = {
 const findingLabels: Record<string, string> = {
   supported: '已落实', missing: '未落实', contradicted: '原文矛盾', uncertain: '证据有歧义',
 }
+const selectedEvidenceReasons: Record<string, string> = {
+  SCOPE_OR_COVERAGE_MISSING: '候选段落覆盖不完整',
+  SOURCE_ANCHOR_OR_CLASSIFICATION_INVALID: '旧事与本章新事的归类或出处不清',
+  SOURCE_NOT_SUPPORTED: '这项承接说法未获前章支持',
+  SOURCE_NOT_FOUND: '短引无法定位到前章定稿',
+  COMPLETE_QUOTE_MISMATCH: '声称的完整引文与前章不同',
+  RECEIPT_UNCONFIRMED: '没有收到可核对的审读回执',
+}
 const stepLabels: Record<string, string> = {
   Prepare: '任务准备', ContractBuild: '章节计划', TokenBudget: '预算分配',
   CharacterContext: '角色取材', TimelineContext: '时间线', WorldRuleContext: '世界规则',
   ContinuityContext: '前文承接', FactContext: '事实与伏笔', NovelContext: '原著取材',
   PromptCompile: '提示词编译', ScenePlan: '场景规划', ParagraphReview: '分段审读', LlmGenerate: '正文生成', StructuralValidate: '结构校验',
-  SemanticJudge: '语义评审', TargetedRepair: '定向修复', SummaryGround: '摘要核对', Commit: '草稿保存',
+  SemanticJudge: '语义评审', TargetedRepair: '定向修复', SummaryGround: '摘要核对', SelectedSourceEvidence: '前章出处核对', Commit: '草稿保存',
 }
 const fieldLabels: Record<string, string> = {
   scene_goal: '章节目标', plan_summary: '章纲', must_include_points: '必写要点', conflict: '冲突',
@@ -289,6 +297,19 @@ watch([() => props.latestTask?.id, () => props.latestTask?.status, () => props.l
       </template>
 
       <template v-if="trace">
+        <details v-if="trace.selectedSourceEvidence" :open="trace.selectedSourceEvidence.state === 'HOLD'">
+          <summary>前章出处核对 · {{ trace.selectedSourceEvidence.state === 'PASS' ? '通过' : '待人工核查' }}</summary>
+          <p v-if="trace.selectedSourceEvidence.state === 'HOLD'">未将这个候选保存为活稿。请查看原任务，不要重复提交。</p>
+          <p v-if="trace.selectedSourceEvidence.state === 'HOLD'">核对结果：{{ selectedEvidenceReasons[trace.selectedSourceEvidence.reason] ?? '不能确认前章依据' }}</p>
+          <p v-if="trace.selectedSourceEvidence.pin">来源为第 {{ trace.selectedSourceEvidence.pin.sourceNumber }} 章已采用定稿。</p>
+          <p v-if="trace.selectedSourceEvidence.coverage">已检查 {{ trace.selectedSourceEvidence.coverage.length }} 段。出处通过不等于已经采用。</p>
+          <ul v-if="trace.selectedSourceEvidence.coverage?.some(row => row.claims.length)">
+            <li v-for="row in trace.selectedSourceEvidence.coverage.filter(r => r.claims.length)" :key="row.index">
+              候选第 {{ row.index + 1 }} 段；对应前章位置
+              {{ row.claims.map(c => (c.sourceStart + 1) + '–' + (c.sourceStart + c.sourceLength)).join('、') }}
+            </li>
+          </ul>
+        </details>
         <details>
           <summary>章计划与前文</summary>
           <p>运行版本 <code>{{ trace.buildVersion }}</code></p>

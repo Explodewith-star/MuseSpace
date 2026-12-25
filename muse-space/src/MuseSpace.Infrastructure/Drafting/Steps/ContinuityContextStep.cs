@@ -5,6 +5,10 @@ using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Llm;
+using MuseSpace.Infrastructure.Jobs;
+using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Contracts.Chapters;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -24,24 +28,80 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
     private readonly IStoryProjectRepository _projectRepo;
     private readonly ITokenCounter _tokenCounter;
     private readonly ILogger<ContinuityContextStep> _logger;
+    private readonly MuseSpaceDbContext? _db;
 
     public ContinuityContextStep(
         IChapterRepository chapterRepo,
         IStoryOutlineRepository outlineRepo,
         IStoryProjectRepository projectRepo,
         ITokenCounter tokenCounter,
-        ILogger<ContinuityContextStep> logger)
+        ILogger<ContinuityContextStep> logger, MuseSpaceDbContext? db = null)
     {
         _chapterRepo = chapterRepo;
         _outlineRepo = outlineRepo;
         _projectRepo = projectRepo;
         _tokenCounter = tokenCounter;
         _logger = logger;
+        _db = db;
     }
 
     public async Task<bool> ExecuteAsync(DraftPipelineContext context, CancellationToken ct)
     {
         var contract = context.Contract!;
+        if (contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy && contract.IdentityPolicy is {Version:2} roles &&
+            LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber))
+        {
+            var scope=LocalDotPhases.ReadScope() ?? throw new LocalDotHoldException();
+            if (!LocalDotPhases.HasSession || context.TaskId is not Guid task || _db is null ||
+                !await StagedDerivedPublication.ValidateRolePriorChainAsync(_db,scope.Owner,scope.Project,scope.Outline,
+                    scope.Chapter,scope.Number,roles,ct)) throw new LocalDotHoldException();
+            var prior=(await _chapterRepo.GetByOutlineAsync(scope.Project,scope.Outline,ct))
+                .Where(c=>c.Number<scope.Number).OrderBy(c=>c.Number).ToArray();
+            var sources=prior.Select(c=>new SelectedPredecessorPin(c.Id,c.StoryOutlineId,c.Number,c.LastDraftTaskId!.Value,c.Version,
+                ChapterStoryText.Fingerprint(c.FinalText!),ChapterStoryText.Fingerprint(c.DraftSummary!))).ToArray();
+            if(sources.Length!=scope.Number-1) throw new LocalDotHoldException();
+            DotLocalProofLedger.PinSources(scope,task,sources);
+            context.Contract=contract with {SelectedPredecessors=sources};
+            if(prior.LastOrDefault() is { } last)
+            {
+                context.PromptVariables["previous_chapter_tail"]=last.FinalText!;
+                context.Contract=context.Contract with {ContinuationSource=new(last.Id,last.StoryOutlineId,last.Number,last.Title,true,
+                   ChapterStoryText.Fingerprint(last.FinalText!))};
+            }
+            // No alternate summary, prior unselected prose, project/outline context or source fallback.
+            return true;
+        }
+        if (contract.ContinuitySourcePolicy == NativeFirstCaseApproval.Policy)
+        {
+            var local = LocalDotPhases.ReadScope() ?? throw new LocalDotHoldException();
+            var manifest = NativeFirstCaseApproval.ReadConfigured(local);
+            if (!LocalDotPhases.HasSession || context.TaskId != manifest.Value.TaskId || !manifest.MatchesSealedAdmission())
+                throw new LocalDotHoldException();
+            var pin = manifest.Value.Prior;
+            var prior = pin.Length == 0 ? [] : (await _chapterRepo.GetByOutlineAsync(contract.ProjectId, contract.OutlineId, ct))
+                .Where(c => c.Number < contract.ChapterNumber).OrderBy(c => c.Number).ToArray();
+            if (prior.Length != pin.Length) throw new LocalDotHoldException();
+            var sources = new List<SelectedPredecessorPin>();
+            for (var i = 0; i < pin.Length; i++)
+            {
+                var p = prior[i]; var x = pin[i];
+                if (p.Id != x.ChapterId || p.Version != x.Version || p.LastDraftTaskId != x.TaskId ||
+                    p.Status != ChapterStatus.Finalized || p.FinalText is null || p.DraftSummary is null ||
+                    NativeFirstCaseApproval.TextSha(p.FinalText) != x.FinalSha256 ||
+                    NativeFirstCaseApproval.TextSha(p.DraftSummary) != x.SummarySha256) throw new LocalDotHoldException();
+                sources.Add(new(p.Id,p.StoryOutlineId,p.Number,x.TaskId,p.Version,
+                    ChapterStoryText.Fingerprint(p.FinalText),ChapterStoryText.Fingerprint(p.DraftSummary)));
+            }
+            DotLocalProofLedger.PinSources(local,manifest.Value.TaskId,sources.ToArray());
+            context.Contract = contract with { SelectedPredecessors = sources.ToArray() };
+            if (prior.LastOrDefault() is { } last)
+            {
+                context.PromptVariables["previous_chapter_tail"] = last.FinalText!;
+                context.Contract = context.Contract with { ContinuationSource = new(last.Id,last.StoryOutlineId,last.Number,
+                    last.Title,true,ChapterStoryText.Fingerprint(last.FinalText!)) };
+            }
+            return true;
+        }
         if (contract.ContinuitySourcePolicy == ChapterContract.BlankFirstChapter)
         {
             // Do not query prior chapters or follow PreviousOutlineId on this explicit route.
@@ -54,6 +114,30 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
             .Where(c => c.Number < contract.ChapterNumber)
             .OrderByDescending(c => c.Number)
             .ToList();
+
+        if (LocalDotPhases.HasSession)
+        {
+            var local = LocalDotPhases.ReadScope() ?? throw new LocalDotHoldException();
+            if (context.TaskId is not Guid task || task == Guid.Empty || local.Chapter != contract.ChapterId
+                || local.Project != contract.ProjectId || local.Outline != contract.OutlineId || local.Number != contract.ChapterNumber
+                || outline?.Mode != GenerationMode.Original || outline.PreviousOutlineId is not null
+                || outline.SourceNovelId is not null || priorChapters.Count != contract.ChapterNumber - 1)
+                throw new LocalDotHoldException();
+            var sources = new List<SelectedPredecessorPin>();
+            foreach (var c in priorChapters.OrderBy(c => c.Number))
+            {
+                if (c.Status != ChapterStatus.Finalized || string.IsNullOrWhiteSpace(c.FinalText)
+                    || c.DraftText != c.FinalText || c.LastDraftTaskId is not Guid selectedTask ||
+                    selectedTask == Guid.Empty || c.Version == 0 || string.IsNullOrWhiteSpace(c.DraftSummary))
+                    throw new LocalDotHoldException();
+                sources.Add(new(c.Id, c.StoryOutlineId, c.Number, selectedTask, c.Version,
+                    ChapterStoryText.Fingerprint(c.FinalText), ChapterStoryText.Fingerprint(c.DraftSummary)));
+            }
+            var pinned = sources.ToArray();
+            DotLocalProofLedger.PinSources(local, task, pinned);
+            contract = contract with { SelectedPredecessors = pinned };
+            context.Contract = contract;
+        }
 
         // A planning summary is not evidence of what happened in the preceding chapter.
         var summaries = priorChapters
@@ -74,7 +158,7 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
         }
 
         var previous = priorChapters.FirstOrDefault();
-        if (previous is null && outline?.Mode == GenerationMode.Original)
+        if (previous is null && outline?.Mode == GenerationMode.Original && !LocalDotPhases.HasSession)
             previous = await FindPreviousOutlineChapterAsync(outline, ct);
 
         if (previous is not null && ChapterStoryText.GetCurrent(previous) is { } text && !string.IsNullOrWhiteSpace(text))

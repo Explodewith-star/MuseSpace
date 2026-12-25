@@ -44,6 +44,7 @@ public class StoryProjectsController : ControllerBase
     {
         // 游客 null → 游客共享项目；登录用户 → 自己的私有项目
         var result = await _service.GetByUserIdAsync(CurrentUserId, cancellationToken);
+        foreach(var item in result) item.FirstCaseNativeDraft = HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>(NativeFirstCaseScope.FeatureSetting) && await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,item.Id,cancellationToken);
         return Ok(ApiResponse<List<StoryProjectResponse>>.Ok(result));
     }
 
@@ -54,6 +55,7 @@ public class StoryProjectsController : ControllerBase
     {
         var result = await _service.GetByIdAsync(id, cancellationToken);
         if (result is null) return NotFound(ApiResponse<StoryProjectResponse>.Fail("Project not found"));
+        result.FirstCaseNativeDraft = HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>(NativeFirstCaseScope.FeatureSetting) && await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,id,cancellationToken);
         return Ok(ApiResponse<StoryProjectResponse>.Ok(result));
     }
 

@@ -39,6 +39,11 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
             """;
 
         var contract = context.Contract!;
+        if(contract.IdentityPolicy is {Version:2})
+        {
+            context.ShouldAbort=true;context.RequiresReview=true;context.FailureCode="ROLE_PROTOCOL_REVISION_NOT_APPROVED";
+            context.State=DraftState.Failed;return false;
+        }
         string? Instruction(string? raw, IReadOnlyList<string> blockers)
         {
             if (contract.GenerationMode != Domain.Enums.GenerationMode.Original && contract.Disclosures is null) return raw;
@@ -113,6 +118,15 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 break;
             }
 
+            if(contract.IdentityPolicy is { } policy && MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.ValidateBody(policy,updated) is { Count:>0 } violations)
+            {
+                context.Trace?.StructuralIssues.AddRange(violations);
+                context.ValidationIssues.AddRange(violations);
+                context.ShouldAbort=true;context.FailureCode="IDENTITY_POLICY_HOLD";
+                context.AbortReason=string.Join("；",violations);context.State=DraftState.Failed;
+                if (repairs is not null) repairs[^1]=repairs[^1] with { Output=updated, Error=context.AbortReason };
+                return false;
+            }
             var previousSummary = context.DraftSummary;
             context.DraftText = updated;
             if (repairs is not null)

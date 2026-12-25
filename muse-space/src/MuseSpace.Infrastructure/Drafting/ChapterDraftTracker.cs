@@ -112,6 +112,25 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     {
         try
         {
+            if (!ChapterSummaryEvidence.ReceiptBound(trace)||
+                (trace.RoleSemanticReply is null)!=(trace.RoleSemanticReplySha256 is null)||
+                trace.RoleSemanticReply is { } semantic&&ChapterIdentityPolicy.SHA(semantic)!=trace.RoleSemanticReplySha256||
+                (trace.OriginalDraft is null) != (trace.OriginalDraftSha256 is null) ||
+                trace.OriginalDraft is { } draft && MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(draft)!=trace.OriginalDraftSha256 ||
+                (trace.OriginalWriterReply is null)!=(trace.OriginalWriterReplySha256 is null) ||
+                trace.OriginalWriterReply is { } raw && MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(raw)!=trace.OriginalWriterReplySha256||
+                (trace.OriginalStructuredBody is null)!=(trace.OriginalStructuredBodySha256 is null)||
+                trace.OriginalStructuredBody is { } structure&&(ChapterIdentityPolicy.SHA(structure)!=trace.OriginalStructuredBodySha256||
+                    trace.OriginalWriterReply is null||ChapterRoleTokenProtocol.ExactStructuredBody(trace.OriginalWriterReply)!=structure)||
+                (trace.OriginalRenderedSummary is null)!=(trace.OriginalRenderedSummarySha256 is null)||
+                trace.OriginalRenderedSummary is { } summary&&ChapterIdentityPolicy.SHA(summary)!=trace.OriginalRenderedSummarySha256||
+                (trace.OriginalWriterProtocol is null&&(trace.OriginalStructuredBody is not null||trace.OriginalRenderedDraftSha256 is not null||trace.OriginalRenderedSummary is not null))||
+                (trace.OriginalWriterProtocol is not null&&(trace.OriginalWriterProtocol!=ChapterRoleTokenProtocol.Version||
+                    trace.OriginalStructuredBody is not null&&trace.OriginalWriterReply is null||
+                    (trace.OriginalDraft is null)!=(trace.OriginalRenderedDraftSha256 is null)||
+                    (trace.OriginalDraft is null)!=(trace.OriginalRenderedSummary is null)||
+                    trace.OriginalDraft is not null&&(trace.OriginalStructuredBody is null||trace.OriginalDraftSha256!=trace.OriginalRenderedDraftSha256))))
+                throw new ChapterDraftTraceWriteException("writer first output hash mismatch");
             var payload = JsonSerializer.Serialize(trace, TraceJson);
             var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO chapter_draft_traces ("TaskId", "Payload")
@@ -119,6 +138,55 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                 WHERE "Id" = {taskId} AND "Status" = {(int)expectedStatus}
                 FOR UPDATE
                 ON CONFLICT ("TaskId") DO UPDATE SET "Payload" = EXCLUDED."Payload"
+                WHERE NULLIF(chapter_draft_traces."Payload"::jsonb -> 'recoveryAttempt', 'null'::jsonb)
+                      IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'recoveryAttempt', 'null'::jsonb)
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraft', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraft', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalDraft', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraftSha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraftSha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalDraftSha256', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterReply', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterReply', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalWriterReply', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterReplySha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterReplySha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalWriterReplySha256', 'null'::jsonb))
+                  AND ((NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterReply', 'null'::jsonb) IS NULL
+                       AND NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraft', 'null'::jsonb) IS NULL)
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterProtocol', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalWriterProtocol', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterProtocol', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalWriterProtocol', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalWriterProtocol', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalStructuredBody', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalStructuredBody', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalStructuredBody', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalStructuredBodySha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalStructuredBodySha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalStructuredBodySha256', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedDraftSha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedDraftSha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalRenderedDraftSha256', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedSummary', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedSummary', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalRenderedSummary', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedSummarySha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalRenderedSummarySha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'originalRenderedSummarySha256', 'null'::jsonb))
+                  AND ((NULLIF(chapter_draft_traces."Payload"::jsonb -> 'requiredSummaryEvidenceProtocol', 'null'::jsonb) IS NULL
+                       AND COALESCE(chapter_draft_traces."Payload"::jsonb ->> 'writerRequested', 'false') = 'false')
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'requiredSummaryEvidenceProtocol', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'requiredSummaryEvidenceProtocol', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'summaryEvidence', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'summaryEvidence', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'summaryEvidence', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'roleSemanticReply', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'roleSemanticReply', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'roleSemanticReply', 'null'::jsonb))
+                  AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'roleSemanticReplySha256', 'null'::jsonb) IS NULL
+                    OR NULLIF(chapter_draft_traces."Payload"::jsonb -> 'roleSemanticReplySha256', 'null'::jsonb)
+                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'roleSemanticReplySha256', 'null'::jsonb))
                 """, ct);
             return rows == 1;
         }
@@ -148,19 +216,25 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
 
     public async Task<(BackgroundTaskRecord Task, bool Created)> CreateAsync(
         Chapter chapter, Guid? userId, Guid? requestId, CancellationToken ct, Guid? approvedTaskId = null,
-        BackgroundTaskType approvalLane = BackgroundTaskType.ApprovedBlankChapterDraft)
+        BackgroundTaskType approvalLane = BackgroundTaskType.ApprovedBlankChapterDraft,
+        string? initialProvider = null)
     {
         var existing = await FindSubmissionAsync(chapter, requestId, ct);
         if (existing is not null) return (existing, false);
 
+        if (initialProvider == "DotCloud" &&
+            await FindLocalOriginalAsync(chapter.StoryProjectId, chapter.Id, ct) is { } original)
+            return (original, false);
+
         var record = new BackgroundTaskRecord
         {
-            Id = approvedTaskId ?? Guid.NewGuid(),
+            Id = initialProvider == "DotCloud" ? chapter.Id : approvedTaskId ?? Guid.NewGuid(),
             StoryProjectId = chapter.StoryProjectId,
             ChapterId = chapter.Id,
             ChapterVersion = chapter.Version,
             UserId = userId,
             RequestId = requestId,
+            Provider = initialProvider,
             TaskType = approvedTaskId.HasValue ? approvalLane
                 : BackgroundTaskType.ChapterDraftGeneration,
             Status = BackgroundTaskStatus.Pending,
@@ -178,10 +252,16 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         {
             db.Entry(record).State = EntityState.Detached;
             var concurrent = await FindSubmissionAsync(chapter, requestId, ct);
+            if (concurrent is null && initialProvider == "DotCloud")
+                concurrent = await FindLocalOriginalAsync(chapter.StoryProjectId, chapter.Id, ct);
             if (concurrent is null) throw;
             return (concurrent, false);
         }
     }
+
+    public Task<BackgroundTaskRecord?> FindLocalOriginalAsync(Guid project, Guid chapter, CancellationToken ct)
+        => db.BackgroundTasks.AsNoTracking().Where(t => t.StoryProjectId == project && t.ChapterId == chapter
+            && t.Provider == "DotCloud").OrderBy(t => t.CreatedAt).FirstOrDefaultAsync(ct);
 
     public Task SetJobIdAsync(Guid taskId, string jobId, CancellationToken ct) =>
         db.BackgroundTasks.Where(t => t.Id == taskId)

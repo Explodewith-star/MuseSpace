@@ -30,6 +30,18 @@ public sealed class StructuralValidateStep : IDraftPipelineStep
         var contract = context.Contract!;
         var issues = new List<string>();
 
+        if(contract.IdentityPolicy is { } identity)
+        {
+            var identityIssues=MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.ValidateBody(identity,draft);
+            if(identityIssues.Count>0)
+            {
+                context.Trace?.StructuralIssues.AddRange(identityIssues);
+                context.ValidationIssues.AddRange(identityIssues);
+                context.ShouldAbort=true;context.FailureCode="IDENTITY_POLICY_HOLD";
+                context.AbortReason=string.Join("；",identityIssues);context.State=DraftState.Failed;
+                return Task.FromResult(false);
+            }
+        }
         // 1. 最小字数
         if (draft.Length < MinDraftLength)
             issues.Add($"草稿长度不足: {draft.Length} < {MinDraftLength}");

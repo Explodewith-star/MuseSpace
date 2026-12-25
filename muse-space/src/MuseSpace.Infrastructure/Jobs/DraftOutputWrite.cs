@@ -59,6 +59,7 @@ public sealed class DraftOutputWrite : IAsyncDisposable
                 where t.Id == origin.TaskId && t.StoryProjectId == origin.ProjectId
                     && t.ChapterId == origin.ChapterId && t.TaskType == BackgroundTaskType.ChapterDraftGeneration
                     && t.Status == BackgroundTaskStatus.Completed
+                    && t.Provider != StagedDerivedPublication.Provider
                 select x.Payload).SingleOrDefaultAsync();
             if (payload is null) return write;
             var trace = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(payload, Json)!;

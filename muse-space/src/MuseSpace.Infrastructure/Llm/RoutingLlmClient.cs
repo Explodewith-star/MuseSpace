@@ -19,6 +19,7 @@ public sealed class RoutingLlmClient : ILlmClient
 
     internal string RequestModel => _selector.Active switch
     {
+        LlmProviderType.DotCloud => "DotCloud (local, unmetered)",
         LlmProviderType.DeepSeek => _deepSeek.RequestModel,
         LlmProviderType.Venice => _venice.RequestModel,
         _ => _openRouter.RequestModel,
@@ -52,7 +53,8 @@ public sealed class RoutingLlmClient : ILlmClient
         => Guarded(() => DispatchChat(systemPrompt, userPrompt, cancellationToken), cancellationToken);
 
     private Task<LlmChatResult> DispatchChat(string system, string user, CancellationToken ct)
-        => _selector.Active switch
+        => LocalDotPhases.Enabled || _selector.Active == LlmProviderType.DotCloud
+            ? LocalDotPhases.AskAsync(system, user, ct) : _selector.Active switch
         {
             LlmProviderType.DeepSeek => _deepSeek.ChatAsync(system, user, ct),
             LlmProviderType.Venice => _venice.ChatAsync(system, user, ct),
@@ -61,7 +63,7 @@ public sealed class RoutingLlmClient : ILlmClient
 
     public Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
         CancellationToken cancellationToken = default)
-        => Guarded(() => _selector.Active == LlmProviderType.DeepSeek
+        => Guarded(() => !LocalDotPhases.Enabled && _selector.Active == LlmProviderType.DeepSeek
                 ? _deepSeek.WriteDraftAsync(systemPrompt, userPrompt, cancellationToken)
                 : DispatchChat(systemPrompt, userPrompt, cancellationToken),
             cancellationToken);
@@ -81,7 +83,7 @@ public sealed class RoutingLlmClient : ILlmClient
         string userMessage, CancellationToken cancellationToken = default)
         // No approved first-case route uses a history stream. Prevent an unreviewed future step
         // reusing this scoped client from bringing in history or deferring authority past the guard.
-        => _projectionGuard is not null ? throw new ApprovedProjectionRevokedException()
+        => _projectionGuard is not null || LocalDotPhases.Enabled || _selector.Active == LlmProviderType.DotCloud ? throw new ApprovedProjectionRevokedException()
             : _selector.Active switch
             {
                 LlmProviderType.DeepSeek => _deepSeek.ChatWithHistoryStreamAsync(systemPrompt, history, userMessage, cancellationToken),

@@ -36,6 +36,7 @@ public sealed class DraftPipeline
         _logger.LogInformation("Pipeline 启动 | 章节 {ChapterId}", context.ChapterId);
 
         var approvedCh2 = context.Contract?.ContinuitySourcePolicy == ChapterContract.ApprovedCh2Predecessor;
+        var formalNative = context.Contract?.ContinuitySourcePolicy == Llm.NativeFirstCaseApproval.Policy;
         var approvedLane = context.UsesApprovedWriterInputs;
         var ready = context.Contract;
         if (approvedLane &&
@@ -54,6 +55,8 @@ public sealed class DraftPipeline
             return context;
         }
 
+        if (formalNative && (!Llm.LocalDotPhases.HasSession || context.Options is not null || ready is null || !Llm.NativeFirstCaseApproval.IsConfigured)) throw new Llm.LocalDotHoldException();
+
         if (approvedCh2)
             context.PromptVariables.Add("previous_chapter_tail", context.ApprovedCh2PredecessorText!);
 
@@ -65,6 +68,12 @@ public sealed class DraftPipeline
             // Keep ordinary contexts unchanged. For this lane no current or future source step may
             // hydrate unrestricted project/chapter data, even for model-based review.
             if (approvedLane && !IsApprovedProjectionStep(step)) continue;
+            if(context.Contract?.IdentityPolicy is {Version:2} && step is not (TokenBudgetStep or ContinuityContextStep or PromptCompileStep or
+                LlmGenerateStep or StructuralValidateStep or SemanticJudgeStep or SummaryGroundStep or SelectedSourceEvidenceStep or CommitStep))
+                continue; // one role-protocol first-draft lane; no planners, hidden context, or automatic revisions
+            if (formalNative && step is not (TokenBudgetStep or ContinuityContextStep or PromptCompileStep or
+                LlmGenerateStep or StructuralValidateStep or SemanticJudgeStep or SummaryGroundStep or
+                SelectedSourceEvidenceStep or CommitStep)) continue;
             // Alternate scene planners can reconstruct writer prompts; their Ch2 paths are not
             // part of the literal selected-predecessor contract.
             if (approvedCh2 && step is ScenePlanStep) continue;
@@ -96,6 +105,7 @@ public sealed class DraftPipeline
                     await context.SaveTraceAsync(ct);
                 continueNext = await step.ExecuteAsync(context, ct);
             }
+            catch (Llm.LocalDotHoldException) { throw; }
             catch (Llm.ProtectedBlankPhysicalHoldException) when (context.UsesApprovedFirstChapterProjection)
             {
                 sw.Stop();

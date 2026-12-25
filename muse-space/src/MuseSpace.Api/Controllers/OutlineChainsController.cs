@@ -56,6 +56,9 @@ public sealed class OutlineChainsController : ControllerBase
         [FromBody] CreateOutlineChainRequest request,
         CancellationToken cancellationToken)
     {
+        if(Guid.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,out var owner) &&
+           await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,owner,projectId,cancellationToken))
+           return Conflict(ApiResponse<OutlineChainResponse>.Fail("首案不允许创建额外分支。"));
         var existing = await _chainRepo.GetByProjectAsync(projectId, cancellationToken);
 
         var chain = new OutlineChain

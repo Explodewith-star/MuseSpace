@@ -87,6 +87,7 @@ export interface GenerateChapterDraftRequest {
 export interface ChapterDraftTask {
   id: string
   requestId?: string
+  recoveryAttemptId?: string
   chapterId: string
   status: 'Pending' | 'Running' | 'Completed' | 'Failed'
   stage?: string
@@ -122,6 +123,21 @@ export function getChapterDraftTask(projectId: string, chapterId: string, taskId
   })
 }
 
+export interface DraftRecoveryRequest {
+  requestId: string
+  expectedFailedTaskId: string
+  expectedChapterVersion: number
+  instruction: string
+}
+
+export function createDraftRecoveryAttempt(projectId: string, chapterId: string, data: DraftRecoveryRequest) {
+  return request.post<ChapterDraftTask>(`/projects/${projectId}/chapters/${chapterId}/draft-recovery-attempts`, data, { silent: true })
+}
+
+export function getDraftRecoveryAttempt(projectId: string, chapterId: string, requestId: string) {
+  return request.get<ChapterDraftTask>(`/projects/${projectId}/chapters/${chapterId}/draft-recovery-attempts/${requestId}`, { silent: true })
+}
+
 export type ChapterDraftRun = Pick<ChapterDraftTask,
   'id' | 'status' | 'stage' | 'failureCode' | 'errorMessage' | 'createdAt' | 'provider' | 'model'
   | 'postProcessingPending' | 'postProcessingWarning' | 'traceWarning'>
@@ -155,6 +171,15 @@ export interface ChapterDraftTrace {
   originalDraft?: string
   savedTextHash?: string
   savedSummary?: string
+  selectedSourceEvidence?: {
+    policyVersion: number
+    state: 'PASS' | 'HOLD'
+    reason: string
+    pin?: { sourceChapterId: string; sourceNumber: number; sourceFinalSha256: string }
+    coverage?: { index: number; start: number; length: number; kind: string; claims: {
+      candidateStart: number; candidateLength: number; sourceStart: number; sourceLength: number; mode: string
+    }[] }[]
+  } | null
   postProcessing?: {
     step: string; chapterId: string; taskId: string; textHash: string; archived: boolean
     items: { title: string; detail?: string; targetId?: string; excerpt?: string }[]
@@ -233,13 +258,55 @@ export function adoptChapterDraft(
   projectId: string,
   chapterId: string,
   overrideExisting = false,
+  expected?: { expectedTaskId: string; expectedDraftHash: string; expectedChapterVersion: number },
 ): Promise<AdoptDraftResponse> {
   return request.post(
     `/projects/${projectId}/chapters/${chapterId}/adopt-draft`,
-    { overrideExisting },
+    { overrideExisting, ...expected },
     // 静默模式：让调用方自行处理 409，不要走全局 toast
     { silent: true },
   )
+}
+
+/** Managed adoption binds the exact authenticated session at dispatch; never re-read a changed account token. */
+export async function adoptManagedChapterDraft(
+  projectId: string, chapterId: string, authorization: string,
+  expected: { expectedTaskId: string; expectedDraftHash: string; expectedChapterVersion: number },
+): Promise<AdoptDraftResponse> {
+  const base = import.meta.env.VITE_APP_BASE_API || '/api'
+  if ((base !== '/api' && base !== '/api/') || !authorization) throw Error('Managed adoption session unavailable')
+  const res = await fetch(`/api/projects/${projectId}/chapters/${chapterId}/adopt-draft`, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(120_000),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authorization}` },
+    body: JSON.stringify({ overrideExisting: false, ...expected }),
+  })
+  if (res.status !== 200) throw Error('Managed adoption unconfirmed')
+  const raw = await res.json()
+  if (raw?.success !== true || raw.data?.adopted !== true || typeof raw.data.finalLength !== 'number')
+    throw Error('Managed adoption unconfirmed')
+  return raw.data as AdoptDraftResponse
+}
+
+/** Role-continuation placement is a separate server-scoped path, never generic chapter creation. */
+export async function placeNextRoleChapter(
+  projectId: string, chapterId: string, authorization: string,
+  input: { expectedTaskId: string; expectedDraftHash: string; expectedChapterVersion: number;
+    expectedSelectionId: string; title: string; goal: string; summary: string },
+): Promise<ChapterResponse> {
+  const base = import.meta.env.VITE_APP_BASE_API || '/api'
+  if ((base !== '/api' && base !== '/api/') || !authorization) throw Error('Role placement session unavailable')
+  const res = await fetch(`/api/projects/${projectId}/chapters/${chapterId}/place-next-role-chapter`, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(120_000),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authorization}` },
+    body: JSON.stringify(input),
+  })
+  if (res.status !== 200 && res.status !== 201) throw Error('Role placement unconfirmed')
+  const raw = await res.json()
+  if (raw?.success !== true || !raw.data || typeof raw.data.id !== 'string')
+    throw Error('Role placement unconfirmed')
+  return raw.data as ChapterResponse
 }
 
 /** 触发草稿修改（基于用户指令对已有草稿进行重写） */

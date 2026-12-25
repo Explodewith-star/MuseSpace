@@ -10,6 +10,8 @@ public class Chapter
     public int Number { get; set; }
     public string? Title { get; set; }
     public string? Goal { get; set; }
+    public string? IdentityPolicyJson { get; set; }
+    public bool IdentityPolicyStale { get; set; }
     public ChapterStatus Status { get; set; } = ChapterStatus.Planned;
     public ChapterRevealLevel? AllowedRevealLevel { get; set; }
     public string? Summary { get; set; }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MuseSpace.Contracts.Chapters;
 
 public sealed record ChapterDraftTaskResponse(
@@ -20,6 +22,17 @@ public sealed record ChapterDraftTaskResponse(
     string? CandidateText,
     int CandidateLength,
     IReadOnlyList<ChapterDraftValidationDetail> Validation,
-    string? TraceWarning);
+    string? TraceWarning,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RecoveryAttemptId = null);
 
 public sealed record ChapterDraftValidationDetail(string Dimension, string Evidence);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ChapterDraftRecoveryRequest(Guid RequestId, Guid ExpectedFailedTaskId,
+    uint ExpectedChapterVersion, string Instruction);
+
+public sealed record ChapterDraftRecoveryTrace(Guid AttemptId, Guid ParentTaskId, Guid TaskId, Guid RequestId,
+    uint BasisVersion, string ChapterPlanSha256, string InstructionSha256, string ParentTraceSha256,
+    ChapterDraftRecoverySource[] SelectedPredecessors);
+
+public sealed record ChapterDraftRecoverySource(Guid ChapterId, Guid TaskId, uint Version, string FinalSha256, string SummarySha256);

@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Api.Authorization;
 using MuseSpace.Api.Middleware;
+using MuseSpace.Api.Services;
+using MuseSpace.Infrastructure.Persistence;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Infrastructure.Drafting;
 
@@ -13,7 +15,7 @@ namespace MuseSpace.Api.Controllers;
 [ProjectAccess]
 [Route("api/projects/{projectId:guid}/chapters/{chapterId:guid}/first-case-original-draft-v1")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class FirstCaseOriginalDraftController(IOriginalDraftTrialRuntime trial) : ControllerBase
+public sealed class FirstCaseOriginalDraftController(IOriginalDraftTrialRuntime trial, MuseSpaceDbContext db, IConfiguration cfg) : ControllerBase
 {
     [HttpGet]
     [SkipLlmPreference]
@@ -23,6 +25,8 @@ public sealed class FirstCaseOriginalDraftController(IOriginalDraftTrialRuntime 
         Response.Headers.CacheControl = "no-store";
         if (!ProjectRequesterIdentity.TryRead(User, out var requester) || requester is not Guid owner)
             return Unauthorized(ApiResponse<OriginalDraftTrialStatus>.Fail("请使用本项目的个人账号登录。"));
+        if (await NativeFirstCaseScope.ReadAsync(db, cfg, owner, projectId, chapterId, ct) is not null)
+            return NotFound(ApiResponse<OriginalDraftTrialStatus>.Fail("请使用首案本机专用入口。"));
         Guid? taskId = null;
         if (Request.Query.Count > 0)
         {
@@ -45,6 +49,8 @@ public sealed class FirstCaseOriginalDraftController(IOriginalDraftTrialRuntime 
         Response.Headers.CacheControl = "no-store";
         if (!ProjectRequesterIdentity.TryRead(User, out var requester) || requester is not Guid owner)
             return Unauthorized(ApiResponse<OriginalDraftTrialStatus>.Fail("请使用本项目的个人账号登录。"));
+        if (await NativeFirstCaseScope.ReadAsync(db, cfg, owner, projectId, chapterId, ct) is not null)
+            return NotFound(ApiResponse<OriginalDraftTrialStatus>.Fail("请使用首案本机专用入口。"));
         if (Request.Query.Count != 0 || !TryReadSubmission(body, out var submission)) return InvalidBinding();
         try { return Reply(await trial.SubmitAsync(owner, projectId, chapterId, submission!, ct)); }
         catch (Exception) when (!ct.IsCancellationRequested) { return Reply(null); }

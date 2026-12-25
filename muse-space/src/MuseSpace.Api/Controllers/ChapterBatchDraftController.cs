@@ -1,4 +1,4 @@
-﻿using Hangfire;
+using Hangfire;
 using Mapster;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Application.Abstractions.Repositories;
@@ -51,6 +51,7 @@ public class ChapterBatchDraftController : ControllerBase
         [FromBody] BatchGenerateDraftRequest request,
         CancellationToken ct)
     {
+        if ((await _chapterRepo.GetByProjectAsync(projectId,ct)).Any(c=>ChapterIdentityPolicy.Read(c.IdentityPolicyJson)?.Version==2)||await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,ct)) return Conflict(ApiResponse<ChapterBatchDraftRunResponse>.Fail("首案仅允许本机专用单章入口。"));
         if (request is null || request.FromNumber <= 0 || request.ToNumber <= 0)
         {
             return BadRequest(ApiResponse<ChapterBatchDraftRunResponse>.Fail("章节号必须为正整数"));

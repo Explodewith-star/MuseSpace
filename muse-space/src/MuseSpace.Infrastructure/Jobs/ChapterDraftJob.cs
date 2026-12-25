@@ -63,6 +63,21 @@ public sealed class ChapterDraftJob(
             await RunAsync(task, options, skipEnqueue: false, ct);
     }
 
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteNativeFirstCaseAsync(Guid taskId,Guid projectId,Guid chapterId,Guid runId,string approvalSha,CancellationToken ct)
+    {
+        var task=await tasks.FindAsync(projectId,chapterId,taskId,ct);
+        if(task is not {TaskType:BackgroundTaskType.ChapterDraftGeneration,Status:BackgroundTaskStatus.Pending}) return;
+        try
+        {
+            var a=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
+            if(a.Value.RunId!=runId||a.Sha256!=approvalSha||!a.MatchesTask(task)) throw new LocalDotHoldException();
+        }
+        catch(LocalDotHoldException)
+        {await tasks.FinishAsync(task,BackgroundTaskStatus.Pending,"LOCAL_DOT_HOLD","正式首案授权缺失或不匹配；原任务停止。",ct);return;}
+        await RunAsync(task,null,false,ct,formalRequired:true);
+    }
+
     // Deliberately distinct queue method: an old worker cannot bind it or
     // silently deserialize this into an ordinary ExecuteTrackedAsync run.
     [AutomaticRetry(Attempts = 0)]
@@ -124,7 +139,7 @@ public sealed class ChapterDraftJob(
 
     private async Task<bool> RunAsync(BackgroundTaskRecord task,
         GenerateChapterDraftRequest? options, bool skipEnqueue, CancellationToken stoppingToken,
-        ApprovedBlankFirstChapter? approved = null, ApprovedSelectedChapterTwo? selected = null)
+        ApprovedBlankFirstChapter? approved = null, ApprovedSelectedChapterTwo? selected = null, bool formalRequired = false)
     {
         var projectId = task.StoryProjectId!.Value;
         var chapterId = task.ChapterId!.Value;
@@ -144,6 +159,17 @@ public sealed class ChapterDraftJob(
         trace.Steps.Add(new("Prepare", "Running", null));
         try
         {
+            if(protectedRun && await tasks.ReadChapterAsync(projectId,chapterId,ct) is { } configured &&
+               (configured.IdentityPolicyJson is not null || configured.IdentityPolicyStale))
+                return await FailAsync(task,trace,"IDENTITY_POLICY_REQUIRES_NATIVE_V2","已确认身份清单不得通过旧受保护生成入口。",null);
+            var recoveryScope = task.Provider == LocalDotPhases.Provider ? LocalDotPhases.ReadScope() : null;
+            var recovery = task.Provider == LocalDotPhases.Provider ? LocalDotPhases.ReadRecovery(recoveryScope) : null;
+            trace.RecoveryAttempt = task.Provider == LocalDotPhases.Provider
+                ? await ChapterDraftRecovery.ReadAttemptAsync(db, task.Id, ct) : null;
+            if ((recovery is null) != (trace.RecoveryAttempt is null) ||
+                recovery is not null && !await ChapterDraftRecovery.VerifyRunningAsync(db, recoveryScope!, recovery,
+                    task, trace.RecoveryAttempt!, ct))
+                throw new LocalDotHoldException();
             await tasks.SaveTraceAsync(task.Id, trace, ct);
             await PublishAsync(task, ct);
             var chosen = selected is null ? null : await selected.ReadFreshRunningAsync(tasks, db, ct);
@@ -158,7 +184,26 @@ public sealed class ChapterDraftJob(
                 return await FailAsync(task, trace, "APPROVED_PROJECTION_REVOKED", "受保护任务授权、来源或目标已失效，未执行。");
             using var modelGuard = fresh is null ? null
                 : ((RoutingLlmClient)llmClient).GuardApprovedProjection(fresh);
-            await ApplyUserLlmPreferenceAsync(task.UserId, ct);
+            var local = task.Provider == LocalDotPhases.Provider ? LocalDotPhases.ReadScope() : null;
+            if (LocalDotPhases.Enabled != (local is not null) || task.Provider == LocalDotPhases.Provider && local is null ||
+                local is not null && (protectedRun || skipEnqueue || !await LocalReady(local, task, ct)))
+                throw new LocalDotHoldException();
+            if (!formalRequired && task.Provider == LocalDotPhases.Provider && await NativeFirstCaseApproval.IsPreparedAsync(db,projectId,chapterId,ct))
+                throw new LocalDotHoldException();
+            if (formalRequired != NativeFirstCaseApproval.IsConfigured) throw new LocalDotHoldException();
+            var formal = formalRequired ? NativeFirstCaseApproval.ReadConfigured(local) : null;
+            var formalChapter = formal is null ? null : await formal.VerifyAsync(db, false, ct);
+            if (formal is not null && (local is null || formalChapter is null || !formal.MatchesTask(task)
+                || !formal.MatchesSealedAdmission() || options is not null || recovery is not null || protectedRun))
+                throw new LocalDotHoldException();
+            async Task<bool> FormalFresh(CancellationToken token) => formal is null ||
+                NativeFirstCaseApproval.ReadConfigured(local).Sha256 == formal.Sha256 &&
+                formal.MatchesSealedAdmission() && await formal.VerifyAsync(db, false, token) is not null;
+            using var localLease = local is null ? null : LocalDotPhases.Bind(local, task.Id, task.RequestId, async token =>
+                await LocalReady(local, task, token, requireSourcePin: true) && await FormalFresh(token) &&
+                (recovery is null || await ChapterDraftRecovery.VerifyRunningAsync(db, local, recovery, task, trace.RecoveryAttempt!, token)));
+            if (local is not null) selector.Active = LlmProviderType.DotCloud;
+            else await ApplyUserLlmPreferenceAsync(task.UserId, ct);
             var model = (llmClient as RoutingLlmClient)?.RequestModel ?? selector.ActiveModel;
             await tasks.SetModelAsync(task.Id, selector.Active.ToString(), model, ct);
             uint chapterVersion;
@@ -198,13 +243,14 @@ public sealed class ChapterDraftJob(
                 TaskId = task.Id,
                 ExpectedChapterVersion = chapterVersion,
                 Options = options,
-                ContinuitySourcePolicy = selected is not null ? ChapterContract.ApprovedCh2Predecessor
+                ContinuitySourcePolicy = formal is not null ? NativeFirstCaseApproval.Policy : selected is not null ? ChapterContract.ApprovedCh2Predecessor
                     : approved is not null ? ChapterContract.BlankFirstChapter : null,
                 UsesApprovedFirstChapterProjection = approved is not null,
                 ApprovedCh2PredecessorText = chosen?.Text,
-                Contract = selected is not null ? selected.WriterContract(chosen!) : approved?.WriterContract(),
-                CheckApprovedFirstChapterTargetAsync = fresh,
+                Contract = formal is not null ? formal.WriterContract(formalChapter!) : selected is not null ? selected.WriterContract(chosen!) : approved?.WriterContract(),
+                CheckApprovedFirstChapterTargetAsync = formal is not null ? FormalFresh : fresh,
                 Trace = trace,
+                RecoveryWriterInstruction = recovery?.Instruction,
                 SaveTraceAsync = token => tasks.SaveTraceAsync(task.Id, trace, token),
                 ReportStageAsync = async (step, token) =>
                 {
@@ -225,6 +271,10 @@ public sealed class ChapterDraftJob(
                 var reason = result.AbortReason ?? "未能生成草稿，请稍后重试。";
                 return await FailAsync(task, trace, code, reason, result);
             }
+        }
+        catch (LocalDotHoldException)
+        {
+            return await FailAsync(task, trace, "LOCAL_DOT_HOLD", "仅核查同一原任务，不要重新提交。", result);
         }
         catch (ProtectedBlankPhysicalHoldException) when (approved is not null)
         {
@@ -252,6 +302,29 @@ public sealed class ChapterDraftJob(
         // recovery, overwrite the outcome with a retryable failure, or resume finalization.
         if (physicalHold) return await HoldForPhysicalReceiptAsync(task, trace);
 
+        // Generic generation statistics are optional and copy up to 500 characters of a draft.
+        // In the private same-task lane, the existing trace/receipt is the required audit, not that shared copy.
+        var privateTelemetry = LocalDotPhases.Enabled || task.Provider == LocalDotPhases.Provider;
+        if (privateTelemetry && result is not null)
+        {
+            try
+            {
+                if (!LocalDotPhases.Enabled || task.Provider != LocalDotPhases.Provider ||
+                    LocalDotPhases.ReadScope() is not { } statsScope ||
+                    task.UserId != statsScope.Owner || task.StoryProjectId != statsScope.Project ||
+                    task.ChapterId != statsScope.Chapter || task.ChapterVersion != statsScope.Version ||
+                    result.TaskId != task.Id || result.ExpectedChapterVersion != statsScope.Version ||
+                    result.Contract is not { } statsContract || statsContract.ProjectId != statsScope.Project ||
+                    statsContract.ChapterId != statsScope.Chapter || statsContract.OutlineId != statsScope.Outline ||
+                    statsContract.ChapterNumber != statsScope.Number)
+                    throw new LocalDotHoldException();
+            }
+            catch (LocalDotHoldException)
+            {
+                return await FailAsync(task, trace, "LOCAL_DOT_HOLD", "仅核查同一原任务，不要重新提交。", result);
+            }
+        }
+
         // 草稿与任务标记在同一次章节保存中写入。若此处进程退出，恢复器可据此确认成功。
         await FinishWithTraceAsync(task, trace, null, null, postProcessingPending: !skipEnqueue);
         await PublishAsync(task, CancellationToken.None);
@@ -259,7 +332,10 @@ public sealed class ChapterDraftJob(
         {
             try
             {
-                BackgroundJob.Enqueue<ChapterDraftPostProcessingJob>(
+                if(formalRequired)
+                    BackgroundJob.Enqueue<ChapterDraftPostProcessingJob>(
+                       job=>job.ExecuteNativeFirstCaseAsync(projectId,chapterId,task.Id,text,task.UserId,CancellationToken.None));
+                else BackgroundJob.Enqueue<ChapterDraftPostProcessingJob>(
                     job => job.ExecuteAsync(projectId, chapterId, task.Id, text, task.UserId, CancellationToken.None));
             }
             catch (Exception ex)
@@ -275,7 +351,12 @@ public sealed class ChapterDraftJob(
             await PublishAsync(task, CancellationToken.None);
         }
         if (result is not null)
-            await LogGenerationAsync(projectId, result);
+        {
+            if (privateTelemetry)
+                logger.LogInformation("Private Dot task {TaskId}: canonical draft trace and receipts retained; no shared manuscript statistics copy.", task.Id);
+            else
+                await LogGenerationAsync(projectId, result);
+        }
         return true;
     }
 
@@ -398,6 +479,38 @@ public sealed class ChapterDraftJob(
         }
     }
 
+    private async Task<bool> LocalReady(LocalDotPhases.Scope local, BackgroundTaskRecord task, CancellationToken ct, bool requireSourcePin = false)
+    {
+        var chapter = await tasks.ReadChapterAsync(local.Project, local.Chapter, ct);
+        if (!await db.StoryOutlines.AsNoTracking().AnyAsync(o => o.Id == local.Outline && o.StoryProjectId == local.Project &&
+            o.PreviousOutlineId == null && o.SourceNovelId == null && o.Mode == GenerationMode.Original, ct)
+            || !await db.StoryProjects.AsNoTracking().AnyAsync(p => p.Id == local.Project && p.UserId == local.Owner, ct))
+            return false;
+        var before = await db.Chapters.AsNoTracking().Where(c => c.StoryProjectId == local.Project && c.StoryOutlineId == local.Outline
+            && c.Number < local.Number).OrderBy(c => c.Number).ToListAsync(ct);
+        if (before.Count != local.Number - 1) return false;
+        for (var i = 0; i < before.Count; i++)
+        {
+            var p = before[i];
+            if (p.Number != i + 1 || p.Status != ChapterStatus.Finalized || string.IsNullOrWhiteSpace(p.FinalText)
+                || p.FinalText != p.DraftText || p.LastDraftTaskId is not { } picked || !await db.BackgroundTasks.AsNoTracking().AnyAsync(
+                    x => x.Id == picked && x.UserId == local.Owner && x.StoryProjectId == local.Project && x.ChapterId == p.Id &&
+                    x.Provider == LocalDotPhases.Provider && x.TaskType == BackgroundTaskType.ChapterDraftGeneration &&
+                    x.Status == BackgroundTaskStatus.Completed && !x.PostProcessingPending && x.PostProcessingWarning == null, ct)
+                || !await StagedDerivedPublication.IsSelectedAsync(db, local.Owner, local.Project, local.Outline, p.Id, ct))
+                return false;
+        }
+        if (await db.Chapters.AsNoTracking().AnyAsync(c => c.StoryProjectId == local.Project &&
+            (c.StoryOutlineId != local.Outline || c.Number > local.Number), ct) ||
+            requireSourcePin && !await StagedDerivedPublication.CheckPinnedSourcesAsync(db, local.Owner, local.Project,
+                local.Outline, local.Chapter, local.Number, local.Version, task.Id, ct))
+            return false;
+        return DateTimeOffset.UtcNow < local.Expires && chapter is not null && LocalDotPhases.Matches(local, chapter, task.UserId)
+            && task.StoryProjectId == local.Project && task.ChapterId == local.Chapter && task.ChapterVersion == local.Version
+            && await db.BackgroundTasks.AsNoTracking().AnyAsync(t => t.Id == task.Id
+                && t.RequestId == task.RequestId && t.Provider == LocalDotPhases.Provider && t.Status == BackgroundTaskStatus.Running, ct);
+    }
+
     private async Task ApplyUserLlmPreferenceAsync(Guid? userId, CancellationToken ct)
     {
         if (userId is null) return;
@@ -416,6 +529,7 @@ public sealed class ChapterDraftJob(
         "StructuralValidate" or "SemanticJudge" => ("正在校验草稿", 60),
         "TargetedRepair" => ("正在修复并重新校验", 75),
         "SummaryGround" => ("正在核对摘要", 80),
+        "SelectedSourceEvidence" => ("正在核对前章出处", 85),
         "Commit" => ("正在保存草稿", 95),
         _ => ("正在准备章节上下文", 15),
     };

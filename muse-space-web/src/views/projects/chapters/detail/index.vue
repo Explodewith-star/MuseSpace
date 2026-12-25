@@ -13,14 +13,19 @@ import AppSelect from '@/components/base/AppSelect.vue'
 import ChapterExportDialog from '../ChapterExportDialog.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import ChapterDraftTracePanel from './ChapterDraftTracePanel.vue'
+import ChapterDraftRecoveryPanel from './ChapterDraftRecoveryPanel.vue'
 import FirstCaseChapterOnePreparedStatusPanel from './FirstCaseChapterOnePreparedStatusPanel.vue'
 import FirstCaseOriginalDraftTrial from './FirstCaseOriginalDraftTrial.vue'
+import ChapterIdentityPolicyPanel from './ChapterIdentityPolicyPanel.vue'
+import FirstCaseNativeDraftPanel from './FirstCaseNativeDraftPanel.vue'
+import { validNativePage, type NativePage } from '@/api/first-case-native-draft-contract'
 import { originalDraftTrialEnabled } from '@/api/first-case-original-draft'
 import { chapterOneStatusEnabled } from '@/api/first-case-ch1-material-status'
 import type { PreparedPageClues } from '@/api/first-case-ch1-prepared-page'
 import { useAuthStore } from '@/store/modules/auth'
 import { useProjectStore } from '@/store/modules/project'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
+import { nativeIdentityConfirmed, nativeRoleEvidenceEnabled } from './roleContinuation'
 
 const router = useRouter()
 const route = useRoute()
@@ -55,6 +60,7 @@ const {
   triggerGenerateDraft,
   autoPlanLoading,
   generateDraftLoading,
+  privateSubmitLatched,
   originalDraftReceiptState,
   refreshOriginalDraftReceipt,
   goalMissing,
@@ -64,6 +70,21 @@ const {
   slowLoading,
   chapterLoadError,
   chapterReadFresh,
+  rolePrototype,
+  rolePrototypeLocked,
+  rolePrototypeGenerationBlocked,
+  roleContinuation,
+  roleCanAdopt,
+  roleCanPlaceNext,
+  roleNextChapterId,
+  rolePlaceVisible,
+  rolePlaceBusy,
+  rolePlaceMessage,
+  rolePlaceForm,
+  openRolePlacement,
+  submitRolePlacement,
+  readIdentityScope,
+  saveIdentityPolicy,
   retryChapterLoad,
   revisionLoading,
   showRevisionModal,
@@ -80,8 +101,22 @@ const {
 
 const statusAuth = useAuthStore()
 const statusProjects = useProjectStore()
+const recoveryLatched = ref(false)
+const recoveryPathActive = computed(() => !!chapter.value?.privateRecoveryParentTaskId || recoveryLatched.value)
+watch(() => [route.params.id, route.params.chapterId, statusAuth.user?.id], () => { recoveryLatched.value = false }, { flush: 'sync' })
 const statusPanelEnabled = chapterOneStatusEnabled()
 const originalTrialEnabled = originalDraftTrialEnabled()
+// Only the server discriminator controls this lane; a failed status GET never enables a fallback.
+const firstCaseNative = computed(() => chapter.value?.firstCaseNativeDraft === true)
+const nativeRoleEvidence = computed(() => nativeRoleEvidenceEnabled(chapter.value))
+const nativeIdentityReady = computed(() => nativeIdentityConfirmed(chapter.value))
+const nativeCandidate = ref<{ taskId: string; chapterVersion: number } | null>(null)
+const nativeCanAdopt = computed(() => chapterReadFresh.value && chapter.value?.managedPublication === true &&
+  chapter.value.managedPublicationCanAdopt === true && !!nativeCandidate.value &&
+  (!nativeRoleEvidence.value || (nativeIdentityReady.value && chapter.value.managedPublicationState === 'ready' && !chapter.value.finalText)) &&
+  chapter.value.lastDraftTaskId === nativeCandidate.value.taskId &&
+  chapter.value.adoptionVersion === nativeCandidate.value.chapterVersion)
+watch(() => [route.params.id, route.params.chapterId, statusAuth.user?.id], () => { nativeCandidate.value = null }, { flush: 'sync' })
 const statusPageEpoch = ref(0)
 
 watch([chapter, outline, () => statusAuth.token, () => statusProjects.current], () => {
@@ -115,6 +150,39 @@ function readFirstCaseStatusClues(): PreparedPageClues {
     outlineParentId: currentOutline?.previousOutlineId,
     paused: !chapterReadFresh.value || loading.value || outlineLoading.value || statusProjects.loading || saving.value || !!editingSection.value,
   }
+}
+
+function readNativePage(): NativePage | undefined {
+  const clues = readFirstCaseStatusClues()
+  if (!firstCaseNative.value || statusAuth.user?.role !== 'User' || clues.paused ||
+    clues.viewName !== 'ChapterDetail' || clues.viewerId !== clues.projectOwnerId ||
+    clues.projectType !== '原创主线' || clues.projectId !== clues.routeProjectId ||
+    clues.chapterProjectId !== clues.projectId || clues.outlineProjectId !== clues.projectId ||
+    clues.chapterId !== clues.routeChapterId || clues.chapterOutlineId !== clues.outlineId ||
+    clues.outlineMode !== 'Original' || clues.outlineIsDefault !== true ||
+    clues.outlineIndex !== 1 || clues.outlineParentId != null ||
+    outline.value?.sourceNovelId != null) return
+  const { viewerId, projectId, outlineBranchId, outlineId, chapterId, chapterNumber } = clues
+  if (!viewerId || !projectId || !outlineBranchId || !outlineId || !chapterId || chapterNumber == null) return
+  const currentChapterVersion = chapter.value?.adoptionVersion
+  if (currentChapterVersion == null) return
+  const page: NativePage = { pageKey: clues.pageKey, epoch: clues.localEpoch, ownerId: viewerId,
+    projectId, branchId: outlineBranchId, outlineId, chapterId, chapterNumber, currentChapterVersion }
+  return validNativePage(page) ? page : undefined
+}
+
+async function placeRoleSuccessor() {
+  const next = await submitRolePlacement()
+  if (next) await router.push({ name: 'ChapterDetail', params: { id: route.params.id, chapterId: next } })
+}
+async function openPlacedRoleSuccessor() {
+  const next = roleNextChapterId.value
+  if (next) await router.push({ name: 'ChapterDetail', params: { id: route.params.id, chapterId: next } })
+}
+
+function nativeTaskSettled(taskId: string) {
+  void refreshDraftTask(taskId)
+  void retryChapterLoad()
 }
 
 const restrictions = computed(() => characters.value.filter(c =>
@@ -211,7 +279,7 @@ const validationLabels: Record<string, string> = {
         <i class="i-lucide-arrow-left" />
         返回章节列表
       </button>
-      <AppButton v-if="chapter" size="sm" @click="exportModalOpen = true">
+      <AppButton v-if="chapter && !rolePrototype" size="sm" @click="exportModalOpen = true">
         <i class="i-lucide-download" /> 导出本章
       </AppButton>
     </div>
@@ -230,8 +298,17 @@ const validationLabels: Record<string, string> = {
     </AppCard>
 
     <template v-else-if="chapter">
-      <FirstCaseChapterOnePreparedStatusPanel v-if="statusPanelEnabled" :read-clues="readFirstCaseStatusClues" />
-      <FirstCaseOriginalDraftTrial v-if="originalTrialEnabled" :read-clues="readFirstCaseStatusClues" />
+      <FirstCaseChapterOnePreparedStatusPanel v-if="statusPanelEnabled && !rolePrototype" :read-clues="readFirstCaseStatusClues" />
+      <ChapterIdentityPolicyPanel
+        :key="`${statusAuth.user?.id}/${chapter.storyProjectId}/${chapter.id}`"
+        :chapter="chapter" :read-scope="readIdentityScope" :save-policy="saveIdentityPolicy" :busy="saving"
+        :can-edit="!editingSection && !draftTask && !generateDraftLoading && !privateSubmitLatched && !rolePrototypeLocked"
+      />
+      <FirstCaseNativeDraftPanel
+        v-if="firstCaseNative" :key="`${statusAuth.user?.id}/${chapter.storyProjectId}/${chapter.id}`"
+        :read-page="readNativePage" :identity-confirmed="nativeIdentityReady" :role-evidence="nativeRoleEvidence" @settled="nativeTaskSettled" @adoptable="nativeCandidate = $event" @refresh-page="retryChapterLoad()"
+      />
+      <FirstCaseOriginalDraftTrial v-else-if="originalTrialEnabled && !rolePrototype" :read-clues="readFirstCaseStatusClues" />
       <!-- 基本信息卡片 -->
       <AppCard class="section-card">
         <div class="section-header">
@@ -242,7 +319,7 @@ const validationLabels: Record<string, string> = {
               {{ statusLabel }}
             </AppBadge>
           </div>
-          <AppButton v-if="editingSection !== 'meta'" variant="ghost" size="sm" @click="startEdit('meta')">
+          <AppButton v-if="!nativeRoleEvidence && editingSection !== 'meta' && (!rolePrototype || (!rolePrototypeLocked && chapter.rolePrototypeConfigurable === true))" variant="ghost" size="sm" @click="startEdit('meta')">
             <i class="i-lucide-pencil" /> 编辑
           </AppButton>
         </div>
@@ -267,7 +344,7 @@ const validationLabels: Record<string, string> = {
           <AppInput v-model="metaForm.title" label="章节标题" placeholder="第X章标题" />
           <AppTextarea v-model="metaForm.goal" label="本章目标" placeholder="这一章需要完成什么叙事任务？" :rows="2" />
           <AppTextarea v-model="metaForm.summary" label="章纲概要" placeholder="用几句话概括本章计划..." :rows="3" />
-          <div class="field-block">
+          <div v-if="!firstCaseNative && !rolePrototype" class="field-block">
             <span class="field-label">章节状态</span>
             <div class="status-options">
               <button
@@ -295,7 +372,7 @@ const validationLabels: Record<string, string> = {
           </h2>
           <div class="header-actions">
             <AppButton
-              v-if="editingSection !== 'plan'"
+              v-if="!firstCaseNative && !rolePrototype && editingSection !== 'plan'"
               variant="ghost"
               size="sm"
               :loading="autoPlanLoading"
@@ -304,7 +381,7 @@ const validationLabels: Record<string, string> = {
               <i class="i-lucide-sparkles" /> 自动填充计划
             </AppButton>
             <AppButton
-              v-if="editingSection !== 'plan'"
+              v-if="!rolePrototype && editingSection !== 'plan'"
               variant="ghost"
               size="sm"
               @click="startEdit('plan')"
@@ -445,35 +522,44 @@ const validationLabels: Record<string, string> = {
           </h2>
           <div class="header-actions">
             <AppButton
-              v-if="editingSection !== 'draft'"
+              v-if="!firstCaseNative && editingSection !== 'draft'"
               variant="ghost"
               size="sm"
               :loading="generateDraftLoading"
-              :disabled="!!originalDraftReceiptState || generateDraftLoading || !!editingSection || autoPlanLoading"
+              :disabled="chapter.identityPolicyStale === true || rolePrototypeGenerationBlocked || saving || recoveryPathActive || !!originalDraftReceiptState || generateDraftLoading || privateSubmitLatched || !!editingSection || autoPlanLoading"
               @click="triggerGenerateDraft"
             >
               <i class="i-lucide-wand-2" /> 生成本章草稿
             </AppButton>
             <AppButton
-              v-if="editingSection !== 'draft' && chapter.draftText"
+              v-if="!firstCaseNative && !rolePrototype && editingSection !== 'draft' && chapter.draftText"
               variant="ghost"
               size="sm"
               :loading="revisionLoading"
+              :disabled="chapter.managedPublication"
               @click="showRevisionModal = true"
             >
               <i class="i-lucide-pencil-line" /> 修改草稿
             </AppButton>
             <AppButton
-              v-if="editingSection !== 'draft' && chapter.draftText"
+              v-if="(firstCaseNative ? (nativeRoleEvidence ? nativeCanAdopt : !rolePrototype) : (!rolePrototype || (roleContinuation && roleCanAdopt))) && editingSection !== 'draft' && chapter.draftText"
               variant="ghost"
               size="sm"
               :loading="adoptDraftLoading"
-              @click="triggerAdoptDraft"
+              :disabled="firstCaseNative ? !nativeCanAdopt : rolePrototype ? !roleCanAdopt : chapter.managedPublication && !chapter.managedPublicationCanAdopt"
+              @click="triggerAdoptDraft(firstCaseNative ? nativeCandidate ?? undefined : undefined)"
             >
               <i class="i-lucide-check-check" /> 采用为定稿
             </AppButton>
+            <span v-if="(chapter.privateSingleSubmit || rolePrototype) && privateSubmitLatched && !draftTask" role="status">提交回执待核，只能查询原任务。</span>
+            <span v-if="chapter.managedPublication && !rolePrototype" role="status">
+              {{ chapter.managedPublicationState === 'ready' ? '草稿与记忆候选待选，尚未发布'
+                : chapter.managedPublicationState === 'published' ? '已采用，共享记忆已发布'
+                : chapter.managedPublicationState === 'held' ? '发布状态待核，请查看原任务'
+                : '后处理尚未完成，不可采用' }}
+            </span>
             <AppButton
-              v-if="editingSection !== 'draft'"
+              v-if="!firstCaseNative && !rolePrototype && editingSection !== 'draft'"
               variant="ghost"
               size="sm"
               @click="startEdit('draft')"
@@ -482,7 +568,35 @@ const validationLabels: Record<string, string> = {
             </AppButton>
           </div>
         </div>
+        <p v-if="rolePrototype && !roleContinuation && !nativeRoleEvidence" role="status">角色 ID 原型仅供隔离验证：页面只读展示渲染正文，不允许采用、自动修订、手工补稿或正式推进；原任务提交后只查询，不重新发起。</p>
+        <p v-else-if="nativeRoleEvidence && !roleContinuation" role="status">首案角色与摘要证据：请按本章专用授权生成或核查同一原任务；采用须核对首案候选版本和原任务，不走普通生成。</p>
+        <section v-else-if="roleContinuation" aria-label="角色续章状态" class="reference-panel">
+          <p role="status">{{ chapter.managedPublicationState === 'published' && chapter.roleSelectionId
+            ? '本章已采用；原稿与选稿证据保留。'
+            : chapter.managedPublicationState === 'ready' && (firstCaseNative ? nativeCanAdopt : roleCanAdopt)
+              ? '草稿及后处理已核对，可由作者明确采用。'
+              : chapter.managedPublicationState === 'held' || draftTask?.status === 'Failed'
+                ? '原任务未通过，不能采用或放置下一章；请查看原任务。'
+                : '等待原稿与后处理完成，不能采用或放置下一章。' }}</p>
+          <p>仅当真实前章已采用、版本及原文证据一致时，才可放置下一章；不会自动启动生成或重抽。</p>
+          <AppButton v-if="roleCanPlaceNext" size="sm" @click="openRolePlacement">放置下一章</AppButton>
+          <AppButton v-if="roleNextChapterId" size="sm" @click="openPlacedRoleSuccessor">打开已放置下一章</AppButton>
+          <p v-if="rolePlaceMessage" role="alert">{{ rolePlaceMessage }}</p>
+        </section>
+        <p v-if="rolePrototype && !firstCaseNative && !chapter.privateSingleSubmit" role="status">当前只允许配置或读取，尚无本章独立写手授权，生成入口保持禁用。</p>
 
+        <ChapterDraftRecoveryPanel
+          v-if="!firstCaseNative && !rolePrototype && chapter && statusAuth.user?.role === 'User'"
+          :key="`${statusAuth.user.id}/${route.params.id}/${chapter.id}`"
+          :owner="statusAuth.user.id"
+          :project="String(route.params.id)"
+          :chapter="chapter.id"
+          :failed-task="chapter.privateRecoveryParentTaskId"
+          :basis="chapter.privateRecoveryChapterVersion"
+          :enabled="chapterReadFresh && !editingSection && !generateDraftLoading && !autoPlanLoading"
+          @guarded="recoveryLatched = $event"
+          @completed="retryChapterLoad()"
+        />
         <ChapterDraftTracePanel
           v-if="chapter"
           :key="chapter.id"
@@ -501,6 +615,7 @@ const validationLabels: Record<string, string> = {
         </p>
         <p v-else-if="editingSection && editingSection !== 'draft'" class="empty-hint" role="status">请先保存或取消当前编辑，再生成草稿。</p>
         <p v-else-if="autoPlanLoading" class="empty-hint" role="status">等待章节计划填充完成后再生成草稿。</p>
+        <p v-else-if="chapter.identityPolicyStale" class="empty-hint" role="status">身份清单已失效，请先复核并重新确认本章清单。</p>
         <p v-else-if="goalMissing" class="empty-hint">
           生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。
         </p>
@@ -515,7 +630,7 @@ const validationLabels: Record<string, string> = {
                 <strong>{{ validationLabels[item.dimension] ?? item.dimension }}</strong> {{ item.evidence }}
               </li>
             </ul>
-            <p v-if="draftTask.postProcessingPending">正文可编辑，后台正在提取事件、事实和一致性建议。</p>
+            <p v-if="draftTask.postProcessingPending">{{ rolePrototype ? '原型正文仅供读取，后台处理尚未完成，请查询原任务。' : '正文可编辑，后台正在提取事件、事实和一致性建议。' }}</p>
             <p v-if="draftTask.postProcessingWarning" class="draft-error">{{ draftTask.postProcessingWarning }}</p>
             <p v-if="draftTask.traceWarning" class="draft-error">{{ draftTask.traceWarning }}</p>
             <details>
@@ -551,7 +666,7 @@ const validationLabels: Record<string, string> = {
           </div>
         </div>
 
-        <section v-if="outline?.mode === 'Original' || disclosures.length" class="reference-panel" aria-label="本章信息边界">
+        <section v-if="!rolePrototype && (outline?.mode === 'Original' || disclosures.length)" class="reference-panel" aria-label="本章信息边界">
           <div class="reference-panel__head">
             <span class="field-label">本章信息边界 · {{ disclosures.length ? '按角色限定' : '自动隔离' }}</span>
             <AppButton
@@ -621,6 +736,10 @@ const validationLabels: Record<string, string> = {
             <i :class="draftExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
             {{ draftExpanded ? '收起' : '展开全文' }}
           </button>
+          <div v-else-if="firstCaseNative" class="empty-hint">
+            尚无候选草稿。请在本章首案（Dot）入口核对原任务和批准版本，勿改用普通生成或手工补稿。
+          </div>
+          <div v-else-if="rolePrototype" class="empty-hint">{{ rolePrototypeLocked ? '原型尚无可读取正文，当前仅查询原任务；不得重抽或补稿。' : '原型尚无正文，实际生成仍需服务端批准的独立试验授权。' }}</div>
           <div v-else-if="chapter.status === 4" class="empty-hint">
             上次生成的草稿未通过校验。请检查本章计划后重新生成，或手动编写草稿。
           </div>
@@ -705,7 +824,7 @@ const validationLabels: Record<string, string> = {
           <h2 class="section-title">
             <i class="i-lucide-book-open" /> 定稿
           </h2>
-          <AppButton v-if="editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
+          <AppButton v-if="!firstCaseNative && !rolePrototype && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
             <i class="i-lucide-pencil" /> 编辑
           </AppButton>
         </div>
@@ -729,8 +848,22 @@ const validationLabels: Record<string, string> = {
       </AppCard>
     </template>
 
+    <AppModal v-if="roleContinuation" v-model="rolePlaceVisible" title="放置下一章" :closable="!rolePlaceBusy">
+      <p>前章选稿证据与版本已绑定；请按已批准材料原字填写下一章内容，不擅自删改。系统继承角色 ID，但不会自动继承前章必须执行的动作。</p>
+      <div class="role-place-fields">
+        <label>下一章标题 <input v-model="rolePlaceForm.title" maxlength="500" :disabled="rolePlaceBusy" /></label>
+        <label>下一章目标 <textarea v-model="rolePlaceForm.goal" rows="4" maxlength="8000" :disabled="rolePlaceBusy" /></label>
+        <label>下一章概要 <textarea v-model="rolePlaceForm.summary" rows="4" maxlength="16000" :disabled="rolePlaceBusy" /></label>
+      </div>
+      <p v-if="rolePlaceMessage" role="alert">{{ rolePlaceMessage }}</p>
+      <template #footer>
+        <AppButton variant="secondary" :disabled="rolePlaceBusy" @click="rolePlaceVisible = false">取消</AppButton>
+        <AppButton :loading="rolePlaceBusy" :disabled="!roleCanPlaceNext" @click="placeRoleSuccessor">确认放置下一章</AppButton>
+      </template>
+    </AppModal>
+
     <ChapterExportDialog
-      v-if="chapter"
+      v-if="chapter && !rolePrototype"
       v-model="exportModalOpen"
       :project-id="chapter.storyProjectId"
       :outline-id="chapter.storyOutlineId"
@@ -768,6 +901,7 @@ const validationLabels: Record<string, string> = {
 
     <!-- 草稿修改弹框 -->
     <AppModal
+      v-if="!firstCaseNative && !rolePrototype"
       v-model="showRevisionModal"
       title="修改草稿"
       width="540px"
@@ -1377,5 +1511,11 @@ const validationLabels: Record<string, string> = {
 .revision-textarea:focus {
   outline: none;
   border-color: var(--color-primary);
+}
+.role-place-fields { display: grid; gap: 12px; margin: 12px 0; }
+.role-place-fields label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; }
+.role-place-fields input, .role-place-fields textarea {
+  width: 100%; box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 8px;
+  padding: 8px 10px; color: var(--color-text-primary); background: var(--color-bg-surface); font: inherit;
 }
 </style>

@@ -22,6 +22,9 @@ export function initChaptersState(options?: {
 
   const chapters = ref<ChapterResponse[]>([])
   const loading = ref(false)
+  const chapterListKnown = ref(false)
+  const roleProtectedOutline = computed(() => chapters.value.some(c => c.identityPolicy?.version === 2 || c.roleContinuationEnabled === true))
+  const roleOrdinaryMutationBlocked = computed(() => roleProtectedOutline.value || loading.value || !chapterListKnown.value)
   let loadVersion = 0
 
   const drawerOpen = ref(false)
@@ -37,7 +40,7 @@ export function initChaptersState(options?: {
   const createScopeLost = computed(() => drawerOpen.value && (
     !createOutlineId.value || currentCreateOutline() !== createOutlineId.value || drawerScopeEpoch.value !== scopeEpoch.value
   ))
-  const canSubmitCreate = computed(() => drawerOpen.value && !createLoading.value && !createScopeLost.value)
+  const canSubmitCreate = computed(() => drawerOpen.value && !createLoading.value && !createScopeLost.value && !roleOrdinaryMutationBlocked.value)
   const createForm = reactive<CreateChapterForm>({ number: '', title: '', summary: '', goal: '' })
 
   const deleteTarget = ref<ChapterResponse | null>(null)
@@ -47,6 +50,7 @@ export function initChaptersState(options?: {
 
   async function loadChapters(): Promise<void> {
     const version = ++loadVersion
+    chapterListKnown.value = false
     const outlineId = options?.getSelectedOutlineId?.()
     if (options?.getSelectedOutlineId && !outlineId) {
       chapters.value = []
@@ -57,7 +61,10 @@ export function initChaptersState(options?: {
     loading.value = true
     try {
       const list = await getChapters(projectId, outlineId)
-      if (version === loadVersion) chapters.value = list.sort((a, b) => a.number - b.number)
+      if (version === loadVersion) {
+        chapters.value = list.sort((a, b) => a.number - b.number)
+        chapterListKnown.value = true
+      }
     } catch {
       // handled
     } finally {
@@ -68,7 +75,7 @@ export function initChaptersState(options?: {
   const createTrigger = ref(0)
 
   function openCreate(): void {
-    if (disposed || createLoading.value) return
+    if (disposed || createLoading.value || roleOrdinaryMutationBlocked.value) return
     if (!drawerOpen.value) {
       const outlineId = currentCreateOutline()
       if (!outlineId) {
@@ -117,11 +124,11 @@ export function initChaptersState(options?: {
   }
 
   function openDelete(chapter: ChapterResponse): void {
-    deleteTarget.value = chapter
+    if (!roleOrdinaryMutationBlocked.value) deleteTarget.value = chapter
   }
 
   async function confirmDelete(): Promise<void> {
-    if (!deleteTarget.value) return
+    if (!deleteTarget.value || roleOrdinaryMutationBlocked.value) return
     deleteLoading.value = true
     try {
       await deleteChapter(projectId, deleteTarget.value.id)
@@ -141,7 +148,7 @@ export function initChaptersState(options?: {
    * 用于消除删除章节后编号出现的空洞。
    */
   async function reorderAll(): Promise<void> {
-    if (reorderLoading.value || chapters.value.length === 0) return
+    if (roleOrdinaryMutationBlocked.value || reorderLoading.value || chapters.value.length === 0) return
     // 检查是否真的有空洞或不连续
     const ids = chapters.value.map((c) => c.id)
     const hasGap = chapters.value.some((c, i) => c.number !== i + 1)
@@ -165,6 +172,8 @@ export function initChaptersState(options?: {
   return {
     chapters,
     loading,
+    roleProtectedOutline,
+    roleOrdinaryMutationBlocked,
     loadChapters,
     drawerOpen,
     createTrigger,

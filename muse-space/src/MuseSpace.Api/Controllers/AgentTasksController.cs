@@ -50,6 +50,7 @@ public class AgentTasksController : ControllerBase
     public async Task<ActionResult<ApiResponse<AgentTaskResponse>>> Trigger(
         Guid projectId, [FromBody] AgentTaskRequest request, CancellationToken cancellationToken)
     {
+        if (await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken)) return Conflict(ApiResponse<AgentTaskResponse>.Fail("首案仅允许本机专用单章入口。"));
         if (string.IsNullOrWhiteSpace(request.AgentType))
             return BadRequest(ApiResponse<AgentTaskResponse>.Fail("agentType 不能为空"));
 

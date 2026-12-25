@@ -61,6 +61,7 @@ public sealed class DraftPipelineContext
 
     /// <summary>渲染后的 User Prompt（由 PromptCompileStep 设置）</summary>
     public string? RenderedUserPrompt { get; set; }
+    public string? RecoveryWriterInstruction { get; init; }
 
     // Source steps populate only the portions supported by earlier prose or the current plan.
     public Dictionary<string, string> OriginalEvidence { get; } = new(StringComparer.OrdinalIgnoreCase);

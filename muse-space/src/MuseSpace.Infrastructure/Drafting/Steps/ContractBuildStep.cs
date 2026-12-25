@@ -56,6 +56,22 @@ public sealed class ContractBuildStep : IDraftPipelineStep
             context.ProjectId, chapter, outline, outlineChapters, context.Options, project?.Genre,
             context.ContinuitySourcePolicy);
 
+        if (!MuseSpace.Infrastructure.Llm.LocalIdentityPolicyPin.Matches(chapter))
+        {
+            context.ShouldAbort=true;context.FailureCode="IDENTITY_POLICY_NOT_CONFIRMED";context.State=DraftState.Failed;return false;
+        }
+        if(contract.IdentityPolicy is {Version:2}&&
+            (!MuseSpace.Infrastructure.Llm.LocalIdentityPolicyPin.RolePrototypeEnabled||context.UsesApprovedWriterInputs||
+                contract.ContinuitySourcePolicy is not null||(!MuseSpace.Infrastructure.Llm.LocalIdentityPolicyPin.RoleLifecycleExecution(chapter.StoryProjectId,chapter.StoryOutlineId,chapter.Id,chapter.Number)&&contract.ChapterNumber!=1)||
+                contract.GenerationMode!=MuseSpace.Domain.Enums.GenerationMode.Original||
+                outline.SourceNovelId is not null||outline.PreviousOutlineId is not null||
+                outlineChapters.Count!=contract.ChapterNumber||chapter.DraftText is not null||chapter.FinalText is not null||chapter.LastDraftTaskId is not null||
+                context.RecoveryWriterInstruction is not null))
+        {
+            context.ShouldAbort=true;context.FailureCode="ROLE_PROTOCOL_SCOPE_HOLD";context.State=DraftState.Failed;return false;
+        }
+        if(contract.IdentityPolicy is {Version:2} && MuseSpace.Infrastructure.Llm.LocalIdentityPolicyPin.RoleLifecycleExecution(chapter.StoryProjectId,chapter.StoryOutlineId,chapter.Id,chapter.Number))
+            contract=contract with { CreativeContext=null,ProjectGenre=null,BranchTopic=null,ContinuationAnchor=null,SourceRangeStart=null,SourceRangeEnd=null };
         context.Contract = contract;
         var sourcePolicyIssue = ContractBuilder.ValidateContinuitySourcePolicy(contract, context.Options);
         if (sourcePolicyIssue is null && contract.ContinuitySourcePolicy is not null && chapter.StoryOutlineId != outline.Id)

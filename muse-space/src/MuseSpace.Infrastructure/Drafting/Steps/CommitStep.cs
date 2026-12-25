@@ -4,6 +4,8 @@ using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Llm;
+using MuseSpace.Infrastructure.Persistence.Repositories;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -41,6 +43,45 @@ public sealed class CommitStep : IDraftPipelineStep
         }
 
         var contract = context.Contract!;
+        if(contract.IdentityPolicy is {Version:2} confirmedRoles)
+        {
+            var rendered = context.Trace?.OriginalWriterReply is { } firstReply
+                ? MuseSpace.Contracts.Chapters.ChapterRoleTokenProtocol.Render(firstReply,confirmedRoles) : null;
+            if(rendered is not { Valid:true }||rendered.SceneText!=context.DraftText||
+                rendered.Summary!=context.DraftSummary||rendered.StructuredBody!=context.Trace?.OriginalStructuredBody)
+            {
+                context.ShouldAbort=true;context.RequiresReview=true;context.FailureCode="ROLE_PROTOCOL_RENDER_MISMATCH";
+                context.State=DraftState.Failed;return false;
+            }
+        }
+        if(contract.IdentityPolicy is {Version:2} evidencePolicy&&
+           (context.Trace?.RequiredSummaryEvidenceProtocol is not null||
+            LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber))&&
+           (!LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber)||
+            !MuseSpace.Contracts.Chapters.ChapterSummaryEvidence.ValidateTrace(context.Trace,evidencePolicy)))
+        {
+            context.ShouldAbort=true;context.RequiresReview=true;context.FailureCode="ROLE_PROTOCOL_SUMMARY_HOLD";
+            context.AbortReason="缺少已验证的原正文摘要证据，未保存候选。";
+            context.State=DraftState.Failed;return false;
+        }
+        if(contract.IdentityPolicy is {Version:2} && (context.Trace?.OriginalWriterProtocol!=MuseSpace.Contracts.Chapters.ChapterRoleTokenProtocol.Version||
+             context.Trace.OriginalRenderedDraftSha256!=MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(context.DraftText!)||
+             context.Trace.OriginalDraft!=context.DraftText||context.Trace.OriginalStructuredBody is null||
+             context.DraftSummary is null||context.Trace.OriginalRenderedSummary!=context.DraftSummary||
+             context.Trace.OriginalRenderedSummarySha256!=MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(context.DraftSummary)||
+             !LocalIdentityPolicyPin.RoleWriterAllowed(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber,contract.ContinuitySourcePolicy)))
+        {
+            context.ShouldAbort=true;context.RequiresReview=true;context.FailureCode="ROLE_PROTOCOL_PROVENANCE_HOLD";
+            context.State=DraftState.Failed;return false;
+        }
+        if(contract.IdentityPolicy is { } identity && MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.ValidateBody(identity,context.DraftText!) is {Count:>0} violations)
+        {
+            context.Trace?.StructuralIssues.AddRange(violations);
+            context.ValidationIssues.AddRange(violations);
+            context.ShouldAbort=true;context.FailureCode="IDENTITY_POLICY_HOLD";
+            context.AbortReason=string.Join("；",violations);context.State=DraftState.Failed;
+            return false;
+        }
         var chapter = await _chapterRepo.GetByIdAsync(contract.ProjectId, contract.ChapterId, ct);
         if (chapter is null)
         {
@@ -50,6 +91,12 @@ public sealed class CommitStep : IDraftPipelineStep
             return false;
         }
 
+        if(contract.IdentityPolicy is {Version:2} rolePolicy &&
+            (!LocalIdentityPolicyPin.Matches(chapter)||chapter.IdentityPolicyJson!=MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.Serialize(rolePolicy)))
+        {
+            context.ShouldAbort=true;context.RequiresReview=true;context.FailureCode="ROLE_PROTOCOL_REVOKED";
+            context.State=DraftState.Failed;return false;
+        }
         if (context.ExpectedChapterVersion is { } version && chapter.Version != version)
         {
             context.ShouldAbort = true;
@@ -74,7 +121,22 @@ public sealed class CommitStep : IDraftPipelineStep
             }
         }
 
-        if (context.UsesApprovedWriterInputs &&
+        if (LocalDotPhases.HasSession)
+        {
+            if (contract.SelectedPredecessors is not { } pinned) throw new LocalDotHoldException();
+            foreach (var p in pinned)
+            {
+                var prior = await _chapterRepo.GetSnapshotAsync(contract.ProjectId, p.ChapterId, ct);
+                if (prior is null || prior.StoryOutlineId != p.OutlineId || prior.Number != p.Number
+                    || prior.Status != ChapterStatus.Finalized || prior.LastDraftTaskId != p.TaskId
+                    || prior.Version != p.Version || prior.FinalText is null || prior.DraftSummary is null
+                    || ChapterStoryText.Fingerprint(prior.FinalText) != p.FinalSha256
+                    || ChapterStoryText.Fingerprint(prior.DraftSummary) != p.SummarySha256)
+                    throw new LocalDotHoldException();
+            }
+        }
+
+        if ((context.UsesApprovedWriterInputs || context.Contract?.ContinuitySourcePolicy == NativeFirstCaseApproval.Policy) &&
             (context.CheckApprovedFirstChapterTargetAsync is not { } stillApproved || !await stillApproved(ct)))
         {
             context.ShouldAbort = true;
@@ -100,7 +162,17 @@ public sealed class CommitStep : IDraftPipelineStep
         if (chapter.Status is ChapterStatus.Planned or ChapterStatus.AwaitingReview)
             chapter.Status = ChapterStatus.Drafting;
 
-        await _chapterRepo.SaveAsync(contract.ProjectId, chapter, ct);
+        if (LocalDotPhases.HasSession)
+        {
+            var scope = LocalDotPhases.ReadScope() ?? throw new LocalDotHoldException();
+            if (_chapterRepo is not EfChapterRepository local || context.ExpectedChapterVersion is not uint expected
+                || context.TaskId is not Guid task || task == Guid.Empty || string.IsNullOrWhiteSpace(chapter.DraftSummary)
+                || contract.SelectedPredecessors is not { } sourcePins || !await local.SavePrivateDraftAsync(
+                    contract.ProjectId, contract.OutlineId, chapter, expected, task, scope.Owner, sourcePins,
+                    context.Trace?.SelectedSourceEvidence, scope, context.Trace?.RecoveryAttempt, ct))
+                throw new LocalDotHoldException();
+        }
+        else await _chapterRepo.SaveAsync(contract.ProjectId, chapter, ct);
 
         if (context.Trace is { } trace)
         {

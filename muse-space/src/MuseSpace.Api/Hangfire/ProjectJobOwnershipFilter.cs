@@ -4,6 +4,10 @@ using Hangfire.States;
 using Hangfire.Storage;
 using Microsoft.EntityFrameworkCore;
 using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Infrastructure.Llm;
+using MuseSpace.Infrastructure.Jobs;
+using MuseSpace.Domain.Enums;
+using MuseSpace.Domain.Entities;
 
 namespace MuseSpace.Api.Hangfire;
 
@@ -34,11 +38,12 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
                      AND job.method_name = 'ExecuteAsync' THEN 'suggestion'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
                      AND job.method_name IN ('ExecuteAsync', 'ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async',
-                                           'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async') THEN 'project'
+                                           'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async', 'ExecuteNativeFirstCaseAsync') THEN 'project'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterPlanEnrichJob'
                      AND job.method_name IN ('ExecuteByOutlineAsync', 'ExecuteByChapterAsync') THEN 'project'
                 WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ExtractNovelAssetsJob'
                      AND job.method_name = 'ExecuteSingleAsync' THEN 'project'
+                WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftPostProcessingJob' AND job.method_name = 'ExecuteNativeFirstCaseAsync' THEN 'project'
                 WHEN job.method_name = 'ExecuteAsync' AND job.type_name IN (
                     'MuseSpace.Infrastructure.Jobs.CanonConflictCheckJob',
                     'MuseSpace.Infrastructure.Jobs.CanonFactExtractionJob',
@@ -57,14 +62,15 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
                 END AS owner_type,
                 trim(both '"' from j.arguments->>CASE
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
-                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async') THEN 1 ELSE 0 END) AS owner_argument,
+                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async', 'ExecuteNativeFirstCaseAsync') THEN 1 ELSE 0 END) AS owner_argument,
                 trim(both '"' from j.arguments->>CASE
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
-                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async') THEN 2
+                         AND job.method_name IN ('ExecuteTrackedAsync', 'ExecuteBlankFirstChapterV1Async', 'ExecuteApprovedBlankFirstChapterV2Async', 'ExecuteApprovedSelectedChapterTwoV1Async', 'ExecuteNativeFirstCaseAsync') THEN 2
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftJob'
                          AND job.method_name = 'ExecuteAsync' THEN 1
                     WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterPlanEnrichJob'
                          AND job.method_name = 'ExecuteByChapterAsync' THEN 1
+                    WHEN job.type_name = 'MuseSpace.Infrastructure.Jobs.ChapterDraftPostProcessingJob' AND job.method_name = 'ExecuteNativeFirstCaseAsync' THEN 1
                     WHEN job.method_name = 'ExecuteAsync' AND job.type_name IN (
                         'MuseSpace.Infrastructure.Jobs.CanonConflictCheckJob',
                         'MuseSpace.Infrastructure.Jobs.CanonFactExtractionJob',
@@ -107,6 +113,16 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
 
     public void OnPerforming(PerformingContext context)
     {
+        if (LocalDotPhases.Enabled)
+        {
+            // The generic orphan scan references every job family's relations even
+            // for a single project job. In the private lane, a typed allowlist
+            // checks the exact original without reading any unrelated table.
+            using var localServices = scopeFactory.CreateScope();
+            var localDb = localServices.ServiceProvider.GetRequiredService<MuseSpaceDbContext>();
+            if (!context.Canceled && !PrivateJobIsOwned(localDb, context.BackgroundJob.Job)) context.Canceled = true;
+            return;
+        }
         if (context.BackgroundJob.Job.Type.Namespace != "MuseSpace.Infrastructure.Jobs"
             || !long.TryParse(context.BackgroundJob.Id, out var id))
             return;
@@ -115,6 +131,48 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
         var db = scope.ServiceProvider.GetRequiredService<MuseSpaceDbContext>();
         if (Query(db).Any(job => job.Id == id))
             context.Canceled = true;
+    }
+
+    private static bool PrivateJobIsOwned(MuseSpaceDbContext db, Job job)
+    {
+        LocalDotPhases.Scope? scope;
+        try { scope = LocalDotPhases.ReadScope(); }
+        catch (LocalDotHoldException) { return false; }
+        if (scope is null) return false;
+        var genNative=job.Type==typeof(ChapterDraftJob) && job.Method.Name==nameof(ChapterDraftJob.ExecuteNativeFirstCaseAsync);
+        var postNative=job.Type==typeof(ChapterDraftPostProcessingJob) && job.Method.Name==nameof(ChapterDraftPostProcessingJob.ExecuteNativeFirstCaseAsync);
+        var gen = genNative || job.Type == typeof(ChapterDraftJob) && job.Method.Name == nameof(ChapterDraftJob.ExecuteTrackedAsync);
+        var post = postNative || job.Type == typeof(ChapterDraftPostProcessingJob) && job.Method.Name == nameof(ChapterDraftPostProcessingJob.ExecuteAsync);
+        if ((!gen && !post) || job.Args.Count != (gen && !genNative ? 5 : 6) ||
+            job.Args[gen ? 0 : 2] is not Guid task || task == Guid.Empty ||
+            job.Args[gen ? 1 : 0] is not Guid project || project != scope.Project ||
+            job.Args[gen ? 2 : 1] is not Guid chapter || chapter != scope.Chapter)
+            return false;
+        // Deterministically prepared first-case jobs must use their protected native lane.
+        // Missing manifest is handled by that lane as explicit HOLD, never ordinary.
+        var prepared=NativeFirstCaseApproval.PreparedIds(project).Outline==scope.Outline;
+        if(prepared != (genNative||postNative)) return false;
+        if(genNative && (job.Args[3] is not Guid run || run==Guid.Empty || job.Args[4] is not string sha ||
+            sha.Length!=64 || !sha.All(char.IsAsciiHexDigitLower))) return false;
+        if (post && (job.Args[4] is not Guid owner || owner != scope.Owner ||
+            job.Args[3] is not string draft || string.IsNullOrWhiteSpace(draft))) return false;
+
+        var saved = (from c in db.Chapters.AsNoTracking()
+            join p in db.StoryProjects.AsNoTracking() on c.StoryProjectId equals p.Id
+            join t in db.BackgroundTasks.AsNoTracking() on c.Id equals t.ChapterId
+            where p.Id == scope.Project && p.UserId == scope.Owner && c.Id == scope.Chapter &&
+                c.StoryOutlineId == scope.Outline && c.Number == scope.Number && t.Id == task &&
+                t.StoryProjectId == scope.Project && t.UserId == scope.Owner &&
+                t.ChapterVersion == scope.Version && t.Provider == LocalDotPhases.Provider &&
+                t.TaskType == BackgroundTaskType.ChapterDraftGeneration
+            select new { Chapter = c, t.Status, t.PostProcessingPending }).SingleOrDefault();
+        if (saved is null) return false;
+        if (gen) return saved.Chapter.Version == scope.Version && saved.Status == BackgroundTaskStatus.Pending &&
+            saved.Chapter.DraftText is null && saved.Chapter.FinalText is null;
+        return saved.Status == BackgroundTaskStatus.Completed && saved.PostProcessingPending &&
+            saved.Chapter.LastDraftTaskId == task && saved.Chapter.FinalText is null &&
+            saved.Chapter.DraftText is { } rendered && job.Args[3] is string queued &&
+            ChapterStoryText.Fingerprint(rendered) == ChapterStoryText.Fingerprint(queued);
     }
 
     public void OnPerformed(PerformedContext context) { }

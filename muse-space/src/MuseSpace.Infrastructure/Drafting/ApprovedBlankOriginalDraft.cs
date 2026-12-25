@@ -66,6 +66,9 @@ internal sealed class ApprovedBlankOriginalDraft(
                 WriterRequested = true, WriterResponded = true,
                 WriterInputTokens = actual.InputTokens, WriterOutputTokens = actual.OutputTokens,
                 OriginalDraft = original,
+                OriginalDraftSha256 = MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(original),
+                OriginalWriterReply = original,
+                OriginalWriterReplySha256 = MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(original),
                 Steps = [new(TrialMarker, "Completed", null)],
             }, accepted);
         }

@@ -119,6 +119,7 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.Status).HasConversion<int>();
             entity.Property(e => e.AllowedRevealLevel).HasConversion<int>();
             entity.Property(e => e.Goal).HasColumnType("text");
+            entity.Property(e => e.IdentityPolicyJson).HasColumnType("text");
             entity.Property(e => e.Summary).HasColumnType("text");
             entity.Property(e => e.DraftText).HasColumnType("text");
             entity.Property(e => e.FinalText).HasColumnType("text");

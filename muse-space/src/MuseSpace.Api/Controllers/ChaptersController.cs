@@ -1,10 +1,16 @@
+using MuseSpace.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using MuseSpace.Application.Services.Story;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Contracts.Common;
 using Hangfire;
 using MuseSpace.Infrastructure.Jobs;
+using MuseSpace.Infrastructure.Llm;
 using System.Security.Claims;
 using MuseSpace.Api.Authorization;
 using MuseSpace.Api.Middleware;
@@ -35,6 +41,92 @@ public class ChaptersController : ControllerBase
         _logger = logger;
     }
 
+    private MuseSpaceDbContext PublicationDb => HttpContext.RequestServices.GetRequiredService<MuseSpaceDbContext>();
+    private bool PrivatePublicationHost => HttpContext.RequestServices.GetRequiredService<IHostEnvironment>()
+        .IsEnvironment("DotCloudPrivate");
+    private Task<bool> IsStagedChapter(Guid projectId, Guid chapterId, CancellationToken ct = default)
+        => StagedDerivedPublication.IsManagedChapterAsync(PublicationDb, projectId, chapterId, ct);
+
+    private async Task<bool> IsRolePrototypeChapter(Guid project,Guid chapter,CancellationToken ct=default)
+        => ChapterIdentityPolicy.Read((await _draftTasks.ReadChapterAsync(project,chapter,ct))?.IdentityPolicyJson) is {Version:2};
+
+    private Task<bool> RoleProjectAsync(Guid project,CancellationToken ct) =>
+        PublicationDb.Chapters.AnyAsync(c=>c.StoryProjectId==project&&c.IdentityPolicyJson!=null&&c.IdentityPolicyJson.StartsWith("{\"version\":2,"),ct);
+
+    private bool RoleScope(Guid project,Guid outline) => User.IsInRole("User")&&CurrentUserId is Guid owner&&
+        LocalIdentityPolicyPin.RoleLifecycleMatches(owner,project,outline);
+
+    private async Task<bool> CanConfigureRolePrototype(Guid project,Guid chapter,CancellationToken ct)
+    {
+        if(PrivatePublicationHost||!User.IsInRole("User")||CurrentUserId is not Guid owner)return false;
+        var native=await IsNativeFirstCase(project,chapter,ct);
+        var c=await PublicationDb.Chapters.AsNoTracking().SingleOrDefaultAsync(c=>c.Id==chapter&&c.StoryProjectId==project&&
+            c.Status==ChapterStatus.Planned&&c.DraftText==null&&c.FinalText==null&&c.DraftSummary==null&&c.LastDraftTaskId==null&&
+            PublicationDb.StoryProjects.Any(p=>p.Id==project&&p.UserId==owner)&&
+            PublicationDb.StoryOutlines.Any(o=>o.Id==c.StoryOutlineId&&o.StoryProjectId==project&&o.Mode==GenerationMode.Original&&o.SourceNovelId==null&&o.PreviousOutlineId==null)&&
+            !PublicationDb.BackgroundTasks.Any(t=>t.ChapterId==chapter),ct);
+        if(c is null||NativeFirstCaseApproval.PreparedIds(project).Outline==c.StoryOutlineId&&!native)return false;
+        if(native)
+        {
+            if(LocalIdentityPolicyPin.RoleLifecycleRequested||!LocalIdentityPolicyPin.NativeRoleSetupMatches(owner,project,c.StoryOutlineId,chapter))return false;
+            if(c.Number==1)return !await PublicationDb.Chapters.AnyAsync(other=>other.StoryProjectId==project&&other.Id!=chapter,ct);
+            return c.Number is >=2 and <=8&&ChapterIdentityPolicy.Read(c.IdentityPolicyJson) is {Version:2} inherited&&
+                await StagedDerivedPublication.ValidateRolePriorChainAsync(PublicationDb,owner,project,c.StoryOutlineId,chapter,c.Number,inherited,ct);
+        }
+        if(!LocalIdentityPolicyPin.SetupMatches(owner,project,chapter))return false;
+        if(c.Number==1)
+            return (!LocalIdentityPolicyPin.RoleLifecycleRequested||RoleScope(project,c.StoryOutlineId))&&
+                !await PublicationDb.Chapters.AnyAsync(other=>other.StoryProjectId==project&&other.Id!=chapter,ct);
+        return RoleScope(project,c.StoryOutlineId)&& c.Number is >=2 and <=8 &&
+            ChapterIdentityPolicy.Read(c.IdentityPolicyJson) is {Version:2} current&&
+            await StagedDerivedPublication.ValidateRolePriorChainAsync(PublicationDb,owner,project,c.StoryOutlineId,chapter,c.Number,current,ct);
+    }
+
+    private async Task<bool> NativeRolePageAsync(ChapterResponse result,CancellationToken ct)
+    {
+        if(!result.FirstCaseNativeDraft||!User.IsInRole("User")||CurrentUserId is not Guid owner)return false;
+        try
+        {
+            if(LocalIdentityPolicyPin.NativeRoleSetupMatches(owner,result.StoryProjectId,result.StoryOutlineId,result.Id)||
+               NativeFirstCaseApproval.IsRoleAdmission(owner,result.StoryProjectId,result.StoryOutlineId,result.Id,result.Number)||
+               LocalIdentityPolicyPin.NativeRoleExecution(result.StoryProjectId,result.StoryOutlineId,result.Id,result.Number)&&LocalDotPhases.ReadScope()?.Owner==owner)
+                return true;
+            return result.IdentityPolicy?.Version==2&&result.Number>1&&
+                await NextChapterPlacement.VerifyRoleChildAsync(PublicationDb,owner,result.StoryProjectId,result.StoryOutlineId,result.Id,result.Number,ct);
+        }
+        catch(Exception ex) when(ex is LocalDotHoldException or IOException or UnauthorizedAccessException or JsonException){return false;}
+    }
+    private async Task ReadRoleControlsAsync(ChapterResponse result,CancellationToken ct)
+    {
+        result.FirstCaseNativeRoleEvidence=await NativeRolePageAsync(result,ct);
+        if(result.IdentityPolicy?.Version!=2||(!RoleScope(result.StoryProjectId,result.StoryOutlineId)&&!result.FirstCaseNativeRoleEvidence)||CurrentUserId is not Guid owner)return;
+        result.RoleContinuationEnabled=true;
+        if(!await PublicationDb.StoryProjects.AnyAsync(p=>p.Id==result.StoryProjectId&&p.UserId==owner,ct)){result.RoleContinuationEnabled=false;return;}
+        var selection=await StagedDerivedPublication.ReadRoleSelectionIdAsync(PublicationDb,owner,result.StoryProjectId,result.StoryOutlineId,result.Id,ct);
+        result.RoleSelectionId=selection;
+        if(selection is null||result.Number>=8)return;
+        var next=await PublicationDb.Chapters.AsNoTracking().SingleOrDefaultAsync(c=>c.StoryProjectId==result.StoryProjectId&&c.StoryOutlineId==result.StoryOutlineId&&c.Number==result.Number+1,ct);
+        if(next is not null)
+        {
+            if(await NextChapterPlacement.VerifyRoleChildAsync(PublicationDb,owner,result.StoryProjectId,result.StoryOutlineId,next.Id,next.Number,ct))
+                result.RoleContinuationNextChapterId=next.Id;
+            return;
+        }
+        var cfg=HttpContext.RequestServices.GetRequiredService<IConfiguration>();
+        if(!PrivatePublicationHost||!cfg.GetValue<bool>("DotCloud:PlacementOnly")||
+           result.FirstCaseNativeDraft&&!cfg.GetValue<bool>("FirstCaseNativeDraft:RolePlacementEnabled"))return;
+        NextChapterPlacement.Scope? pin;
+        try {pin=NextChapterPlacement.ReadScope(true,key=>cfg["DotCloud:Placement"+key],DateTimeOffset.UtcNow);}
+        catch(InvalidOperationException){return;}
+        result.RoleContinuationCanPlaceNext=pin is not null&&pin.Owner==owner&&pin.Project==result.StoryProjectId&&
+            pin.Outline==result.StoryOutlineId&&pin.PreviousChapter==result.Id&&pin.PreviousTask==result.LastDraftTaskId&&
+            pin.PreviousVersion==result.AdoptionVersion&&pin.PreviousFinalSha==result.DraftTextHash;
+    }
+
+    private async Task<bool> IsNativeFirstCase(Guid project, Guid chapter, CancellationToken ct)
+        => await NativeFirstCaseScope.ReadAsync(PublicationDb,
+            HttpContext.RequestServices.GetRequiredService<IConfiguration>(), CurrentUserId, project, chapter, ct) is not null;
+
     private Guid? CurrentUserId =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
@@ -42,8 +134,54 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<ChapterResponse>>> Create(
         Guid projectId, [FromBody] CreateChapterRequest request, CancellationToken cancellationToken)
     {
+        if (HttpContext.Items.TryGetValue(NextChapterPlacement.ContextScope, out var scoped)
+            && scoped is NextChapterPlacement.Scope pin)
+        {
+            if (!PrivatePublicationHost || !User.IsInRole("User") || CurrentUserId is not Guid owner || owner != pin.Owner)
+                return Unauthorized(ApiResponse<ChapterResponse>.Fail("当前作者不在本次章节范围"));
+            try
+            {
+                var placed = await NextChapterPlacement.PlaceAsync(PublicationDb, pin, owner, projectId,
+                    request, cancellationToken);
+                return placed is null ? Conflict(ApiResponse<ChapterResponse>.Fail("当前前章或新增结果待核；请只查看本纲"))
+                    : Ok(ApiResponse<ChapterResponse>.Ok(placed));
+            }
+            catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or JsonException
+                or IOException or UnauthorizedAccessException or MuseSpace.Infrastructure.Llm.LocalDotHoldException)
+            {
+                return Conflict(ApiResponse<ChapterResponse>.Fail("新增结果未确认；请只查看本纲，不要重发"));
+            }
+        }
+        if (PrivatePublicationHost) return StatusCode(405, ApiResponse<ChapterResponse>.Fail("未启用本章放置窗口"));
+        if(await RoleProjectAsync(projectId,cancellationToken))return Conflict(ApiResponse<ChapterResponse>.Fail("受保护角色线只能从已选前章放置下一章。"));
         var result = await _service.CreateAsync(projectId, request, cancellationToken);
         return Ok(ApiResponse<ChapterResponse>.Ok(result));
+    }
+
+    [HttpPost("{chapterId:guid}/place-next-role-chapter")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterResponse>>> PlaceNextRoleChapter(Guid projectId,Guid chapterId,
+        [FromBody] RoleNextPlacementRequest request,CancellationToken ct)
+    {
+        if(!PrivatePublicationHost||!User.IsInRole("User")||CurrentUserId is not Guid owner||
+            !HttpContext.Items.TryGetValue(NextChapterPlacement.ContextScope,out var value)||value is not NextChapterPlacement.Scope pin||
+            pin.Owner!=owner||pin.Project!=projectId||pin.PreviousChapter!=chapterId||
+            !NextChapterPlacement.MatchesRoleRequest(pin,request))
+            return Conflict(ApiResponse<ChapterResponse>.Fail("未获本次角色线放置授权。"));
+        var cfg=HttpContext.RequestServices.GetRequiredService<IConfiguration>();
+        var nativeRole=cfg.GetValue<bool>("FirstCaseNativeDraft:RolePlacementEnabled")&&
+           await IsNativeFirstCase(projectId,chapterId,ct)&&NativeFirstCaseApproval.IsRoleAdmission(owner,projectId,pin.Outline,chapterId,pin.Number-1);
+        if(!nativeRole&&!RoleScope(projectId,pin.Outline))return Conflict(ApiResponse<ChapterResponse>.Fail("本章不在明确角色放置范围。"));
+        try
+        {
+            var placed=await NextChapterPlacement.PlaceAsync(PublicationDb,pin,owner,projectId,
+                new CreateChapterRequest{Number=pin.Number,StoryOutlineId=pin.Outline,Title=request.Title,Goal=request.Goal,Summary=request.Summary},ct,request.ExpectedSelectionId,nativeRole);
+            return placed is null?Conflict(ApiResponse<ChapterResponse>.Fail("当前前章选择或放置结果待核，不得重新提交。")):
+                Ok(ApiResponse<ChapterResponse>.Ok(placed));
+        }
+        catch(Exception ex) when(ex is DbUpdateException or System.Data.Common.DbException or JsonException or IOException or UnauthorizedAccessException or LocalDotHoldException)
+        {return Conflict(ApiResponse<ChapterResponse>.Fail("放置结果待核，不得重新提交。"));}
     }
 
     [HttpGet]
@@ -54,6 +192,12 @@ public class ChaptersController : ControllerBase
         CancellationToken cancellationToken)
     {
         var result = await _service.GetByProjectAsync(projectId, storyOutlineId, cancellationToken);
+        foreach (var c in result)
+        {
+            c.FirstCaseNativeDraft = await IsNativeFirstCase(projectId, c.Id, cancellationToken);
+            c.RolePrototypeConfigurable = await CanConfigureRolePrototype(projectId,c.Id,cancellationToken);
+            await ReadRoleControlsAsync(c,cancellationToken);
+        }
         return Ok(ApiResponse<List<ChapterResponse>>.Ok(result));
     }
 
@@ -68,6 +212,45 @@ public class ChaptersController : ControllerBase
         Response.Headers.Append("Server-Timing",
             FormattableString.Invariant($"chapter;dur={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1}"));
         if (result is null) return NotFound(ApiResponse<ChapterResponse>.Fail("Chapter not found"));
+        // An expired writer approval suppresses write eligibility, not the owner's chapter read.
+        LocalDotPhases.Scope? activeScope = null;
+        try { activeScope = LocalDotPhases.ReadScope(); }
+        catch (LocalDotHoldException) { }
+        result.PrivateSingleSubmit = activeScope is { } pin &&
+            CurrentUserId == pin.Owner && result.Id == pin.Chapter && result.StoryProjectId == pin.Project && result.StoryOutlineId == pin.Outline;
+        if (result.IdentityPolicy?.Version!=2 && PrivatePublicationHost && User.IsInRole("User") && CurrentUserId is Guid recoveryOwner &&
+            activeScope is { } recoveryScope && recoveryScope.Owner == recoveryOwner &&
+            recoveryScope.Project == projectId && recoveryScope.Chapter == chapterId &&
+            LocalDotPhases.ReadRecovery(recoveryScope) is { } recovery)
+        {
+            try
+            {
+                if (await ChapterDraftRecovery.CanBeginAsync(PublicationDb, recoveryScope, recovery, recoveryOwner, cancellationToken))
+                {
+                    result.PrivateRecoveryParentTaskId = recovery.ParentTask;
+                    result.PrivateRecoveryChapterVersion = recoveryScope.Version;
+                }
+            }
+            catch (Exception ex) when (ex is System.Data.Common.DbException or IOException or UnauthorizedAccessException
+                or JsonException or LocalDotHoldException)
+            {
+                // No eligibility when the proof cannot be checked; normal chapter read remains safe.
+            }
+        }
+        result.FirstCaseNativeDraft = await IsNativeFirstCase(projectId, chapterId, cancellationToken);
+        result.RolePrototypeConfigurable = await CanConfigureRolePrototype(projectId,chapterId,cancellationToken);
+        result.FirstCaseNativeRoleEvidence=await NativeRolePageAsync(result,cancellationToken);
+        result.ManagedPublication = await IsStagedChapter(projectId, chapterId, cancellationToken);
+        if (result.ManagedPublication && CurrentUserId is Guid owner)
+        {
+            result.ManagedPublicationState = await StagedDerivedPublication.ReadStateAsync(
+                PublicationDb, owner, result, cancellationToken);
+            result.ManagedPublicationCanAdopt = (result.IdentityPolicy?.Version!=2||RoleScope(projectId,result.StoryOutlineId)||
+                  result.FirstCaseNativeRoleEvidence&&CurrentUserId is Guid nativeOwner&&NativeFirstCaseApproval.IsRoleAdmission(nativeOwner,projectId,result.StoryOutlineId,result.Id,result.Number)) && result.ManagedPublicationState == "ready"
+                && PrivatePublicationHost
+                && HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("DotCloud:AdoptionOnly");
+        }
+        await ReadRoleControlsAsync(result,cancellationToken);
         return Ok(ApiResponse<ChapterResponse>.Ok(result));
     }
 
@@ -75,6 +258,7 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<bool>>> Delete(
         Guid projectId, Guid chapterId, CancellationToken cancellationToken)
     {
+        if(await RoleProjectAsync(projectId,cancellationToken))return Conflict(ApiResponse<bool>.Fail("角色线不可删除或重排。"));
         var deleted = await _service.DeleteAsync(projectId, chapterId, cancellationToken);
         if (!deleted) return NotFound(ApiResponse<bool>.Fail("Chapter not found"));
         return Ok(ApiResponse<bool>.Ok(true));
@@ -85,6 +269,7 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<int>>> BatchDelete(
         Guid projectId, [FromBody] BatchDeleteChaptersRequest request, CancellationToken cancellationToken)
     {
+        if(await RoleProjectAsync(projectId,cancellationToken))return Conflict(ApiResponse<int>.Fail("角色线不可删除或重排。"));
         var count = await _service.BatchDeleteAsync(projectId, request.ChapterIds, cancellationToken);
         return Ok(ApiResponse<int>.Ok(count));
     }
@@ -97,6 +282,7 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<int>>> BatchReorder(
         Guid projectId, [FromBody] BatchReorderChaptersRequest request, CancellationToken cancellationToken)
     {
+        if(await RoleProjectAsync(projectId,cancellationToken))return Conflict(ApiResponse<int>.Fail("角色线不可删除或重排。"));
         var count = request.StoryOutlineId.HasValue
             ? await _service.BatchReorderAsync(
                 projectId, request.StoryOutlineId.Value, request.ChapterIds, request.StartNumber, cancellationToken)
@@ -109,15 +295,61 @@ public class ChaptersController : ControllerBase
     public async Task<ActionResult<ApiResponse<ChapterResponse>>> Update(
         Guid projectId, Guid chapterId, [FromBody] UpdateChapterRequest request, CancellationToken cancellationToken)
     {
+        if (request.IdentityPolicy is not null || request.IdentityPolicyExpectedChapterVersion is not null)
+        {
+            if (PrivatePublicationHost || !User.IsInRole("User") || CurrentUserId is not Guid owner)
+                return Forbid();
+            if (!ChapterIdentityPolicy.Valid(request.IdentityPolicy) || request.IdentityPolicyExpectedChapterVersion is not uint version ||
+                request.Title is not null || request.Goal is not null || request.Summary is not null || request.DraftText is not null ||
+                request.FinalText is not null || request.Status is not null || request.AllowedRevealLevel is not null ||
+                request.Conflict is not null || request.EmotionCurve is not null || request.KeyCharacterIds is not null || request.MustIncludePoints is not null)
+                return BadRequest(ApiResponse<ChapterResponse>.Fail("身份确认必须是单独的、结构合法的当前版本保存"));
+            var isRolePrototype = request.IdentityPolicy!.Version == 2;
+            if(isRolePrototype && !await CanConfigureRolePrototype(projectId,chapterId,cancellationToken))
+                return Conflict(ApiResponse<ChapterResponse>.Fail("角色ID原型仅适用于普通空白首章，不能改写既有首案授权。"));
+            var target=await PublicationDb.Chapters.AsNoTracking().SingleOrDefaultAsync(c=>c.StoryProjectId==projectId&&c.Id==chapterId,cancellationToken);
+            var roleLifecycle=isRolePrototype&&target is not null&&(RoleScope(projectId,target.StoryOutlineId)||
+                await IsNativeFirstCase(projectId,chapterId,cancellationToken)&&LocalIdentityPolicyPin.NativeRoleSetupMatches(owner,projectId,target.StoryOutlineId,chapterId));
+            if(roleLifecycle&&!await StagedDerivedPublication.ValidateRolePriorChainAsync(PublicationDb,owner,projectId,target!.StoryOutlineId,chapterId,target.Number,request.IdentityPolicy!,cancellationToken))
+                return Conflict(ApiResponse<ChapterResponse>.Fail("角色身份或已选前章绑定不一致。"));
+            var serialized=ChapterIdentityPolicy.Serialize(request.IdentityPolicy!);
+            var updated=await PublicationDb.Chapters.Where(c=>c.Id==chapterId&&c.StoryProjectId==projectId&&c.Version==version&&
+                c.Status==ChapterStatus.Planned&&c.DraftText==null&&c.FinalText==null&&c.LastDraftTaskId==null&&
+                (!isRolePrototype || ((c.Number==1||roleLifecycle)&&c.DraftSummary==null&&
+                    PublicationDb.StoryOutlines.Any(o=>o.Id==c.StoryOutlineId&&o.StoryProjectId==projectId&&o.Mode==GenerationMode.Original&&o.SourceNovelId==null&&o.PreviousOutlineId==null)&&
+                    (roleLifecycle||!PublicationDb.Chapters.Any(other=>other.StoryProjectId==projectId&&other.Id!=chapterId))))&&
+                (isRolePrototype||c.IdentityPolicyJson==null||!c.IdentityPolicyJson.StartsWith("{\"version\":2,"))&&
+                PublicationDb.StoryProjects.Any(p=>p.Id==projectId&&p.UserId==owner)&&
+                !PublicationDb.BackgroundTasks.Any(t=>t.ChapterId==chapterId))
+                .ExecuteUpdateAsync(set=>set.SetProperty(c=>c.IdentityPolicyJson,serialized).SetProperty(c=>c.IdentityPolicyStale,false),cancellationToken);
+            if(updated!=1)return Conflict(ApiResponse<ChapterResponse>.Fail("身份确认范围、章版本或任务状态已变化"));
+            var saved=await _service.GetByIdAsync(projectId,chapterId,cancellationToken);
+            if(saved is null)return Conflict(ApiResponse<ChapterResponse>.Fail("身份确认结果不可读"));
+            saved.FirstCaseNativeDraft=await IsNativeFirstCase(projectId,chapterId,cancellationToken);
+            saved.RolePrototypeConfigurable=await CanConfigureRolePrototype(projectId,chapterId,cancellationToken);
+            await ReadRoleControlsAsync(saved,cancellationToken);
+            return Ok(ApiResponse<ChapterResponse>.Ok(saved));
+        }
+        if(await IsRolePrototypeChapter(projectId,chapterId,cancellationToken) &&
+            (!await CanConfigureRolePrototype(projectId,chapterId,cancellationToken)||await PublicationDb.BackgroundTasks.AnyAsync(t=>t.ChapterId==chapterId,cancellationToken)||request.DraftText is not null||request.FinalText is not null||request.Status.HasValue||request.Conflict is not null||
+             request.EmotionCurve is not null||request.KeyCharacterIds is not null||request.MustIncludePoints is not null||request.AllowedRevealLevel is not null))
+            return Conflict(ApiResponse<ChapterResponse>.Fail("角色ID原型只允许确认本章目标/概要和身份合同；不允许旧修订、采用或计划补写。"));
+        if ((request.DraftText is not null || request.FinalText is not null || request.Status.HasValue) &&
+            (PrivatePublicationHost || await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken) || await IsStagedChapter(projectId, chapterId, cancellationToken)))
+            return Conflict(ApiResponse<ChapterResponse>.Fail("受控草稿只能由当前版本的正常采用发布"));
         var result = await _service.UpdateAsync(projectId, chapterId, request, cancellationToken);
         if (result is null) return NotFound(ApiResponse<ChapterResponse>.Fail("Chapter not found"));
+        result.RolePrototypeConfigurable=await CanConfigureRolePrototype(projectId,chapterId,cancellationToken);
+        result.FirstCaseNativeDraft=await IsNativeFirstCase(projectId,chapterId,cancellationToken);
+        await ReadRoleControlsAsync(result,cancellationToken);
         return Ok(ApiResponse<ChapterResponse>.Ok(result));
     }
 
     /// <summary>触发本章节自动规划（写回 Conflict/EmotionCurve/KeyCharacterIds/MustIncludePoints）。</summary>
     [HttpPost("{chapterId:guid}/auto-plan")]
-    public ActionResult<ApiResponse<string>> AutoPlan(Guid projectId, Guid chapterId)
+    public async Task<ActionResult<ApiResponse<string>>> AutoPlan(Guid projectId, Guid chapterId, CancellationToken ct)
     {
+        if (await IsRolePrototypeChapter(projectId,chapterId,ct)||await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,ct)) return Conflict(ApiResponse<string>.Fail("当前受保护版本禁用自动规划。"));
         var userId = CurrentUserId;
         _backgroundJobs.Enqueue<ChapterAutoPlanJob>(
             job => job.ExecuteAsync(projectId, chapterId, userId));
@@ -133,12 +365,33 @@ public class ChaptersController : ControllerBase
         [FromBody] GenerateChapterDraftRequest? request,
         CancellationToken ct)
     {
+        if (await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请使用首案本机专用入口；不得改走旧生成。"));
+
         if (await _draftTasks.HasProtectedSubmissionConflictAsync(projectId, chapterId, request?.RequestId, ct))
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
 
         var chapter = await _draftTasks.ReadChapterAsync(projectId, chapterId, ct);
         if (chapter is null)
             return NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("章节不存在"));
+        var identity=ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson);
+        var roleLifecycle=identity?.Version==2&&RoleScope(projectId,chapter.StoryOutlineId)&&
+            LocalIdentityPolicyPin.RoleLifecycleExecution(projectId,chapter.StoryOutlineId,chapterId,chapter.Number);
+        if(identity?.Version!=2&&await RoleProjectAsync(projectId,ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("角色线不允许走旧生成。"));
+        if(roleLifecycle&&CurrentUserId is Guid roleOwner&&
+           !await StagedDerivedPublication.ValidateRolePriorChainAsync(PublicationDb,roleOwner,projectId,chapter.StoryOutlineId,chapterId,chapter.Number,identity!,ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("角色身份或前章选择未获核实。"));
+        if (identity is { Version:2 } &&
+            (!LocalIdentityPolicyPin.RolePrototypeEnabled || chapter.Status!=ChapterStatus.Planned || (!roleLifecycle&&(chapter.Number!=1||LocalIdentityPolicyPin.RoleLifecycleRequested)) ||
+             chapter.DraftText is not null || chapter.FinalText is not null || chapter.DraftSummary is not null ||
+             chapter.LastDraftTaskId is not null ||
+             !await PublicationDb.StoryOutlines.AnyAsync(o=>o.Id==chapter.StoryOutlineId&&o.StoryProjectId==projectId&&o.Mode==GenerationMode.Original&&o.SourceNovelId==null&&o.PreviousOutlineId==null,ct) ||
+             (!roleLifecycle&&await PublicationDb.Chapters.AnyAsync(other=>other.StoryProjectId==projectId&&other.Id!=chapter.Id,ct)) ||
+             await IsNativeFirstCase(projectId, chapterId, ct)))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("角色ID原型仅允许当前本机确认过的唯一空白首章。"));
+        if (!LocalIdentityPolicyPin.Matches(chapter))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("身份清单尚未重新确认或范围指纹不一致，未创建任务。"));
         if (string.IsNullOrWhiteSpace(chapter.Goal) || chapter.Number <= 0)
             return UnprocessableEntity(ApiResponse<ChapterDraftTaskResponse>.Fail(
                 string.IsNullOrWhiteSpace(chapter.Goal) ? "请先填写并保存本章目标。" : "请先设置有效的章节编号。"));
@@ -147,7 +400,26 @@ public class ChaptersController : ControllerBase
             return UnprocessableEntity(ApiResponse<ChapterDraftTaskResponse>.Fail(
                 "普通生成不接受承接策略字段；空白首章请明确调用受保护入口。"));
 
-        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct);
+        string? provider = null;
+        if (MuseSpace.Infrastructure.Llm.LocalDotPhases.Enabled)
+        {
+            var local = MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadScope()!;
+            if (!User.IsInRole("User") || !MuseSpace.Infrastructure.Llm.LocalDotPhases.Matches(local, chapter, CurrentUserId)
+                || request?.RequestId is null || request.RequestId == Guid.Empty || request.Disclosures is { Count: > 0 } ||
+                request.IncludeNovelContext || request.ReferenceText is not null || request.ReferenceFocus is not null ||
+                request.ReferenceStrength is not null || request.SourceNovelId is not null || request.GenerationMode is not null ||
+                request.OriginalRangeStart is not null || request.OriginalRangeEnd is not null ||
+                request.ContinuationStartChapterNumber is not null || request.RelatedCharacterIds is not null ||
+                request.BranchTopic is not null || request.DivergencePolicy is not null)
+                return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("不在当前本机写作范围。"));
+            provider = MuseSpace.Infrastructure.Llm.LocalDotPhases.Provider;
+            if (await _draftTasks.FindLocalOriginalAsync(projectId, chapterId, ct) is { } original
+                && original.RequestId != request.RequestId)
+                return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请核对原任务，不允许重新提交。"));
+        }
+        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct, initialProvider: provider);
+        if (provider is not null && task.Provider != provider)
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("原任务不属于当前本机写作范围。"));
         // Persisted task type is authoritative even if the protected approval is revoked.
         if (task.TaskType != BackgroundTaskType.ChapterDraftGeneration)
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
@@ -182,6 +454,61 @@ public class ChaptersController : ControllerBase
         return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(task)));
     }
 
+    [HttpPost("{chapterId:guid}/draft-recovery-attempts")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse>>> BeginRecoveryAttempt(
+        Guid projectId, Guid chapterId, [FromBody] ChapterDraftRecoveryRequest request, CancellationToken ct)
+    {
+        if(await IsRolePrototypeChapter(projectId,chapterId,ct))return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("角色ID原型不支持新尝试或重发，只读取原任务。"));
+        if (await IsNativeFirstCase(projectId, chapterId, ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请使用首案本机专用入口；不得改走旧生成。"));
+
+        if (!PrivatePublicationHost || !User.IsInRole("User") || CurrentUserId is not Guid owner ||
+            LocalDotPhases.ReadScope() is not { } scope || scope.Owner != owner || scope.Project != projectId ||
+            scope.Chapter != chapterId || LocalDotPhases.ReadRecovery(scope) is not { } approval)
+            return StatusCode(405, ApiResponse<ChapterDraftTaskResponse>.Fail("没有匹配的本章新尝试窗口。"));
+        const string pending = "新尝试未确认；请使用同一请求编号查看，不要再次提交。";
+        try
+        {
+            var result = await ChapterDraftRecovery.ReserveAsync(PublicationDb, scope, approval, owner, request, ct);
+            if (result is not { } admitted) return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail(pending));
+            if (admitted.Created)
+            {
+                // Enqueue is possible exactly once, in the creator's call. Unclear enqueue never
+                // authorizes an enqueue retry, even when the same HTTP request is replayed.
+                var id = _backgroundJobs.Enqueue<ChapterDraftJob>(job => job.ExecuteTrackedAsync(
+                    admitted.Task.Id, projectId, chapterId, null, CancellationToken.None));
+                if (string.IsNullOrWhiteSpace(id)) return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail(pending));
+                await _draftTasks.SetJobIdAsync(admitted.Task.Id, id, CancellationToken.None);
+            }
+            return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(admitted.Task)
+                with { RecoveryAttemptId = admitted.Intent.AttemptId }));
+        }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or IOException or
+            UnauthorizedAccessException or LocalDotHoldException or JsonException or global::Hangfire.BackgroundJobClientException)
+        {
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail(pending));
+        }
+    }
+
+    [HttpGet("{chapterId:guid}/draft-recovery-attempts/{requestId:guid}")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse>>> ReadRecoveryAttempt(Guid projectId,
+        Guid chapterId, Guid requestId, CancellationToken ct)
+    {
+        if (!PrivatePublicationHost || !User.IsInRole("User") || CurrentUserId is not Guid owner)
+            return NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("没有可核对的本章新尝试。"));
+        // A cold/read-only host has no writing scope. Persisted identity, not a live write token,
+        // authorizes this GET. It never calls reservation or Hangfire.
+        var found = await ChapterDraftRecovery.ReadPersistedAttemptAsync(PublicationDb, owner, projectId, chapterId, requestId, ct);
+        return found is { } original
+            ? Ok(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(original.Task)
+                with { RecoveryAttemptId = original.Intent.AttemptId }))
+            : NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("原请求未确认；不要重新提交。"));
+    }
+
     [HttpPost("{chapterId:guid}/generate-blank-first-chapter-v1")]
     [ProjectAccess]
     public IActionResult GenerateBlankFirstChapterV1()
@@ -195,6 +522,9 @@ public class ChaptersController : ControllerBase
         Guid projectId, Guid chapterId, [FromBody] JsonElement request,
         [FromServices] MuseSpaceDbContext db, CancellationToken ct)
     {
+        if (await RoleProjectAsync(projectId,ct)||await IsNativeFirstCase(projectId, chapterId, ct))
+            return Conflict(ApiResponse<BlankFirstChapterDraftSubmission>.Fail("请使用首案本机专用入口；不得改走旧生成。"));
+
         const int policyVersion = 2;
         if (!TryGetProtectedDraftRequestId(request, out var requestId))
             return UnprocessableEntity(ApiResponse<BlankFirstChapterDraftSubmission>.Fail(
@@ -250,6 +580,9 @@ public class ChaptersController : ControllerBase
         Guid projectId, Guid chapterId, [FromBody] JsonElement request,
         [FromServices] MuseSpaceDbContext db, CancellationToken ct)
     {
+        if (await RoleProjectAsync(projectId,ct)||await IsNativeFirstCase(projectId, chapterId, ct))
+            return Conflict(ApiResponse<SelectedContinuationSubmission>.Fail("请使用首案本机专用入口；不得改走旧生成。"));
+
         if (!TryGetProtectedDraftRequestId(request, out var requestId))
             return UnprocessableEntity(ApiResponse<SelectedContinuationSubmission>.Fail(
                 "所选前稿承接只接受一个不重复的 requestId（非空 UUID）。"));
@@ -362,11 +695,13 @@ public class ChaptersController : ControllerBase
 
     /// <summary>触发本章节草稿修改（基于用户指令对已有草稿进行重写）。</summary>
     [HttpPost("{chapterId:guid}/revise-draft")]
-    public ActionResult<ApiResponse<string>> ReviseDraft(
+    public async Task<ActionResult<ApiResponse<string>>> ReviseDraft(
         Guid projectId,
         Guid chapterId,
-        [FromBody] ReviseDraftRequest request)
+        [FromBody] ReviseDraftRequest request, CancellationToken cancellationToken)
     {
+        if (await IsRolePrototypeChapter(projectId,chapterId,cancellationToken)||PrivatePublicationHost || await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken) || await IsStagedChapter(projectId, chapterId, cancellationToken))
+            return Conflict(ApiResponse<string>.Fail("当前受控版本不允许旧修订流程覆盖"));
         if (string.IsNullOrWhiteSpace(request.Instruction))
             return BadRequest(ApiResponse<string>.Fail("修改说明不能为空"));
         var userId = CurrentUserId;
@@ -386,6 +721,49 @@ public class ChaptersController : ControllerBase
         [FromBody] AdoptDraftRequest? request,
         CancellationToken cancellationToken)
     {
+        if(await IsRolePrototypeChapter(projectId,chapterId,cancellationToken))
+        {
+            var roleChapter=await _draftTasks.ReadChapterAsync(projectId,chapterId,cancellationToken);
+            if(roleChapter is null||!PrivatePublicationHost||
+                (!RoleScope(projectId,roleChapter.StoryOutlineId)&&!(CurrentUserId is Guid nativeOwner&&
+                    await IsNativeFirstCase(projectId,chapterId,cancellationToken)&&NativeFirstCaseApproval.IsRoleAdmission(nativeOwner,projectId,roleChapter.StoryOutlineId,chapterId,roleChapter.Number)))||
+                !HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("DotCloud:AdoptionOnly"))
+                return Conflict(ApiResponse<AdoptDraftResponse>.Fail("角色ID原型仅供隔离验证；必须使用当前明确角色采用范围。"));
+        }
+        if (PrivatePublicationHost || await IsStagedChapter(projectId, chapterId, cancellationToken))
+        {
+            // A tracked candidate can never fall through to legacy FinalText assignment.
+            var config = HttpContext.RequestServices.GetRequiredService<IConfiguration>();
+            var role = config["DotCloud:AdoptionDatabaseRole"];
+            if (!PrivatePublicationHost || !config.GetValue<bool>("DotCloud:AdoptionOnly") ||
+                role is null || !User.IsInRole("User") || CurrentUserId is not Guid owner || request is null ||
+                !Guid.TryParse(config["DotCloud:AdoptionOwner"], out var allowedOwner) || allowedOwner != owner ||
+                !Guid.TryParse(config["DotCloud:AdoptionTask"], out var allowedTask) || allowedTask == Guid.Empty ||
+                allowedTask != request.ExpectedTaskId ||
+                !Guid.TryParse(config["DotCloud:AdoptionOutline"], out var allowedOutline) || allowedOutline == Guid.Empty ||
+                !uint.TryParse(config["DotCloud:AdoptionReadyVersion"], out var allowedVersion) || allowedVersion == 0 ||
+                allowedVersion != request.ExpectedChapterVersion ||
+                config["DotCloud:AdoptionDraftSha256"] is not { Length: 64 } allowedHash ||
+                !string.Equals(allowedHash, request.ExpectedDraftHash, StringComparison.OrdinalIgnoreCase))
+                return Conflict(ApiResponse<AdoptDraftResponse>.Fail("当前版本尚未采用；需要独立采用服务核对原任务"));
+            try
+            {
+                var target = await _draftTasks.ReadChapterAsync(projectId, chapterId, cancellationToken);
+                if (target?.StoryOutlineId != allowedOutline)
+                    return Conflict(ApiResponse<AdoptDraftResponse>.Fail("大纲不在当前采用范围。"));
+                var published = await StagedDerivedPublication.AdoptAsync(PublicationDb, owner, projectId, chapterId,
+                    request, role, cancellationToken);
+                if (published is null)
+                    return Conflict(ApiResponse<AdoptDraftResponse>.Fail("当前版本或发布前提无法确认；请仅查看原任务与章节"));
+                return Ok(ApiResponse<AdoptDraftResponse>.Ok(published));
+            }
+            catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or JsonException)
+            {
+                _logger.LogWarning("Tracked draft publication not confirmed for {ChapterId}; read original only", chapterId);
+                return Conflict(ApiResponse<AdoptDraftResponse>.Fail("采用结果未确认；请仅查看原任务与章节"));
+            }
+        }
+
         var (response, failureReason) = await _service.AdoptDraftAsync(
             projectId, chapterId, request?.OverrideExisting ?? false, cancellationToken);
 
@@ -415,8 +793,9 @@ public class ChaptersController : ControllerBase
 
     /// <summary>为单个章节补充缺失的 Conflict / EmotionCurve / MustIncludePoints 计划字段。</summary>
     [HttpPost("{chapterId:guid}/enrich-plan")]
-    public ActionResult<ApiResponse<string>> EnrichPlan(Guid projectId, Guid chapterId)
+    public async Task<ActionResult<ApiResponse<string>>> EnrichPlan(Guid projectId, Guid chapterId,CancellationToken ct)
     {
+        if(await IsRolePrototypeChapter(projectId,chapterId,ct)) return Conflict(ApiResponse<string>.Fail("角色ID原型不允许自动补写计划。"));
         var userId = CurrentUserId;
         _backgroundJobs.Enqueue<ChapterPlanEnrichJob>(
             job => job.ExecuteByChapterAsync(projectId, chapterId, userId));

@@ -41,8 +41,19 @@ public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddMuseSpaceServices(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration, string? runtimeEnvironment = null)
     {
+        var privateDotCloud = string.Equals(runtimeEnvironment, "DotCloudPrivate", StringComparison.Ordinal);
+        var installedWriter = privateDotCloud && LocalDotPhases.Enabled;
+        var adoptionOnly = privateDotCloud && configuration.GetValue<bool>("DotCloud:AdoptionOnly");
+        var placementOnly = configuration.GetValue<bool>("DotCloud:PlacementOnly");
+        if (placementOnly && (!privateDotCloud || adoptionOnly || installedWriter))
+            throw new InvalidOperationException("PlacementOnly requires an exclusive DotCloudPrivate host.");
+        var noJobs = adoptionOnly || placementOnly;
+        if (configuration.GetValue<bool>("DotCloud:AdoptionOnly") && !privateDotCloud)
+            throw new InvalidOperationException("AdoptionOnly requires DotCloudPrivate");
+        if (adoptionOnly && string.IsNullOrWhiteSpace(configuration["DotCloud:AdoptionDatabaseRole"]))
+            throw new InvalidOperationException("Missing isolated adoption database role");
         // LLM 配置 + 客户端（需要特殊 HttpClient 配置，手动注册）
         services.Configure<LlmOptions>(configuration.GetSection(LlmOptions.SectionName));
         services.Configure<DeepSeekOptions>(configuration.GetSection(DeepSeekOptions.SectionName));
@@ -120,12 +131,16 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<NovelTextChunker>();
 
         // ── Hangfire (PostgreSQL persistent job storage) ─────────────────────────
-        services.AddHangfire((provider, config) => config
+        if (noJobs)
+            services.AddSingleton<IBackgroundJobClient, NoPublishJobClient>();
+        else
+            services.AddHangfire((provider, config) => config
             .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
             .UseSimpleAssemblyNameTypeSerializer()
             .UseRecommendedSerializerSettings()
             .UseFilter(new ProjectJobOwnershipFilter(provider.GetRequiredService<IServiceScopeFactory>()))
-            .UsePostgreSqlStorage(c => c.UseNpgsqlConnection(connectionString)));
+            .UsePostgreSqlStorage(c => c.UseNpgsqlConnection(connectionString),
+                new PostgreSqlStorageOptions { PrepareSchemaIfNecessary = !installedWriter }));
 
         // ── SignalR ──────────────────────────────────────────────────────────────
         services.AddSignalR();
@@ -143,19 +158,22 @@ public static class ServiceCollectionExtensions
         // ── 草稿语义对齐验证器（RE S2-10: 已被 Pipeline SemanticJudge 取代，保留旧注册以防其他路径使用） ──
         // services.AddScoped<SceneGoalAlignmentChecker>();
 
-        // ── 启动一次性数据迁移（拆分老 Consistency 类目） ──────────────────────
-        services.AddHostedService<LegacyConsistencyCategoryMigrationHostedService>();
-        // ── 启动 idempotent 建表（plot_threads） ───────────────────────────────
-        services.AddHostedService<PlotThreadSchemaInitializerHostedService>();
-        // ── 启动一次性迁移：characters 表新增 StoryOutlineId（角色按大纲隔离） ──
-        services.AddHostedService<CharacterOutlineScopeMigrationHostedService>();
-        // ── 批次任务租约恢复器（扫描孤儿 Running 记录，防止永久阻塞） ──────────
-        services.AddHostedService<BatchDraftRecoveryService>();
-        services.AddHostedService<ChapterDraftSchemaMigrationService>();
-        services.AddHostedService<ProjectDeletionSchemaMigrationService>();
-        services.AddHangfireServer(options => options.WorkerCount = 4);
-        services.AddHostedService<ProjectCleanupService>();
-        services.AddHostedService<ChapterDraftRecoveryService>();
+        if (!noJobs && !installedWriter)
+        {
+            // ── 启动一次性数据迁移（拆分老 Consistency 类目） ──────────────────────
+            services.AddHostedService<LegacyConsistencyCategoryMigrationHostedService>();
+            // ── 启动 idempotent 建表（plot_threads） ───────────────────────────────
+            services.AddHostedService<PlotThreadSchemaInitializerHostedService>();
+            // ── 启动一次性迁移：characters 表新增 StoryOutlineId（角色按大纲隔离） ──
+            services.AddHostedService<CharacterOutlineScopeMigrationHostedService>();
+            // ── 批次任务租约恢复器（扫描孤儿 Running 记录，防止永久阻塞） ──────────
+            services.AddHostedService<BatchDraftRecoveryService>();
+            services.AddHostedService<ChapterDraftSchemaMigrationService>();
+            services.AddHostedService<ProjectDeletionSchemaMigrationService>();
+            services.AddHostedService<ProjectCleanupService>();
+            services.AddHostedService<ChapterDraftRecoveryService>();
+        }
+        if (!noJobs) services.AddHangfireServer(options => options.WorkerCount = 4);
         services.AddScoped<ProjectDeletionService>();
         services.AddScoped<ChapterDraftTracker>();
         services.AddOriginalDraftTrial(configuration); // Trial only; complete configuration and an exact meter row are required.

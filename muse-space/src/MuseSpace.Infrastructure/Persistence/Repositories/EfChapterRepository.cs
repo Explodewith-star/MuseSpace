@@ -1,4 +1,10 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
+using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Contracts.Chapters;
+using MuseSpace.Infrastructure.Jobs;
+using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Llm;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Domain.Entities;
 
@@ -56,6 +62,48 @@ public sealed class EfChapterRepository : IChapterRepository
     public Task<Chapter?> GetSnapshotAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
         => _db.Chapters.AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == chapterId && c.StoryProjectId == projectId, cancellationToken);
+
+    // Private plain-draft commit cannot overwrite approved final prose or author planning fields.
+    internal async Task<bool> SavePrivateDraftAsync(Guid projectId, Guid outlineId, Chapter chapter, uint expectedVersion,
+        Guid taskId, Guid owner, SelectedPredecessorPin[] pins, SelectedSourceEvidenceAudit? evidence,
+        LocalDotPhases.Scope scope, ChapterDraftRecoveryTrace? recoveryIntent, CancellationToken ct)
+    {
+        _db.Entry(chapter).State = EntityState.Detached;
+        if (chapter.Number == 1) return evidence is null && pins.Length == 0 && await SaveAsync() == 1;
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        // Protect the actual source chapter rows until the candidate commit. Unlike the in-memory pins,
+        // these shared PostgreSQL row locks also exclude concurrent owner edits/adoptions of the rows.
+        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT "Id" FROM public.chapters WHERE "StoryProjectId" = {projectId}
+              AND "StoryOutlineId" = {outlineId} AND "Number" < {chapter.Number}
+             ORDER BY "Number", "Id" FOR SHARE
+            """, ct);
+        var approval = LocalDotPhases.ReadRecovery(scope);
+        if ((approval is null) != (recoveryIntent is null) ||
+            approval is not null && !await ChapterDraftRecovery.VerifyCommitAsync(_db, scope, approval,
+                taskId, recoveryIntent!, pins, ct)) return false;
+        if (chapter.DraftText is null ||
+            !DotLocalProofLedger.VerifyEvidence(evidence, owner, projectId, outlineId, chapter.Id, chapter.Number,
+                expectedVersion, taskId, ChapterStoryText.Fingerprint(chapter.DraftText), pins) ||
+            !await StagedDerivedPublication.VerifyPreviouslySelectedAsync(_db, owner, projectId, outlineId,
+                chapter.Number, pins, ct) ||
+            !await StagedDerivedPublication.SelectedEvidenceStillCurrentAsync(_db, evidence, projectId, outlineId,
+                chapter.Number, chapter.DraftText, pins, ct) ||
+            await SaveAsync() != 1) return false;
+        await tx.CommitAsync(ct);
+        return true;
+
+        Task<int> SaveAsync() => _db.Chapters
+            .Where(c => c.Id == chapter.Id && c.StoryProjectId == projectId && c.StoryOutlineId == outlineId &&
+                c.Version == expectedVersion && c.FinalText == null && c.DraftText == null && c.LastDraftTaskId == null &&
+                c.Status == MuseSpace.Domain.Enums.ChapterStatus.Planned)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.DraftText, chapter.DraftText)
+                .SetProperty(c => c.DraftSummary, chapter.DraftSummary)
+                .SetProperty(c => c.LastDraftTaskId, (Guid?)taskId)
+                .SetProperty(c => c.ContractSnapshot, chapter.ContractSnapshot)
+                .SetProperty(c => c.Status, MuseSpace.Domain.Enums.ChapterStatus.Drafting), ct);
+    }
 
     public async Task SaveAsync(Guid projectId, Chapter chapter, CancellationToken cancellationToken = default)
     {
