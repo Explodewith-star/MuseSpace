@@ -544,7 +544,8 @@ public sealed partial class ChapterDraftValidationTests
         var llm = new ScriptedClient(RepairedDraft, "模型返回了无效 JSON", "复核仍返回无效 JSON");
         var judge = new SemanticJudge(llm, NullLogger<SemanticJudge>.Instance);
         var trace = new ChapterDraftTraceResponse { BuildVersion = "test" };
-        var checkpoints = new List<(int SentCalls, bool WriterRequested, string? Draft, int Reviews)>();
+        var checkpoints = new List<(int SentCalls, bool WriterRequested, bool WriterResponded,
+            string? RawReply, string? RawReplySha256, string? Draft, int Reviews)>();
         var context = new DraftPipelineContext
         {
             Contract = new ChapterContract { MustIncludePoints = ["观察影子"] },
@@ -553,7 +554,8 @@ public sealed partial class ChapterDraftValidationTests
             Trace = trace,
             SaveTraceAsync = _ =>
             {
-                checkpoints.Add((llm.Prompts.Count, trace.WriterRequested, trace.OriginalDraft, trace.Reviews.Count));
+                checkpoints.Add((llm.Prompts.Count, trace.WriterRequested, trace.WriterResponded,
+                    trace.OriginalWriterReply, trace.OriginalWriterReplySha256, trace.OriginalDraft, trace.Reviews.Count));
                 return Task.CompletedTask;
             },
         };
@@ -564,9 +566,13 @@ public sealed partial class ChapterDraftValidationTests
 
         await pipeline.RunAsync(context, CancellationToken.None);
 
-        Assert.Equal((0, true, null, 0), checkpoints[0]);
-        Assert.Equal((1, true, RepairedDraft, 1), checkpoints[1]);
-        Assert.Equal((2, true, RepairedDraft, 2), checkpoints[2]);
+        var replyHash = ChapterIdentityPolicy.SHA(RepairedDraft);
+        Assert.Collection(checkpoints,
+            saved => Assert.Equal((0, true, false, null, null, null, 0), saved),
+            saved => Assert.Equal((1, true, true, RepairedDraft, replyHash, null, 0), saved),
+            saved => Assert.Equal((1, true, true, RepairedDraft, replyHash, RepairedDraft, 0), saved),
+            saved => Assert.Equal((1, true, true, RepairedDraft, replyHash, RepairedDraft, 1), saved),
+            saved => Assert.Equal((2, true, true, RepairedDraft, replyHash, RepairedDraft, 2), saved));
         Assert.True(trace.WriterResponded);
         Assert.Equal("VALIDATION_UNAVAILABLE", context.FailureCode);
         Assert.Equal(2, trace.Reviews.Count);
