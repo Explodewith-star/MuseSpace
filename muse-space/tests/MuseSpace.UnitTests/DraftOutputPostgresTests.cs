@@ -103,6 +103,50 @@ public sealed class DraftOutputPostgresTests
     }
 
     [SandboxFact]
+    public async Task ReadbackNeverConfirmsNoDispatchFromDamagedOrConflictingTrace()
+    {
+        await using var db = ReceiptDb();
+        var tracker = new ChapterDraftTracker(db);
+        var cases = new (string Name, string? Payload, string Receipt, string Cost)[]
+        {
+            ("no trace", null, "missing", "notStarted"),
+            ("dispatched", """{"buildVersion":"fixture","writerRequested":true,"writerInputTokens":48,"modelDispatchStarted":true}""", "unconfirmed", "unknown"),
+            ("invalid token type", """{"buildVersion":"fixture","writerRequested":true,"writerInputTokens":"invalid","modelDispatchStarted":true}""", "unconfirmed", "unknown"),
+            ("numeric string token count", """{"buildVersion":"fixture","writerInputTokens":"0","modelDispatchStarted":false}""", "unconfirmed", "unknown"),
+            ("missing build version", """{"writerRequested":true,"writerInputTokens":48,"modelDispatchStarted":true}""", "unconfirmed", "unknown"),
+            ("conflicting dispatch facts", """{"buildVersion":"fixture","writerInputTokens":48,"modelDispatchStarted":false}""", "unconfirmed", "unknown"),
+        };
+        var outcomes = new List<(string Name, string Receipt, string Cost)>();
+        foreach (var item in cases)
+        {
+            var chapter = await AddReceiptChapter(db);
+            var task = new BackgroundTaskRecord
+            {
+                Title = "合成排队终止", StoryProjectId = chapter.StoryProjectId, ChapterId = chapter.Id,
+                RequestId = Guid.NewGuid(), ChapterVersion = chapter.Version, Provider = "DotCloud",
+                TaskType = BackgroundTaskType.ChapterDraftGeneration, Status = BackgroundTaskStatus.Failed,
+                FailureCode = "QUEUE_TIMEOUT", FinishedAt = DateTime.UtcNow,
+            };
+            db.BackgroundTasks.Add(task);
+            if (item.Payload is { } payload)
+                db.ChapterDraftTraces.Add(new ChapterDraftTrace { TaskId = task.Id, Payload = payload });
+            await db.SaveChangesAsync();
+
+            async Task<string> Snapshot() => JsonSerializer.Serialize(new
+            {
+                Chapter = await db.Chapters.AsNoTracking().SingleAsync(c => c.Id == chapter.Id),
+                Tasks = await db.BackgroundTasks.AsNoTracking().Where(t => t.ChapterId == chapter.Id).ToListAsync(),
+                Trace = await db.ChapterDraftTraces.AsNoTracking().SingleOrDefaultAsync(t => t.TaskId == task.Id),
+            });
+            var before = await Snapshot();
+            var status = await tracker.DescribeReceiptAsync(task, default);
+            Assert.Equal(before, await Snapshot());
+            outcomes.Add((item.Name, status.ReceiptState ?? "", status.CostState ?? ""));
+        }
+        Assert.Equal(cases.Select(c => (c.Name, c.Receipt, c.Cost)), outcomes);
+    }
+
+    [SandboxFact]
     public async Task LateReplyCannotEnterTraceAndPersistedReplyCanBeReadAfterConnectionChanges()
     {
         await using var db = ReceiptDb();

@@ -80,14 +80,15 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
                 if (original is null || original.Id != pin.TaskId || original.RequestId != pin.RequestId ||
                     original.UserId != owner || original.ChapterVersion != pin.ChapterVersion)
                     return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, "held", pin)));
+                var receipt = await tasks.DescribeReceiptAsync(original, ct);
                 var state = original.Status switch {
                     BackgroundTaskStatus.Pending => "pending",
                     BackgroundTaskStatus.Running => "running",
-                    BackgroundTaskStatus.Completed when target.Chapter.LastDraftTaskId == original.Id =>
+                    BackgroundTaskStatus.Completed when target.Chapter.LastDraftTaskId == original.Id &&
+                        receipt.ReceiptState == "saved" =>
                         await PublicationStatus(owner, target.Chapter, ct),
                     _ => "held"
                 };
-                var receipt = await tasks.DescribeReceiptAsync(original, ct);
                 return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, state, pin) with
                     { ReceiptState = receipt.ReceiptState, CostState = receipt.CostState }));
             }
@@ -136,7 +137,8 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
             pin.RequestId == requestId && pin.TaskId == task.Id && pin.ChapterVersion == task.ChapterVersion;
         if (task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
             outcome = "inFlight";
-        else if (bound && chapter.LastDraftTaskId == task.Id && task.Status == BackgroundTaskStatus.Completed)
+        else if (bound && chapter.LastDraftTaskId == task.Id && task.Status == BackgroundTaskStatus.Completed &&
+                 receiptState == "saved")
         {
             outcome = await PublicationStatus(owner, chapter, ct) switch
             {

@@ -16,6 +16,10 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     internal const string ProtectedPhysicalHoldMessage = "模型结果或回执未能确认。只核查原任务，不要重新提交或改用普通生成。";
 
     private static readonly JsonSerializerOptions TraceJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions ReceiptTraceJson = new(TraceJson)
+    {
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
+    };
 
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
@@ -49,25 +53,41 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public async Task<bool> MatchesSubmissionAsync(Guid taskId, string fingerprint, CancellationToken ct)
     {
         var trace = await ReadReceiptTraceAsync(taskId, ct);
-        return trace?.SubmissionSha256 == fingerprint;
+        return trace.Value?.SubmissionSha256 == fingerprint;
     }
 
     public async Task<bool> HasSubmissionFingerprintAsync(Guid taskId, CancellationToken ct) =>
-        (await ReadReceiptTraceAsync(taskId, ct))?.SubmissionSha256 is not null;
+        (await ReadReceiptTraceAsync(taskId, ct)).Value?.SubmissionSha256 is not null;
 
-    private async Task<ChapterDraftTraceResponse?> ReadReceiptTraceAsync(Guid taskId, CancellationToken ct)
+    private readonly record struct ReceiptTraceRead(ChapterDraftTraceResponse? Value, bool Unreadable = false);
+
+    private async Task<ReceiptTraceRead> ReadReceiptTraceAsync(Guid taskId, CancellationToken ct)
     {
-        var payload = await db.ChapterDraftTraces.AsNoTracking().Where(t => t.TaskId == taskId)
-            .Select(t => t.Payload).SingleOrDefaultAsync(ct);
-        try { return payload is null ? null : JsonSerializer.Deserialize<ChapterDraftTraceResponse>(payload, TraceJson); }
-        catch (JsonException) { return null; }
+        try
+        {
+            var row = await db.ChapterDraftTraces.AsNoTracking().Where(t => t.TaskId == taskId)
+                .Select(t => new { t.Payload }).SingleOrDefaultAsync(ct);
+            if (row is null) return new(null);
+            var trace = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, ReceiptTraceJson);
+            return trace is null || string.IsNullOrWhiteSpace(trace.BuildVersion) ||
+                trace.WriterInputTokens < 0 || trace.WriterOutputTokens < 0
+                ? new(null, Unreadable: true)
+                : new(trace);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is JsonException or System.Data.Common.DbException)
+        { return new(null, Unreadable: true); }
     }
 
     public async Task<ChapterDraftTaskResponse> DescribeReceiptAsync(BackgroundTaskRecord task, CancellationToken ct)
     {
         var response = ToResponse(task);
         var chapter = await ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct);
-        var trace = await ReadReceiptTraceAsync(task.Id, ct);
+        var read = await ReadReceiptTraceAsync(task.Id, ct);
+        var trace = read.Value;
+        var ordinary = task.TaskType == BackgroundTaskType.ChapterDraftGeneration && task.Provider != "DotCloud";
+        if (read.Unreadable || ConflictingDispatchEvidence(task, trace))
+            return response with { ReceiptState = "unconfirmed", CostState = "unknown",
+                CanSubmitNewRequest = ordinary ? false : null };
         var received = trace is { WriterResponded: true, OriginalWriterReply: { } raw }
             && trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
         var saved = chapter?.LastDraftTaskId == task.Id && !string.IsNullOrWhiteSpace(chapter.DraftText);
@@ -79,7 +99,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             : notSent || task.Status == BackgroundTaskStatus.Pending ? "missing"
             : "unconfirmed";
         var cost = UsageRecorded(task, trace) ? "usageRecorded" : notSent ? "notStarted" : "unknown";
-        bool? canSubmit = task.TaskType == BackgroundTaskType.ChapterDraftGeneration && task.Provider != "DotCloud"
+        bool? canSubmit = ordinary
             ? chapter is { FinalText: null } && chapter.Status != ChapterStatus.Finalized &&
               await FindAdmissionBlockerAsync(task.StoryProjectId.Value, task.ChapterId.Value, null, ct) is null
             : null;
@@ -97,8 +117,20 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             && trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
     }
 
+    private static bool HasDispatchEvidence(ChapterDraftTraceResponse? trace) =>
+        trace is { ModelDispatchStarted: true } or { WriterRequested: true } or { WriterResponded: true }
+            or { WriterReceipt: not null } or { OpeningWriterReceipt: not null }
+            or { OriginalWriterReply: not null } or { OriginalWriterReplySha256: not null }
+            or { OriginalOpeningReply: not null } or { OriginalDraft: not null }
+            or { WriterInputTokens: > 0 } or { WriterOutputTokens: > 0 };
+
+    private static bool ConflictingDispatchEvidence(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace) =>
+        (trace?.ModelDispatchStarted == false ||
+         task.StartedAt is null && task.FailureCode is ("QUEUE_TIMEOUT" or "ENQUEUE_INTERRUPTED")) &&
+        HasDispatchEvidence(trace);
+
     private static bool ProvedNotSent(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace) =>
-        trace?.WriterRequested != true && trace?.WriterReceipt is null && trace?.OpeningWriterReceipt is null &&
+        !HasDispatchEvidence(trace) &&
         (trace?.ModelDispatchStarted == false ||
          trace?.ModelDispatchStarted is null && task.StartedAt is null &&
          task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Failed);
@@ -324,8 +356,9 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             .OrderByDescending(t => t.CreatedAt).ToListAsync(ct);
         foreach (var task in past)
         {
-            var trace = await ReadReceiptTraceAsync(task.Id, ct);
-            if (task.Status == BackgroundTaskStatus.Failed ? !ProvedNotSent(task, trace) : !UsageRecorded(task, trace))
+            var read = await ReadReceiptTraceAsync(task.Id, ct);
+            if (read.Unreadable || ConflictingDispatchEvidence(task, read.Value) ||
+                (task.Status == BackgroundTaskStatus.Failed ? !ProvedNotSent(task, read.Value) : !UsageRecorded(task, read.Value)))
                 return task;
         }
         return null;
