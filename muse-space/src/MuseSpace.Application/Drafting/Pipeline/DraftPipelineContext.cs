@@ -14,6 +14,7 @@ public sealed class DraftPipelineContext
     public Guid ChapterId { get; init; }
     public Guid OutlineId { get; init; }
     public Guid? TaskId { get; init; }
+    public Guid? RequestId { get; init; }
     public uint? ExpectedChapterVersion { get; init; }
     public Func<string, CancellationToken, Task>? ReportStageAsync { get; init; }
     public string? FailureCode { get; set; }

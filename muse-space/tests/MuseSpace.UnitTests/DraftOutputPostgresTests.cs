@@ -63,6 +63,46 @@ public sealed class DraftOutputPostgresTests
     }
 
     [SandboxFact]
+    public async Task RetryAdmissionUsesPersistedDispatchProofRatherThanFailureCode()
+    {
+        await using var db = ReceiptDb();
+        var tracker = new ChapterDraftTracker(db);
+        foreach (var started in new[] { false, true })
+        {
+            var chapter = await AddReceiptChapter(db);
+            var key = Guid.NewGuid();
+            var (task, _) = await tracker.CreateAsync(chapter, null, key, default);
+            Assert.True(await tracker.StartAsync(task.Id, default));
+            var trace = new ChapterDraftTraceResponse
+            {
+                BuildVersion = "fixture", ModelDispatchStarted = started,
+                WriterRequested = started, WriterResponded = started
+            };
+            if (started)
+            {
+                trace.OriginalWriterReply = " ";
+                trace.OriginalWriterReplySha256 = ChapterIdentityPolicy.SHA(" ");
+                trace.WriterInputTokens = 48;
+                trace.WriterOutputTokens = 22;
+                var wrong = new ChapterWriterReceipt(task.Id, Guid.NewGuid(), "fixture", DateTimeOffset.UtcNow, true, true, 48, 22);
+                trace.WriterReceipt = wrong;
+                await Assert.ThrowsAnyAsync<Exception>(() => tracker.SaveTraceAsync(task.Id, trace, default));
+                trace.WriterReceipt = wrong with { RequestId = key };
+            }
+            await tracker.FinishAsync(task, BackgroundTaskStatus.Running, "MODEL_EMPTY", "合成失败", default, trace: trace);
+
+            var original = (await tracker.FindRequestAsync(chapter.StoryProjectId, chapter.Id, key, null, default))!;
+            var state = await tracker.DescribeReceiptAsync(original, default);
+            Assert.Equal(started ? "usageRecorded" : "notStarted", state.CostState);
+            Assert.Equal(!started, state.CanSubmitNewRequest);
+            var newKey = Guid.NewGuid();
+            var next = await tracker.CreateAsync(chapter, null, newKey, default);
+            Assert.Equal(!started, next.Created);
+            if (started) Assert.Equal(task.Id, next.Task.Id);
+        }
+    }
+
+    [SandboxFact]
     public async Task LateReplyCannotEnterTraceAndPersistedReplyCanBeReadAfterConnectionChanges()
     {
         await using var db = ReceiptDb();

@@ -74,19 +74,37 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         context.WriterOutputTokens = result.OutputTokens;
         if (context.Trace is { } responseTrace)
         {
-            responseTrace.WriterResponded = true;
-            responseTrace.OriginalWriterReply = result.Content ?? "";
-            responseTrace.OriginalWriterReplySha256 = MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(responseTrace.OriginalWriterReply);
+            if (result.WriterStreamReceipt is { } wire)
+            {
+                var task = context.TaskId ?? throw new InvalidOperationException("Writer receipt lacks a task binding.");
+                responseTrace.WriterReceipt = new(task, context.RequestId, wire.ResponseId, wire.ObservedAt,
+                    wire.Complete, wire.UsageRecorded, result.InputTokens, result.OutputTokens);
+            }
+            responseTrace.WriterResponded = result.WriterStreamReceipt?.Complete != false;
+            if (responseTrace.WriterResponded)
+            {
+                responseTrace.OriginalWriterReply = result.Content;
+                responseTrace.OriginalWriterReplySha256 = ChapterIdentityPolicy.SHA(result.Content);
+            }
             responseTrace.WriterInputTokens = result.InputTokens;
             responseTrace.WriterOutputTokens = result.OutputTokens;
             if(context.SaveTraceAsync is not null) await context.SaveTraceAsync(ct);
+        }
+
+        if (result.WriterStreamReceipt is { Complete: false })
+        {
+            context.ShouldAbort = true;
+            context.FailureCode = ChapterDraftTracker.UnconfirmedReceipt;
+            context.AbortReason = "写手回执不完整，原任务待核。";
+            context.State = DraftState.Failed;
+            return false;
         }
 
         if (string.IsNullOrWhiteSpace(result.Content))
         {
             context.ShouldAbort = true;
             context.FailureCode = "MODEL_EMPTY";
-            context.AbortReason = "LLM 返回空内容";
+            context.AbortReason = "写手返回空正文。请查看原任务的回执和用量。";
             context.State = DraftState.Failed;
             return false;
         }
@@ -122,7 +140,7 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         {
             context.ShouldAbort = true;
             context.FailureCode = "MODEL_FORMAT";
-            context.AbortReason = "模型返回的正文格式损坏或缺少正文，未进入评审，当前草稿未变。请重试生成。";
+            context.AbortReason = "写手返回的正文格式损坏或缺少正文，请核对原任务。";
             context.State = DraftState.Failed;
             return false;
         }

@@ -167,7 +167,12 @@ public sealed class ChapterDraftJob(
         var ct = timeout.Token;
         DraftPipelineContext? result = null;
         var physicalHold = false;
-        var trace = new ChapterDraftTraceResponse { BuildVersion = BuildVersion, ChapterVersion = task.ChapterVersion };
+        var ordinary = !protectedRun && task.Provider != LocalDotPhases.Provider;
+        var trace = new ChapterDraftTraceResponse
+        {
+            BuildVersion = BuildVersion, ChapterVersion = task.ChapterVersion,
+            ModelDispatchStarted = ordinary ? false : null
+        };
         trace.Steps.Add(new("Prepare", "Running", null));
         try
         {
@@ -256,6 +261,7 @@ public sealed class ChapterDraftJob(
                 ChapterId = chapterId,
                 OutlineId = outlineId,
                 TaskId = task.Id,
+                RequestId = task.RequestId,
                 ExpectedChapterVersion = chapterVersion,
                 Options = options,
                 ContinuitySourcePolicy = formal is not null ? NativeFirstCaseApproval.Policy : selected is not null ? ChapterContract.ApprovedCh2Predecessor
@@ -277,6 +283,13 @@ public sealed class ChapterDraftJob(
                 },
             };
 
+            if (ordinary)
+            {
+                // Planning may call a provider before the writer step. Persist the dispatch
+                // boundary before entering the pipeline, so a crash cannot reopen admission.
+                trace.ModelDispatchStarted = true;
+                await tasks.SaveTraceAsync(task.Id, trace, ct);
+            }
             result = await pipeline.RunAsync(result, ct);
             if (approved is not null && result.FailureCode == ChapterDraftTracker.ProtectedPhysicalHoldCode)
                 physicalHold = true;

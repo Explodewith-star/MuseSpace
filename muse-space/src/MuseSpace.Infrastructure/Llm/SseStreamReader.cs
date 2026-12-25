@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Infrastructure.Llm.Models;
 
 namespace MuseSpace.Infrastructure.Llm;
@@ -33,6 +34,86 @@ internal static class SseStreamReader
 
     internal static Task<SseReadResult> ReadApprovedBlankAsync(HttpResponseMessage response, CancellationToken cancellationToken)
         => ReadCoreAsync(response, cancellationToken, requireTerminalEvidence: true);
+
+    // Ordinary chapter prose requires a single identified choice, its terminal stop, usage
+    // and [DONE] from the same HTTP stream. A parseable prose fragment is never a receipt.
+    internal static async Task<LlmChatResult> ReadChapterWriterAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var body = new StringBuilder();
+        string? responseId = null;
+        (int Input, int Output)? usage = null;
+        var stopped = false;
+        var naturalStop = false;
+        var done = false;
+        var valid = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
+            StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
+            while (valid && await reader.ReadLineAsync(ct) is { } line)
+            {
+                if (line.Length == 0 || line.StartsWith(':')) continue;
+                if (done || !line.StartsWith("data:", StringComparison.Ordinal)) { valid = false; break; }
+                var data = line["data:".Length..].Trim();
+                if (data == "[DONE]") { done = true; continue; }
+
+                using var frame = JsonDocument.Parse(data);
+                var root = frame.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !Unique(root) || root.TryGetProperty("error", out _) ||
+                    !root.TryGetProperty("id", out var idToken) || idToken.ValueKind != JsonValueKind.String ||
+                    idToken.GetString() is not { Length: > 0 and <= 256 } id || string.IsNullOrWhiteSpace(id) ||
+                    (responseId is not null && id != responseId) ||
+                    !root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array ||
+                    choices.GetArrayLength() > 1)
+                { valid = false; break; }
+                responseId = id;
+
+                if (choices.GetArrayLength() == 1)
+                {
+                    var choice = choices[0];
+                    if (stopped || choice.ValueKind != JsonValueKind.Object || !Unique(choice) ||
+                        !TryReadCount(choice, "index", out var index) || index != 0 ||
+                        !choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object || !Unique(delta) ||
+                        delta.TryGetProperty("tool_calls", out _) || delta.TryGetProperty("function_call", out _))
+                    { valid = false; break; }
+                    if (delta.TryGetProperty("content", out var content) && content.ValueKind != JsonValueKind.Null)
+                    {
+                        if (content.ValueKind != JsonValueKind.String) { valid = false; break; }
+                        body.Append(content.GetString());
+                    }
+                    if (choice.TryGetProperty("finish_reason", out var finish) && finish.ValueKind != JsonValueKind.Null)
+                    {
+                        if (finish.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(finish.GetString())) { valid = false; break; }
+                        stopped = true;
+                        naturalStop = finish.GetString() == "stop";
+                    }
+                }
+                if (root.TryGetProperty("usage", out var reported) && reported.ValueKind != JsonValueKind.Null)
+                {
+                    if (!stopped || reported.ValueKind != JsonValueKind.Object || !Unique(reported) ||
+                        !TryReadCount(reported, "prompt_tokens", out var input) || input == 0 ||
+                        !TryReadCount(reported, "completion_tokens", out var output) ||
+                        (usage is { } prior && prior != (input, output)))
+                    { valid = false; usage = null; break; }
+                    usage = (input, output);
+                }
+                else if (choices.GetArrayLength() == 0) { valid = false; break; }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or DecoderFallbackException)
+        {
+            valid = false;
+        }
+        var complete = valid && naturalStop && done && usage.HasValue;
+        return new LlmChatResult
+        {
+            Content = complete ? body.ToString() : string.Empty,
+            InputTokens = usage?.Input ?? 0,
+            OutputTokens = usage?.Output ?? 0,
+            WriterStreamReceipt = new(responseId, DateTimeOffset.UtcNow, complete, usage.HasValue)
+        };
+    }
 
     private static async Task<SseReadResult> ReadCoreAsync(HttpResponseMessage response, CancellationToken cancellationToken,
         bool requireTerminalEvidence)

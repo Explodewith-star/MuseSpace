@@ -95,6 +95,7 @@ export interface ChapterDraftTask {
   failureCode?: string
   receiptState?: 'missing' | 'unconfirmed' | 'received' | 'saved' | 'expired' | 'rejected'
   costState?: 'notStarted' | 'usageRecorded' | 'unknown'
+  canSubmitNewRequest?: boolean
   postProcessingWarning?: string
   traceWarning?: string
   postProcessingPending: boolean

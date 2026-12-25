@@ -130,7 +130,18 @@ internal static partial class ScenePair
         var limit = context.Budget?.AvailableForPrompt ?? int.MaxValue;
         var firstTokens = counter.CountTokens(First) + counter.CountTokens(brief);
         if (firstTokens > limit) return Stop("INPUT_TOO_LARGE", "前场资料超出预算。");
-        var result = await client.ChatAsync(First, brief, ct);
+        var result = await client.WriteDraftAsync(First, brief, ct);
+        if (result.WriterStreamReceipt is { } wire)
+        {
+            if (context.Trace is not { } writerTrace || context.TaskId is not Guid task || context.SaveTraceAsync is not { } persist)
+                return Stop(ChapterDraftTracker.UnconfirmedReceipt, "前场写手回执暂无法绑定原任务。");
+            writerTrace.OpeningWriterReceipt = new(task, context.RequestId, wire.ResponseId, wire.ObservedAt,
+                wire.Complete, wire.UsageRecorded, result.InputTokens, result.OutputTokens);
+            if (wire.Complete) writerTrace.OriginalOpeningReply = result.Content;
+            await persist(ct);
+            if (!wire.Complete)
+                return Stop(ChapterDraftTracker.UnconfirmedReceipt, "前场写手回执不完整，原任务待核。");
+        }
         var start = LlmJsonExtractor.TryDeserialize<Opening>(result.Content);
         if (string.IsNullOrWhiteSpace(start?.Text) || string.IsNullOrWhiteSpace(start.Motive)
             || string.IsNullOrWhiteSpace(start.Price))

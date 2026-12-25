@@ -117,10 +117,8 @@ export function initChapterDetailState() {
   const rolePrototype = computed(() => chapter.value?.identityPolicy?.version === 2)
   const roleContinuation = computed(() => roleContinuationEnabled(chapter.value))
   const draftActive = computed(() => draftTask.value?.status === 'Pending' || draftTask.value?.status === 'Running')
-  const draftRetryBlocked = computed(() => draftTask.value?.status === 'Failed' && [
-    'DRAFT_RECEIPT_EXPIRED', 'DRAFT_RECEIPT_UNCONFIRMED', 'LOCAL_DOT_HOLD',
-    'MODEL_TIMEOUT', 'INTERRUPTED', 'MODEL_ERROR', 'TRACE_SAVE_FAILED', 'ENQUEUE_FAILED',
-  ].includes(draftTask.value?.failureCode ?? ''))
+  const draftRetryBlocked = computed(() => !draftStatusKnown.value ||
+    (draftTask.value !== null && draftTask.value.canSubmitNewRequest !== true))
   const generateDraftLoading = computed(() => draftSubmitting.value || draftActive.value)
   const privateSubmitLatched = ref(false)
   const singleAttemptRequired = computed(() => !!chapter.value?.privateSingleSubmit || rolePrototype.value)

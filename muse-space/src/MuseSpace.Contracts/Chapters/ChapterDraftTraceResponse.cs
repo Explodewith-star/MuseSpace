@@ -26,6 +26,14 @@ public sealed class ChapterDraftTraceResponse
     public ChapterDraftWriterInput? WriterInput { get; set; }
     public bool WriterRequested { get; set; }
     public bool WriterResponded { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ModelDispatchStarted { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChapterWriterReceipt? WriterReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChapterWriterReceipt? OpeningWriterReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OriginalOpeningReply { get; set; }
     public int WriterInputTokens { get; set; }
     public int WriterOutputTokens { get; set; }
     public List<DraftOutputTrace> PostProcessing { get; init; } = [];
@@ -66,6 +74,9 @@ public sealed class ChapterDraftTraceResponse
     public List<ChapterDraftReviewTrace> Reviews { get; init; } = [];
     public List<ChapterDraftRepairTrace> Repairs { get; init; } = [];
 }
+
+public sealed record ChapterWriterReceipt(Guid TaskId, Guid? RequestId, string? ResponseId,
+    DateTimeOffset ObservedAt, bool Complete, bool UsageRecorded, int InputTokens = 0, int OutputTokens = 0);
 
 public sealed record ChapterDraftWriterInput(
     string Template, string TemplateVersion, string TemplateHash, string SystemPrompt, string UserPrompt,

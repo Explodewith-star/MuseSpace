@@ -87,6 +87,52 @@ public class DeepSeekRequestTests
     }
 
     [Theory]
+    [InlineData("empty", false, true)]
+    [InlineData("truncated", false, false)]
+    [InlineData("wrong-response", false, false)]
+    [InlineData("no-usage", false, false)]
+    [InlineData("no-done", false, true)]
+    [InlineData("length", false, true)]
+    [InlineData("complete", true, true)]
+    public async Task ChapterWriterKeepsUsageAndRequiresCompleteBoundStream(string scenario, bool hasProse, bool hasUsage)
+    {
+        var chunkId = scenario == "wrong-response" ? "other" : "fixture";
+        var reason = scenario == "length" ? "length" : "stop";
+        var content = scenario == "empty" ? " " : "正文";
+        var frames = $"data: {{\"id\":\"fixture\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{content}\"}},\"finish_reason\":null}}]}}\n\n";
+        if (scenario != "truncated")
+        {
+            frames += $"data: {{\"id\":\"{chunkId}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n";
+            if (scenario != "no-usage")
+                frames += "data: {\"id\":\"fixture\",\"choices\":[],\"usage\":{\"prompt_tokens\":48,\"completion_tokens\":22}}\n\n";
+            if (scenario != "no-done") frames += "data: [DONE]\n\n";
+        }
+        var handler = new Capture(frames);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
+        var provider = new DeepSeekLlmClient(http, Options.Create(new DeepSeekOptions()), NullLogger<DeepSeekLlmClient>.Instance);
+        ILlmClient client = new RoutingLlmClient(null!, provider, null!, new LlmProviderSelector { Active = LlmProviderType.DeepSeek });
+        var task = Guid.NewGuid();
+        var request = Guid.NewGuid();
+        var trace = new MuseSpace.Contracts.Chapters.ChapterDraftTraceResponse { BuildVersion = "fixture" };
+        var ctx = new DraftPipelineContext
+        {
+            TaskId = task, RequestId = request, Trace = trace,
+            RenderedSystemPrompt = "写作", RenderedUserPrompt = "合成材料", SaveTraceAsync = _ => Task.CompletedTask
+        };
+        var step = new LlmGenerateStep(client, NullLogger<LlmGenerateStep>.Instance);
+        Assert.Equal(hasProse, await step.ExecuteAsync(ctx, default));
+        Assert.Equal(hasProse ? "正文" : null, ctx.DraftText);
+        Assert.Equal(hasUsage ? 48 : 0, trace.WriterInputTokens);
+        Assert.Equal(hasUsage ? 22 : 0, trace.WriterOutputTokens);
+        Assert.Equal(hasUsage, trace.WriterReceipt!.UsageRecorded);
+        Assert.Equal(hasProse || scenario == "empty", trace.WriterReceipt.Complete);
+        Assert.Equal(task, trace.WriterReceipt.TaskId);
+        Assert.Equal(request, trace.WriterReceipt.RequestId);
+        Assert.Equal(1, handler.Calls);
+        if (!hasProse && scenario != "empty") Assert.Null(trace.OriginalWriterReply);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task EmptyBalanceStopsTheDraftWithoutExposingResponseOrRetrying(bool review)
@@ -132,18 +178,20 @@ public class DeepSeekRequestTests
         }
     }
 
-    private sealed class Capture : HttpMessageHandler
+    private sealed class Capture(string? frames = null) : HttpMessageHandler
     {
         public string Body { get; private set; } = "";
+        public int Calls { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Calls++;
             Body = await request.Content!.ReadAsStringAsync(ct);
-            return new HttpResponseMessage { Content = new StringContent("""
-                data: {"choices":[{"delta":{"reasoning_content":"不应进入正文"}}]}
-                data: {"choices":[{"delta":{"content":"正文"}}]}
-                data: {"usage":{"completion_tokens":13}}
+            return new HttpResponseMessage { Content = new StringContent(frames ?? """
+                data: {"id":"fixture","choices":[{"index":0,"delta":{"reasoning_content":"不应进入正文"}}]}
+                data: {"id":"fixture","choices":[{"index":0,"delta":{"content":"正文"},"finish_reason":"stop"}]}
+                data: {"id":"fixture","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":13}}
                 data: [DONE]
-                """) };
+                """, System.Text.Encoding.UTF8, "text/event-stream") };
         }
     }
 }

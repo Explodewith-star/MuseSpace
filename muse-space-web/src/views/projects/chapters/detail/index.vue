@@ -639,8 +639,11 @@ const validationLabels: Record<string, string> = {
             <p v-else-if="draftTask.receiptState === 'expired'">结果已超过接收时限。</p>
             <p v-else-if="draftTask.receiptState === 'rejected'">结果未通过校验，可核对本任务的评审记录。</p>
             <p v-else-if="draftTask.receiptState === 'missing'">当前没有写手回执。</p>
-            <p v-if="draftTask.costState === 'unknown' && draftTask.status === 'Failed'">费用仍待核，请查询原任务。</p>
-            <p v-else-if="draftTask.costState === 'usageRecorded' && draftTask.status === 'Failed'">已记录写手用量，可在本任务记录核对。</p>
+            <p v-if="draftTask.costState === 'unknown' && (draftTask.status === 'Failed' || draftTask.status === 'Completed')">
+              费用仍待核，请查询原任务。
+            </p>
+            <p v-else-if="draftTask.costState === 'usageRecorded' && draftTask.status === 'Failed'">已记录写手用量，请核对原任务。用量记录不代表费用已结清。</p>
+            <p v-if="draftTask.status === 'Failed' && draftTask.canSubmitNewRequest === true">已确认本次未向模型发出请求，可以重新提交。</p>
             <ul v-if="draftTask.validation.length">
               <li v-for="item in draftTask.validation" :key="item.dimension">
                 <strong>{{ validationLabels[item.dimension] ?? item.dimension }}</strong> {{ item.evidence }}

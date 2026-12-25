@@ -40,15 +40,15 @@ public sealed class DeepSeekLlmClient
         => CompleteAsync(_options.ReasoningEffort, systemPrompt, userPrompt, cancellationToken);
 
     internal Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool verifyWriterStream)
         => CompleteAsync(string.IsNullOrEmpty(_options.DraftWriterReasoningEffort)
             ? _options.ReasoningEffort : _options.DraftWriterReasoningEffort,
-            systemPrompt, userPrompt, cancellationToken, attempts: 1);
+            systemPrompt, userPrompt, cancellationToken, attempts: 1, verifyWriterStream: verifyWriterStream);
 
     private async Task<LlmChatResult> CompleteAsync(string? effort,
         string systemPrompt,
         string userPrompt,
-        CancellationToken cancellationToken = default, int attempts = MaxAttempts)
+        CancellationToken cancellationToken = default, int attempts = MaxAttempts, bool verifyWriterStream = false)
     {
         var request = new ChatCompletionRequest
         {
@@ -87,6 +87,7 @@ public sealed class DeepSeekLlmClient
                 $"DeepSeek API returned HTTP {(int)response.StatusCode}: {errorBody}");
         }
 
+        if (verifyWriterStream) return await SseStreamReader.ReadChapterWriterAsync(response, cancellationToken);
         var result = await SseStreamReader.ReadAsync(response, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(result.Content))

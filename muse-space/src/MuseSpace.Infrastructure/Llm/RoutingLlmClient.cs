@@ -63,10 +63,20 @@ public sealed class RoutingLlmClient : ILlmClient
 
     public Task<LlmChatResult> WriteDraftAsync(string systemPrompt, string userPrompt,
         CancellationToken cancellationToken = default)
-        => Guarded(() => !LocalDotPhases.Enabled && _selector.Active == LlmProviderType.DeepSeek
-                ? _deepSeek.WriteDraftAsync(systemPrompt, userPrompt, cancellationToken)
-                : DispatchChat(systemPrompt, userPrompt, cancellationToken),
-            cancellationToken);
+        => Guarded(() => DispatchWriter(systemPrompt, userPrompt, cancellationToken), cancellationToken);
+
+    private Task<LlmChatResult> DispatchWriter(string system, string user, CancellationToken ct)
+    {
+        if (LocalDotPhases.Enabled || _selector.Active == LlmProviderType.DotCloud)
+            return LocalDotPhases.AskAsync(system, user, ct);
+        var verifyWriterStream = _projectionGuard is null;
+        return _selector.Active switch
+        {
+            LlmProviderType.DeepSeek => _deepSeek.WriteDraftAsync(system, user, ct, verifyWriterStream),
+            LlmProviderType.Venice => _venice.CompleteAsync(system, user, ct, verifyWriterStream),
+            _ => _openRouter.CompleteAsync(system, user, ct, verifyWriterStream),
+        };
+    }
 
     private Task<LlmChatResult> Guarded(Func<Task<LlmChatResult>> delegateCall, CancellationToken ct)
         => _projectionGuard is { } verify ? CheckBeforeAsync(verify, delegateCall, ct) : delegateCall();
