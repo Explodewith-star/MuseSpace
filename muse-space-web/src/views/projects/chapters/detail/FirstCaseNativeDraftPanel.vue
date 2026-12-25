@@ -147,6 +147,9 @@ const labels: Record<NativeDraft['state'], string> = {
     <p role="status" v-else-if="phase === 'refreshRequired'">本章页面版本与服务端当前版本不同，不能生成或采用。请先刷新本章，再核对原任务。</p>
     <p role="status" v-else-if="phase === 'held'">当前任务或授权无法确认。只重查原任务，不要改点普通生成、再次提交或只生成首稿。</p>
     <p role="status" v-else-if="result">{{ labels[result.state] }}</p>
+    <p v-if="result?.state === 'held' && result.receiptState === 'received'">原始回执已保存。请核对原任务，候选仍需完成审批检查。</p>
+    <p v-else-if="result?.state === 'held' && result.receiptState === 'expired'">原任务已超过接收时限。</p>
+    <p v-if="result?.state === 'held' && result.costState === 'unknown'">费用仍待核，请以原任务的记录为准。</p>
     <dl v-if="frozen || result?.pin" class="native-pin">
       <dt>请求编号</dt><dd>{{ (frozen || result?.pin)?.requestId }}</dd>
       <dt>任务编号</dt><dd>{{ (frozen || result?.pin)?.taskId }}</dd>

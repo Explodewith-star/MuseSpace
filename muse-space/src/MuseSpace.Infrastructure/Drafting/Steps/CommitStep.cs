@@ -172,6 +172,20 @@ public sealed class CommitStep : IDraftPipelineStep
                     context.Trace?.SelectedSourceEvidence, scope, context.Trace?.RecoveryAttempt, ct))
                 throw new LocalDotHoldException();
         }
+        else if (_chapterRepo is EfChapterRepository tracked && context.TaskId is Guid trackedTask &&
+            context.ExpectedChapterVersion is uint trackedVersion && !context.UsesApprovedWriterInputs &&
+            contract.ContinuitySourcePolicy != ChapterContract.ApprovedCh2Predecessor)
+        {
+            if (!await tracked.SaveTrackedDraftAsync(chapter, trackedVersion, trackedTask, contract.ContinuationSource, ct))
+            {
+                context.ShouldAbort = true;
+                context.RequiresReview = true;
+                context.FailureCode = "CHAPTER_CHANGED";
+                context.AbortReason = "任务时限、章节版本或权限已变化。草稿未写入，请核查原任务。";
+                context.State = DraftState.Failed;
+                return false;
+            }
+        }
         else await _chapterRepo.SaveAsync(contract.ProjectId, chapter, ct);
 
         if (context.Trace is { } trace)

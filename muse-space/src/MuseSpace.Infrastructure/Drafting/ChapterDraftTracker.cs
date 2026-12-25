@@ -20,6 +20,9 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan RecoveryGrace = TimeSpan.FromMinutes(1);
+    public const string ExpiredReceipt = "DRAFT_RECEIPT_EXPIRED";
+    public const string UnconfirmedReceipt = "DRAFT_RECEIPT_UNCONFIRMED";
+    public const string UnconfirmedReceiptMessage = "原任务结果或费用仍待核。只查询原请求，避免重复生成和计费。";
 
     public Task<Chapter?> ReadChapterAsync(Guid projectId, Guid chapterId, CancellationToken ct) =>
         db.Chapters.AsNoTracking().SingleOrDefaultAsync(c => c.StoryProjectId == projectId && c.Id == chapterId, ct);
@@ -35,6 +38,50 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         ForChapter(projectId, chapterId).Where(t => taskId.HasValue ? t.Id == taskId :
                 t.TaskType == BackgroundTaskType.ChapterDraftGeneration)
             .OrderByDescending(t => t.CreatedAt).FirstOrDefaultAsync(ct);
+
+    public Task<BackgroundTaskRecord?> FindRequestAsync(Guid projectId, Guid chapterId, Guid requestId, Guid? userId, CancellationToken ct) =>
+        ForChapter(projectId, chapterId).SingleOrDefaultAsync(t => t.TaskType == BackgroundTaskType.ChapterDraftGeneration &&
+            t.RequestId == requestId && t.UserId == userId, ct);
+
+    public static string SubmissionFingerprint(GenerateChapterDraftRequest request) =>
+        ChapterIdentityPolicy.SHA(JsonSerializer.Serialize(request, TraceJson));
+
+    public async Task<bool> MatchesSubmissionAsync(Guid taskId, string fingerprint, CancellationToken ct)
+    {
+        var trace = await ReadReceiptTraceAsync(taskId, ct);
+        return trace?.SubmissionSha256 == fingerprint;
+    }
+
+    public async Task<bool> HasSubmissionFingerprintAsync(Guid taskId, CancellationToken ct) =>
+        (await ReadReceiptTraceAsync(taskId, ct))?.SubmissionSha256 is not null;
+
+    private async Task<ChapterDraftTraceResponse?> ReadReceiptTraceAsync(Guid taskId, CancellationToken ct)
+    {
+        var payload = await db.ChapterDraftTraces.AsNoTracking().Where(t => t.TaskId == taskId)
+            .Select(t => t.Payload).SingleOrDefaultAsync(ct);
+        try { return payload is null ? null : JsonSerializer.Deserialize<ChapterDraftTraceResponse>(payload, TraceJson); }
+        catch (JsonException) { return null; }
+    }
+
+    public async Task<ChapterDraftTaskResponse> DescribeReceiptAsync(BackgroundTaskRecord task, CancellationToken ct)
+    {
+        var response = ToResponse(task);
+        var chapter = await ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct);
+        var trace = await ReadReceiptTraceAsync(task.Id, ct);
+        var received = trace is { WriterResponded: true, OriginalWriterReply: { Length: > 0 } raw }
+            && trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
+        var saved = chapter?.LastDraftTaskId == task.Id && !string.IsNullOrWhiteSpace(chapter.DraftText);
+        var receipt = saved ? "saved"
+            : task.FailureCode is "VALIDATION_REJECTED" or "IDENTITY_POLICY_HOLD" or "ROLE_PROTOCOL_HOLD" ? "rejected"
+            : received ? "received"
+            : task.FailureCode is ExpiredReceipt or "MODEL_TIMEOUT" ? "expired"
+            : task.Status == BackgroundTaskStatus.Pending || task.FailureCode is "QUEUE_TIMEOUT" or "ENQUEUE_INTERRUPTED" ? "missing"
+            : "unconfirmed";
+        var cost = received && trace is { WriterInputTokens: > 0 } ? "usageRecorded"
+            : task.Status == BackgroundTaskStatus.Pending || task.FailureCode is "QUEUE_TIMEOUT" or "ENQUEUE_INTERRUPTED" ? "notStarted"
+            : "unknown";
+        return response with { ReceiptState = receipt, CostState = cost };
+    }
 
     public async Task<ChapterDraftRunPage> ListRunsAsync(Guid projectId, Guid chapterId, int offset, CancellationToken ct, BackgroundTaskStatus? status = null)
     {
@@ -75,7 +122,10 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             if (trace is not null && trace.Reviews is not null && trace.Repairs is not null
                 && trace.Steps is not null && trace.Materials is not null && trace.StructuralIssues is not null
                 && trace.Reviews.All(r => r?.Scores is not null && r.MustInclude is not null))
+            {
+                trace.SubmissionSha256 = null;
                 return new(row.Task, trace, row.CandidateText);
+            }
         }
         catch (JsonException) { /* Keep task metadata and candidate independently readable. */ }
         return new(row.Task with { TraceWarning = "历史快照格式异常，无法还原该任务的完整评审。" }, null, row.CandidateText);
@@ -136,8 +186,16 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
                 INSERT INTO chapter_draft_traces ("TaskId", "Payload")
                 SELECT "Id", {payload} FROM background_tasks
                 WHERE "Id" = {taskId} AND "Status" = {(int)expectedStatus}
+                  AND (CAST({trace.OriginalWriterReplySha256} AS text) IS NULL
+                    OR "StartedAt" > clock_timestamp() - {RunTimeout}
+                    OR EXISTS (SELECT 1 FROM chapter_draft_traces old WHERE old."TaskId" = {taskId}
+                        AND old."Payload"::jsonb ->> 'originalWriterReplySha256' = {trace.OriginalWriterReplySha256}))
                 FOR UPDATE
-                ON CONFLICT ("TaskId") DO UPDATE SET "Payload" = EXCLUDED."Payload"
+                ON CONFLICT ("TaskId") DO UPDATE SET "Payload" = CASE
+                    WHEN chapter_draft_traces."Payload"::jsonb ->> 'submissionSha256' IS NOT NULL
+                    THEN jsonb_set(EXCLUDED."Payload"::jsonb, ARRAY['submissionSha256'],
+                         chapter_draft_traces."Payload"::jsonb -> 'submissionSha256')::text
+                    ELSE EXCLUDED."Payload" END
                 WHERE NULLIF(chapter_draft_traces."Payload"::jsonb -> 'recoveryAttempt', 'null'::jsonb)
                       IS NOT DISTINCT FROM NULLIF(EXCLUDED."Payload"::jsonb -> 'recoveryAttempt', 'null'::jsonb)
                   AND (NULLIF(chapter_draft_traces."Payload"::jsonb -> 'originalDraft', 'null'::jsonb) IS NULL
@@ -202,7 +260,11 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             // An unresolved protected send must not become an ordinary submission, even with a new request ID.
             || ((t.TaskType == BackgroundTaskType.ApprovedBlankChapterDraft ||
                  t.TaskType == BackgroundTaskType.ApprovedBlankOriginalDraft) && t.Status == BackgroundTaskStatus.Failed
-                && t.FailureCode == ProtectedPhysicalHoldCode));
+                && t.FailureCode == ProtectedPhysicalHoldCode)
+            || (t.Status == BackgroundTaskStatus.Failed && t.TaskType == BackgroundTaskType.ChapterDraftGeneration &&
+                (t.FailureCode == ExpiredReceipt || t.FailureCode == UnconfirmedReceipt || t.FailureCode == "LOCAL_DOT_HOLD"
+                    || t.FailureCode == "MODEL_TIMEOUT" || t.FailureCode == "INTERRUPTED" || t.FailureCode == "MODEL_ERROR"
+                    || t.FailureCode == "TRACE_SAVE_FAILED" || t.FailureCode == "ENQUEUE_FAILED")));
 
     public Task<bool> HasProtectedSubmissionConflictAsync(Guid projectId, Guid chapterId, Guid? requestId, CancellationToken ct)
         => SubmissionConflicts(projectId, chapterId, requestId)
@@ -217,8 +279,11 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public async Task<(BackgroundTaskRecord Task, bool Created)> CreateAsync(
         Chapter chapter, Guid? userId, Guid? requestId, CancellationToken ct, Guid? approvedTaskId = null,
         BackgroundTaskType approvalLane = BackgroundTaskType.ApprovedBlankChapterDraft,
-        string? initialProvider = null)
+        string? initialProvider = null, string? submissionSha256 = null)
     {
+        await using var admission = submissionSha256 is null ? null : await db.Database.BeginTransactionAsync(ct);
+        if (admission is not null)
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM chapters WHERE \"Id\" = {chapter.Id} FOR UPDATE", ct);
         var existing = await FindSubmissionAsync(chapter, requestId, ct);
         if (existing is not null) return (existing, false);
 
@@ -242,15 +307,29 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             Stage = "排队中",
         };
         db.BackgroundTasks.Add(record);
+        var receipt = submissionSha256 is null ? null : new ChapterDraftTrace
+        {
+            TaskId = record.Id,
+            Payload = JsonSerializer.Serialize(new ChapterDraftTraceResponse
+            {
+                BuildVersion = Jobs.ChapterDraftJob.BuildVersion,
+                ChapterVersion = chapter.Version,
+                SubmissionSha256 = submissionSha256
+            }, TraceJson)
+        };
+        if (receipt is not null) db.ChapterDraftTraces.Add(receipt);
         try
         {
             await db.SaveChangesAsync(ct);
+            if (admission is not null) await admission.CommitAsync(ct);
             db.Entry(record).State = EntityState.Detached;
+            if (receipt is not null) db.Entry(receipt).State = EntityState.Detached;
             return (record, true);
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             db.Entry(record).State = EntityState.Detached;
+            if (receipt is not null) db.Entry(receipt).State = EntityState.Detached;
             var concurrent = await FindSubmissionAsync(chapter, requestId, ct);
             if (concurrent is null && initialProvider == "DotCloud")
                 concurrent = await FindLocalOriginalAsync(chapter.StoryProjectId, chapter.Id, ct);
@@ -272,9 +351,8 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     {
         var now = DateTime.UtcNow;
         var queuedAfter = now - QueueTimeout;
-        var approvedProjection = lane != BackgroundTaskType.ChapterDraftGeneration;
         var updated = await db.BackgroundTasks.Where(t => t.Id == taskId && t.Status == BackgroundTaskStatus.Pending &&
-            t.TaskType == lane && (!approvedProjection || (t.CreatedAt > queuedAfter && t.CreatedAt <= now)))
+            t.TaskType == lane && t.CreatedAt > queuedAfter && t.CreatedAt <= now)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.Status, BackgroundTaskStatus.Running)
                 .SetProperty(t => t.Progress, 5)

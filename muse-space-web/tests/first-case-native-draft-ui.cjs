@@ -44,7 +44,8 @@ async function makePage(browser, formal=true, mode='default') {
         return route.abort('failed') // emulate one lost ACK, no real backend
       }
       stats.gets.push(url.searchParams.get('requestId'))
-      return reply({...frame(stats.state, stats.badOwner ? id(99) : owner),currentChapterVersion:stats.serverVersion,approvedChapterVersion:stats.approvedVersion})
+      return reply({...frame(stats.state, stats.badOwner ? id(99) : owner),currentChapterVersion:stats.serverVersion,approvedChapterVersion:stats.approvedVersion,
+        ...(stats.state === 'held' ? { receiptState:'received', costState:'unknown' } : {})})
     }
     if (pathname.startsWith('/api/')) {
       if (pathname === '/api'+home && method==='PUT' && mode.startsWith('identity-')) {
@@ -124,6 +125,8 @@ async function makePage(browser, formal=true, mode='default') {
     const before=stats.gets.length
     await page.reload()
     await panel.getByText('原任务待核，不要再次提交。').waitFor()
+    await panel.getByText('原始回执已保存。', {exact:false}).waitFor()
+    await panel.getByText('费用仍待核，请以原任务的记录为准。').waitFor()
     assert.equal(stats.gets[before],pin.requestId,'first refreshed native GET is original request')
     await panel.getByRole('button',{name:'重查原任务'}).click()
     await panel.getByText('原任务待核，不要再次提交。').waitFor()

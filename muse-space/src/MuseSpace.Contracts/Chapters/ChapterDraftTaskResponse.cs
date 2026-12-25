@@ -23,7 +23,9 @@ public sealed record ChapterDraftTaskResponse(
     int CandidateLength,
     IReadOnlyList<ChapterDraftValidationDetail> Validation,
     string? TraceWarning,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RecoveryAttemptId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RecoveryAttemptId = null,
+    string? ReceiptState = null,
+    string? CostState = null);
 
 public sealed record ChapterDraftValidationDetail(string Dimension, string Evidence);
 

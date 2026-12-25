@@ -59,7 +59,19 @@ public sealed class ChapterDraftJob(
         GenerateChapterDraftRequest? options, CancellationToken ct)
     {
         var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (task is { TaskType: BackgroundTaskType.ChapterDraftGeneration })
+        if (task is { TaskType: BackgroundTaskType.ChapterDraftGeneration } &&
+            !await tasks.HasSubmissionFingerprintAsync(task.Id, ct))
+            await RunAsync(task, options, skipEnqueue: false, ct);
+    }
+
+    [AutomaticRetry(Attempts = 0)]
+    public async Task ExecuteReceiptTrackedAsync(Guid taskId, Guid projectId, Guid chapterId,
+        GenerateChapterDraftRequest options, CancellationToken ct)
+    {
+        var task = await tasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is { TaskType: BackgroundTaskType.ChapterDraftGeneration, Status: BackgroundTaskStatus.Pending } &&
+            task.RequestId == options.RequestId && await tasks.MatchesSubmissionAsync(task.Id,
+                ChapterDraftTracker.SubmissionFingerprint(options), ct))
             await RunAsync(task, options, skipEnqueue: false, ct);
     }
 
@@ -159,6 +171,9 @@ public sealed class ChapterDraftJob(
         trace.Steps.Add(new("Prepare", "Running", null));
         try
         {
+            if (!protectedRun && task.Provider != LocalDotPhases.Provider &&
+                !await db.StoryProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.UserId == task.UserId, ct))
+                return await FailAsync(task, trace, "DRAFT_ACCESS_CHANGED", "原作者的项目权限已变化，任务未调用写手。");
             if(protectedRun && await tasks.ReadChapterAsync(projectId,chapterId,ct) is { } configured &&
                (configured.IdentityPolicyJson is not null || configured.IdentityPolicyStale))
                 return await FailAsync(task,trace,"IDENTITY_POLICY_REQUIRES_NATIVE_V2","已确认身份清单不得通过旧受保护生成入口。",null);
@@ -225,7 +240,7 @@ public sealed class ChapterDraftJob(
                 var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
                 if (chapter is null)
                     return await FailAsync(task, trace, "CHAPTER_NOT_FOUND", "章节已删除。");
-                if (chapter.Version != task.ChapterVersion)
+                if (chapter.Version != task.ChapterVersion || chapter.FinalText is not null || chapter.Status == ChapterStatus.Finalized)
                     return await FailAsync(task, trace, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
 
                 var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)
@@ -283,8 +298,8 @@ public sealed class ChapterDraftJob(
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             if (!await DraftWasSavedAsync(task, protectedRun))
-                return await FailAsync(task, trace, stoppingToken.IsCancellationRequested ? "INTERRUPTED" : "MODEL_TIMEOUT",
-                    stoppingToken.IsCancellationRequested ? "执行服务中断，请重试。" : "生成超过执行时限，请重试。", result);
+                return await FailAsync(task, trace, stoppingToken.IsCancellationRequested ? ChapterDraftTracker.UnconfirmedReceipt : ChapterDraftTracker.ExpiredReceipt,
+                    ChapterDraftTracker.UnconfirmedReceiptMessage, result);
         }
         catch (ChapterDraftTraceWriteException ex)
         {
@@ -403,6 +418,12 @@ public sealed class ChapterDraftJob(
     private async Task<bool> FailAsync(BackgroundTaskRecord task, ChapterDraftTraceResponse trace,
         string code, string reason, DraftPipelineContext? result = null)
     {
+        if (task.TaskType == BackgroundTaskType.ChapterDraftGeneration && trace.WriterRequested &&
+            code is "PIPELINE_ERROR" or "MODEL_ERROR" or "TRACE_SAVE_FAILED")
+        {
+            code = ChapterDraftTracker.UnconfirmedReceipt;
+            reason = ChapterDraftTracker.UnconfirmedReceiptMessage;
+        }
         if (trace.Steps[^1] is { Status: "Running" } lastStep)
             trace.Steps[^1] = lastStep with { Status = code == "INTERRUPTED" ? "Interrupted" : "Failed" };
         var reviewable = result?.RequiresReview == true

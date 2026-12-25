@@ -368,6 +368,8 @@ public class ChaptersController : ControllerBase
         if (await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,ct))
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请使用首案本机专用入口；不得改走旧生成。"));
 
+        if (request?.RequestId == Guid.Empty)
+            return BadRequest(ApiResponse<ChapterDraftTaskResponse>.Fail("请求编号不能为空。"));
         if (await _draftTasks.HasProtectedSubmissionConflictAsync(projectId, chapterId, request?.RequestId, ct))
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
 
@@ -417,25 +419,43 @@ public class ChaptersController : ControllerBase
                 && original.RequestId != request.RequestId)
                 return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请核对原任务，不允许重新提交。"));
         }
-        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct, initialProvider: provider);
+        var fingerprint = provider is not null || request?.RequestId is null
+            ? null : ChapterDraftTracker.SubmissionFingerprint(request);
+        if (fingerprint is not null && request?.RequestId is Guid key &&
+            await _draftTasks.FindRequestAsync(projectId, chapterId, key, CurrentUserId, ct) is { } earlier)
+        {
+            if (!await _draftTasks.MatchesSubmissionAsync(earlier.Id, fingerprint, ct))
+                return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请求编号与原参数不符，请查询原请求。"));
+            return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(await _draftTasks.DescribeReceiptAsync(earlier, ct)));
+        }
+        if (chapter.FinalText is not null || chapter.Status == ChapterStatus.Finalized)
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有定稿，请保留并查看已采用版本。"));
+        var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct,
+            initialProvider: provider, submissionSha256: fingerprint);
         if (provider is not null && task.Provider != provider)
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("原任务不属于当前本机写作范围。"));
         // Persisted task type is authoritative even if the protected approval is revoked.
         if (task.TaskType != BackgroundTaskType.ChapterDraftGeneration)
             return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有不兼容的生成任务或请求编号。"));
+        if (!created && (task.RequestId is null || task.RequestId != request?.RequestId || task.UserId != CurrentUserId ||
+            (provider is null && (fingerprint is null || !await _draftTasks.MatchesSubmissionAsync(task.Id, fingerprint, ct)))))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有未决任务，或请求编号与原参数不符。请查询原请求。"));
         if (created)
         {
             string? jobId = null;
             try
             {
-                jobId = _backgroundJobs.Enqueue<ChapterDraftJob>(
-                    job => job.ExecuteTrackedAsync(task.Id, projectId, chapterId, request, CancellationToken.None));
+                jobId = fingerprint is null
+                    ? _backgroundJobs.Enqueue<ChapterDraftJob>(
+                        job => job.ExecuteTrackedAsync(task.Id, projectId, chapterId, request, CancellationToken.None))
+                    : _backgroundJobs.Enqueue<ChapterDraftJob>(
+                        job => job.ExecuteReceiptTrackedAsync(task.Id, projectId, chapterId, request!, CancellationToken.None));
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Enqueue failed for chapter draft task {TaskId}", task.Id);
                 await _draftTasks.FinishAsync(task, BackgroundTaskStatus.Pending,
-                    "ENQUEUE_FAILED", "生成任务未能入队，请重试。", CancellationToken.None);
+                    "ENQUEUE_FAILED", "排队回执未确认。请查询原请求。", CancellationToken.None);
             }
             if (jobId is not null)
             {
@@ -451,7 +471,7 @@ public class ChaptersController : ControllerBase
             task = await _draftTasks.FindAsync(projectId, chapterId, task.Id, ct) ?? task;
         }
 
-        return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(ChapterDraftTracker.ToResponse(task)));
+        return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(await _draftTasks.DescribeReceiptAsync(task, ct)));
     }
 
     [HttpPost("{chapterId:guid}/draft-recovery-attempts")]
@@ -650,14 +670,20 @@ public class ChaptersController : ControllerBase
     [SkipLlmPreference]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse?>>> GetDraftGeneration(
-        Guid projectId, Guid chapterId, [FromQuery] Guid? taskId, CancellationToken ct)
+        Guid projectId, Guid chapterId, [FromQuery] Guid? taskId, CancellationToken ct, [FromQuery] Guid? requestId = null)
     {
-        var task = await _draftTasks.FindAsync(projectId, chapterId, taskId, ct);
-        if (task is null && taskId.HasValue)
+        if (requestId == Guid.Empty || requestId.HasValue && taskId.HasValue)
+            return BadRequest(ApiResponse<ChapterDraftTaskResponse?>.Fail("请提供一个有效的原任务或原请求编号。"));
+        if (requestId.HasValue && await NativeFirstCaseScope.IsProjectAsync(HttpContext, CurrentUserId, projectId, ct))
+            return NotFound(ApiResponse<ChapterDraftTaskResponse?>.Fail("请从首案专用入口查询原请求。"));
+        var task = requestId is Guid exact
+            ? await _draftTasks.FindRequestAsync(projectId, chapterId, exact, CurrentUserId, ct)
+            : await _draftTasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is null && (taskId.HasValue || requestId.HasValue))
             return NotFound(ApiResponse<ChapterDraftTaskResponse?>.Fail("生成任务不存在"));
 
         return Ok(ApiResponse<ChapterDraftTaskResponse?>.Ok(
-            task is null ? null : ChapterDraftTracker.ToResponse(task)));
+            task is null ? null : await _draftTasks.DescribeReceiptAsync(task, ct)));
     }
 
     [HttpGet("{chapterId:guid}/generate-draft/checks")]

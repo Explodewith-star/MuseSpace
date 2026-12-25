@@ -43,12 +43,12 @@ public sealed class DeepSeekLlmClient
         CancellationToken cancellationToken)
         => CompleteAsync(string.IsNullOrEmpty(_options.DraftWriterReasoningEffort)
             ? _options.ReasoningEffort : _options.DraftWriterReasoningEffort,
-            systemPrompt, userPrompt, cancellationToken);
+            systemPrompt, userPrompt, cancellationToken, attempts: 1);
 
     private async Task<LlmChatResult> CompleteAsync(string? effort,
         string systemPrompt,
         string userPrompt,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int attempts = MaxAttempts)
     {
         var request = new ChatCompletionRequest
         {
@@ -67,7 +67,7 @@ public sealed class DeepSeekLlmClient
         HttpResponseMessage response;
         try
         {
-            response = await SendWithRetryAsync(request, cancellationToken);
+            response = await SendWithRetryAsync(request, attempts, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -155,11 +155,12 @@ public sealed class DeepSeekLlmClient
 
     private async Task<HttpResponseMessage> SendWithRetryAsync(
         ChatCompletionRequest request,
+        int attempts,
         CancellationToken cancellationToken)
     {
         Exception? lastException = null;
 
-        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        for (var attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
@@ -173,13 +174,13 @@ public sealed class DeepSeekLlmClient
                     HttpCompletionOption.ResponseHeadersRead,
                     cancellationToken);
             }
-            catch (Exception ex) when (IsTransient(ex, cancellationToken) && attempt < MaxAttempts)
+            catch (Exception ex) when (IsTransient(ex, cancellationToken) && attempt < attempts)
             {
                 lastException = ex;
                 _logger.LogWarning(ex,
                     "DeepSeek request failed on attempt {Attempt}/{MaxAttempts}, retrying...",
                     attempt,
-                    MaxAttempts);
+                    attempts);
                 await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
             }
             catch (Exception ex)

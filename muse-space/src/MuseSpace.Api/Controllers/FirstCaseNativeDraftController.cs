@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Hangfire;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -30,7 +31,9 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
 {
     public sealed record Status(int ContractVersion, string State, Guid OwnerId, Guid ProjectId,
         Guid BranchId, Guid OutlineId, Guid ChapterId, int ChapterNumber, uint CurrentChapterVersion,
-        Guid? RunId, Guid? RequestId, Guid? TaskId, uint? ApprovedChapterVersion, string? ApprovalSha256);
+        Guid? RunId, Guid? RequestId, Guid? TaskId, uint? ApprovedChapterVersion, string? ApprovalSha256,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiptState = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CostState = null);
     private Status Describe(Guid owner, Guid project, NativeFirstCaseScope.Target t, string state,
         NativeFirstCaseApproval.Admission? pin = null) => new(1, state, owner, project, t.BranchId, t.OutlineId,
             t.Chapter.Id, t.Chapter.Number, t.Chapter.Version, pin?.RunId, pin?.RequestId, pin?.TaskId,
@@ -75,7 +78,9 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
                     BackgroundTaskStatus.Completed => await PublicationStatus(owner, target.Chapter, ct),
                     _ => "held"
                 };
-                return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, state, pin)));
+                var receipt = await tasks.DescribeReceiptAsync(original, ct);
+                return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, state, pin) with
+                    { ReceiptState = receipt.ReceiptState, CostState = receipt.CostState }));
             }
             // A previous task without admissible independent proof is never a new opportunity.
             if (original is not null || request is not null || await db.BackgroundTasks.AsNoTracking().AnyAsync(

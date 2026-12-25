@@ -65,6 +65,7 @@ const {
   refreshOriginalDraftReceipt,
   goalMissing,
   draftTask,
+  pendingDraftRequestId, draftRequestChecking, recoverDraftRequest, draftRetryBlocked,
   draftStatusError,
   refreshDraftTask,
   slowLoading,
@@ -526,7 +527,7 @@ const validationLabels: Record<string, string> = {
               variant="ghost"
               size="sm"
               :loading="generateDraftLoading"
-              :disabled="chapter.identityPolicyStale === true || rolePrototypeGenerationBlocked || saving || recoveryPathActive || !!originalDraftReceiptState || generateDraftLoading || privateSubmitLatched || !!editingSection || autoPlanLoading"
+              :disabled="chapter.identityPolicyStale === true || rolePrototypeGenerationBlocked || saving || recoveryPathActive || !!originalDraftReceiptState || !!pendingDraftRequestId || draftRetryBlocked || generateDraftLoading || privateSubmitLatched || !!editingSection || autoPlanLoading"
               @click="triggerGenerateDraft"
             >
               <i class="i-lucide-wand-2" /> 生成本章草稿
@@ -619,12 +620,27 @@ const validationLabels: Record<string, string> = {
         <p v-else-if="goalMissing" class="empty-hint">
           生成前请先 <button type="button" @click="startEdit('meta')">填写本章目标</button>。
         </p>
-        <div v-if="draftTask || draftStatusError" class="draft-result" aria-live="polite">
+        <div v-if="pendingDraftRequestId" class="draft-result" aria-live="polite">
+          <strong>{{ draftRequestChecking ? '正在核对原请求' : '原请求待确认' }}</strong>
+          <p>请求编号 <code>{{ pendingDraftRequestId }}</code></p>
+          <p>结果和费用仍待核。请查询同一原请求，避免重复生成和计费。</p>
+          <AppButton size="sm" variant="ghost" :loading="draftRequestChecking" @click="recoverDraftRequest()">
+            核对原请求
+          </AppButton>
+        </div>
+        <div v-else-if="draftTask || draftStatusError" class="draft-result" aria-live="polite">
           <template v-if="draftTask">
-            最近任务 <code>{{ draftTask.id.slice(0, 8) }}</code> · <strong>{{ draftTask.status === 'Failed' ? '草稿生成失败'
+            草稿任务 <code>{{ draftTask.id.slice(0, 8) }}</code> · <strong>{{ draftTask.receiptState === 'saved' ? '当前草稿已保存' : draftTask.status === 'Failed' ? '草稿生成未完成'
               : draftTask.status === 'Completed' ? (chapter?.lastDraftTaskId === draftTask.id ? '当前草稿已保存' : '曾保存，非当前稿') : draftTask.stage }}</strong>
             <span v-if="draftTask.durationMs != null"> · {{ Math.round(draftTask.durationMs / 1000) }} 秒</span>
             <p v-if="draftTask.errorMessage" class="draft-error">{{ draftTask.errorMessage }}</p>
+            <p v-if="draftTask.receiptState === 'saved' && draftTask.status === 'Running'">正文可查看，原任务的结束确认仍待核。</p>
+            <p v-if="draftTask.receiptState === 'received' && draftTask.status !== 'Completed'">已保存原始回执。请从本任务的记录核对可用内容。</p>
+            <p v-else-if="draftTask.receiptState === 'expired'">结果已超过接收时限。</p>
+            <p v-else-if="draftTask.receiptState === 'rejected'">结果未通过校验，可核对本任务的评审记录。</p>
+            <p v-else-if="draftTask.receiptState === 'missing'">当前没有写手回执。</p>
+            <p v-if="draftTask.costState === 'unknown' && draftTask.status === 'Failed'">费用仍待核，请查询原任务。</p>
+            <p v-else-if="draftTask.costState === 'usageRecorded' && draftTask.status === 'Failed'">已记录写手用量，可在本任务记录核对。</p>
             <ul v-if="draftTask.validation.length">
               <li v-for="item in draftTask.validation" :key="item.dimension">
                 <strong>{{ validationLabels[item.dimension] ?? item.dimension }}</strong> {{ item.evidence }}

@@ -16,6 +16,8 @@ public sealed record ChapterDraftTraceDetails(
 
 public sealed class ChapterDraftTraceResponse
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SubmissionSha256 { get; set; }
     public required string BuildVersion { get; init; }
     public long? ChapterVersion { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

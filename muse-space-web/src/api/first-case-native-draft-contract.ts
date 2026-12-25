@@ -10,11 +10,14 @@ export type NativePin = {
 }
 export type NativeDraft = {
   state: NativeState; currentChapterVersion: number; pin?: NativePin
+  receiptState?: string; costState?: string
 }
 type StoragePort = Pick<globalThis.Storage, 'getItem' | 'setItem'>
 type LockPort = <T>(name: string, body: () => Promise<T>) => Promise<T>
 const pinKeys = ['runId', 'requestId', 'taskId', 'approvedChapterVersion', 'approvalSha256'] as const
 const frameKeys = ['contractVersion', 'state', 'ownerId', 'projectId', 'branchId', 'outlineId', 'chapterId', 'chapterNumber', 'currentChapterVersion', ...pinKeys]
+const receipts = ['missing', 'unconfirmed', 'received', 'saved', 'expired', 'rejected']
+const costs = ['notStarted', 'usageRecorded', 'unknown']
 export const validNativeUuid = (v: unknown): v is string => typeof v === 'string' &&
   /^(?!00000000-0000-0000-0000-000000000000)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v)
 export const validNativeVersion = (v: unknown): v is number => typeof v === 'number' &&
@@ -24,6 +27,12 @@ function strictRecord(v: unknown, keys: readonly string[]): Record<string, unkno
   if (!v || typeof v !== 'object' || Array.isArray(v)) return
   const r = v as Record<string, unknown>
   return Object.keys(r).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(r, k)) ? r : undefined
+}
+function statusFrame(value: unknown) {
+  const frame = strictRecord(value, [...frameKeys, 'receiptState', 'costState'])
+  if (frame && typeof frame.receiptState === 'string' && receipts.includes(frame.receiptState) &&
+      typeof frame.costState === 'string' && costs.includes(frame.costState)) return frame
+  return strictRecord(value, frameKeys)
 }
 export function validNativePage(page: NativePage): boolean {
   return Boolean(page.pageKey) && Number.isSafeInteger(page.epoch) &&
@@ -46,7 +55,7 @@ export function sameNativePin(a: NativePin, b: NativePin) {
   return pinKeys.every(key => a[key] === b[key])
 }
 export function matchNativeDraft(value: unknown, page: NativePage, frozen?: NativePin): NativeDraft | undefined {
-  const r = strictRecord(value, frameKeys)
+  const r = statusFrame(value)
   if (!validNativePage(page) || !r || r.contractVersion !== 1 ||
     !nativeStates.includes(r.state as NativeState) || r.ownerId !== page.ownerId || r.projectId !== page.projectId ||
     r.branchId !== page.branchId || r.outlineId !== page.outlineId || r.chapterId !== page.chapterId ||
@@ -57,11 +66,12 @@ export function matchNativeDraft(value: unknown, page: NativePage, frozen?: Nati
   const pin = parseNativePin(Object.fromEntries(pinKeys.map(k => [k, r[k]])))
   if (!pin || (frozen && !sameNativePin(pin, frozen)) ||
       (state === 'ready' && r.currentChapterVersion !== pin.approvedChapterVersion)) return
-  return { state, currentChapterVersion: r.currentChapterVersion, pin }
+  return { state, currentChapterVersion: r.currentChapterVersion, pin,
+    receiptState: r.receiptState as string | undefined, costState: r.costState as string | undefined }
 }
 // Used only to display a refresh-required state, never to authorize a write.
 export function nativeReadbackNeedsRefresh(value: unknown, page: NativePage, frozen?: NativePin): boolean {
-  const r = strictRecord(value, frameKeys)
+  const r = statusFrame(value)
   if (!r || !validNativeVersion(r.currentChapterVersion) || r.currentChapterVersion === page.currentChapterVersion ||
       (r.state !== 'ready' && r.state !== 'candidateReady')) return false
   return Boolean(matchNativeDraft(value, { ...page, currentChapterVersion: r.currentChapterVersion }, frozen))

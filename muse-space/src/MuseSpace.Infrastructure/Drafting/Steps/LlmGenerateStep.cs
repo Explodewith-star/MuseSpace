@@ -77,9 +77,9 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
             responseTrace.WriterResponded = true;
             responseTrace.OriginalWriterReply = result.Content ?? "";
             responseTrace.OriginalWriterReplySha256 = MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(responseTrace.OriginalWriterReply);
-            if(context.SaveTraceAsync is not null) await context.SaveTraceAsync(ct);
             responseTrace.WriterInputTokens = result.InputTokens;
             responseTrace.WriterOutputTokens = result.OutputTokens;
+            if(context.SaveTraceAsync is not null) await context.SaveTraceAsync(ct);
         }
 
         if (string.IsNullOrWhiteSpace(result.Content))

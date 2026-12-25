@@ -5,6 +5,7 @@ import {
   updateChapter,
   autoPlanChapter,
   generateChapterDraft,
+  getChapterDraftRequest,
   getChapterDraftTask,
   type ChapterDraftTask,
   adoptChapterDraft,
@@ -111,9 +112,15 @@ export function initChapterDetailState() {
   const draftTask = ref<ChapterDraftTask | null>(null)
   const draftStatusError = ref(false)
   const draftStatusKnown = ref(false)
+  const pendingDraftRequestId = ref<string>()
+  const draftRequestChecking = ref(false)
   const rolePrototype = computed(() => chapter.value?.identityPolicy?.version === 2)
   const roleContinuation = computed(() => roleContinuationEnabled(chapter.value))
   const draftActive = computed(() => draftTask.value?.status === 'Pending' || draftTask.value?.status === 'Running')
+  const draftRetryBlocked = computed(() => draftTask.value?.status === 'Failed' && [
+    'DRAFT_RECEIPT_EXPIRED', 'DRAFT_RECEIPT_UNCONFIRMED', 'LOCAL_DOT_HOLD',
+    'MODEL_TIMEOUT', 'INTERRUPTED', 'MODEL_ERROR', 'TRACE_SAVE_FAILED', 'ENQUEUE_FAILED',
+  ].includes(draftTask.value?.failureCode ?? ''))
   const generateDraftLoading = computed(() => draftSubmitting.value || draftActive.value)
   const privateSubmitLatched = ref(false)
   const singleAttemptRequired = computed(() => !!chapter.value?.privateSingleSubmit || rolePrototype.value)
@@ -125,6 +132,9 @@ export function initChapterDetailState() {
     (rolePrototypeLocked.value || chapter.value?.privateSingleSubmit !== true))
   function privateSubmitKey() {
     return `musespace.private.chapter.once.${projectId.value}.${chapterId.value}`
+  }
+  function draftReceiptKey() {
+    return `musespace.chapter.draft-request.${adoptionAuth.user?.id ?? 'guest'}.${projectId.value}.${chapterId.value}`
   }
   watch(() => [singleAttemptRequired.value, projectId.value, chapterId.value], () => {
     try { privateSubmitLatched.value = singleAttemptRequired.value && !!localStorage.getItem(privateSubmitKey()) }
@@ -502,7 +512,50 @@ export function initChapterDetailState() {
   }
 
   // ── 草稿生成 ────────────────────────────────────────────────
+  async function recoverDraftRequest(attempts = 1) {
+    const requestId = pendingDraftRequestId.value
+    if (!requestId || draftRequestChecking.value) return
+    const version = ++draftStatusVersion
+    const pid = projectId.value
+    const cid = chapterId.value
+    const key = draftReceiptKey()
+    draftTask.value = null
+    draftRequestChecking.value = true
+    try {
+      for (let attempt = 0; attempt < attempts && version === draftStatusVersion; attempt++) {
+        try {
+          const task = await getChapterDraftRequest(pid, cid, requestId)
+          if (version !== draftStatusVersion || key !== draftReceiptKey()) return
+          if (task.requestId !== requestId || task.chapterId !== cid) return
+          confirmDraftRequest(key, task)
+          draftTask.value = task
+          void load()
+          void refreshDraftTask(task.id)
+          return
+        } catch {
+          if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 750))
+        }
+      }
+    } finally {
+      if (key === draftReceiptKey()) draftRequestChecking.value = false
+    }
+  }
+
+  function clearDraftRequest(key: string) {
+    pendingDraftRequestId.value = undefined
+    generationRequestId = undefined
+    try { localStorage.removeItem(key) } catch { /* Persisted key can still be read on reload. */ }
+  }
+
+  function confirmDraftRequest(key: string, task: ChapterDraftTask) {
+    if (task.status === 'Pending' || task.status === 'Running') {
+      pendingDraftRequestId.value = undefined
+      generationRequestId = undefined
+    } else clearDraftRequest(key)
+  }
+
   async function refreshDraftTask(taskId?: string) {
+    if (pendingDraftRequestId.value) return recoverDraftRequest()
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
     const version = ++draftStatusVersion
     try {
@@ -510,6 +563,11 @@ export function initChapterDetailState() {
       if (version !== draftStatusVersion) return
       const previous = draftTask.value
       draftTask.value = task
+      if (task?.requestId && (task.status === 'Completed' || task.status === 'Failed')) {
+        const key = draftReceiptKey()
+        try { if (localStorage.getItem(key) === task.requestId) localStorage.removeItem(key) }
+        catch { /* Reload can still read the exact terminal response. */ }
+      }
       draftStatusError.value = false
       draftStatusKnown.value = true
       if (task?.status === 'Completed' && previous && (previous.id !== task.id || previous.status !== 'Completed'
@@ -559,7 +617,7 @@ export function initChapterDetailState() {
   }
 
   async function triggerGenerateDraft() {
-    if (saving.value || chapter.value?.identityPolicyStale === true || chapter.value?.firstCaseNativeDraft || chapter.value?.privateRecoveryParentTaskId || originalDraftReceiptState.value || generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
+    if (saving.value || draftRetryBlocked.value || pendingDraftRequestId.value || chapter.value?.identityPolicyStale === true || chapter.value?.firstCaseNativeDraft || chapter.value?.privateRecoveryParentTaskId || originalDraftReceiptState.value || generateDraftLoading.value || editingSection.value || autoPlanLoading.value) return
     if (rolePrototype.value && (rolePrototypeGenerationBlocked.value || !readIdentityScope() || chapter.value?.identityPolicyStale !== false || !chapter.value?.identityPolicySha256)) return
     if (goalMissing.value) {
       startEdit('meta')
@@ -568,6 +626,8 @@ export function initChapterDetailState() {
     }
     const pid = projectId.value
     const cid = chapterId.value
+    const receiptKey = draftReceiptKey()
+    const privateSubmit = singleAttemptRequired.value
     const bounds = (rolePrototype.value ? [] : disclosures.value).map(({ actor, knowledge, expression, readerLimit }) => ({
       actor: actor.trim(), knowledge: knowledge.trim(), expression: expression.trim(), readerLimit: readerLimit.trim(),
     }))
@@ -588,7 +648,7 @@ export function initChapterDetailState() {
         payload.referenceStrength = referenceForm.strength
       }
       let submitted: Awaited<ReturnType<typeof generateChapterDraft>>
-      if (singleAttemptRequired.value) {
+      if (privateSubmit) {
         const lockApi = navigator.locks
         if (!lockApi) { privateSubmitLatched.value = true; toast.error('不能确认安全提交，仅查询原任务。'); return }
         const lock = privateSubmitKey()
@@ -599,19 +659,46 @@ export function initChapterDetailState() {
           privateSubmitLatched.value = true
           return generateChapterDraft(pid, cid, { requestId: payload.requestId })
         })
-        if (!reply) { privateSubmitLatched.value = true; await refreshDraftTask(); return }
+        if (!reply) {
+          privateSubmitLatched.value = true
+          pendingDraftRequestId.value = localStorage.getItem(lock) ?? undefined
+          await recoverDraftRequest()
+          return
+        }
         submitted = reply
-      } else submitted = await generateChapterDraft(pid, cid, payload)
-      if (pid !== projectId.value || cid !== chapterId.value) return
-      generationRequestId = undefined
+      } else {
+        const reserve = () => {
+          const existing = localStorage.getItem(receiptKey)
+          if (existing) return existing
+          localStorage.setItem(receiptKey, payload.requestId!)
+          return localStorage.getItem(receiptKey)
+        }
+        const reserved = navigator.locks ? await navigator.locks.request(receiptKey, reserve) : reserve()
+        if (receiptKey !== draftReceiptKey()) return
+        if (!reserved) throw new Error('Draft request marker unavailable')
+        pendingDraftRequestId.value = reserved
+        if (reserved !== payload.requestId) {
+          await recoverDraftRequest(3)
+          return
+        }
+        submitted = await generateChapterDraft(pid, cid, payload)
+      }
+      if (receiptKey !== draftReceiptKey()) return
+      if (submitted.requestId !== payload.requestId || submitted.chapterId !== cid) throw new Error('Unconfirmed draft request')
+      confirmDraftRequest(receiptKey, submitted)
       draftTask.value = submitted
       if (draftActive.value) toast.success('已提交草稿生成任务')
       if (submitted.status === 'Completed') void load()
       await refreshDraftTask(submitted.id)
-    } catch {
-      if (pid === projectId.value && cid === chapterId.value) {
-        await refreshDraftTask()
-        if (draftActive.value || draftTask.value?.requestId === generationRequestId) generationRequestId = undefined
+    } catch (error) {
+      if (receiptKey === draftReceiptKey()) {
+        if (privateSubmit && privateSubmitLatched.value) pendingDraftRequestId.value = generationRequestId
+        const status = (error as { response?: { status?: number } })?.response?.status
+        if (!privateSubmit && (status === 400 || status === 422)) {
+          clearDraftRequest(receiptKey)
+          toast.error('本章请求未通过检查，请核对章节设置。')
+        } else if (pendingDraftRequestId.value) await recoverDraftRequest(3)
+        else toast.error('无法保存请求编号，本次生成未提交。')
       }
     } finally {
       if (pid === projectId.value && cid === chapterId.value) draftSubmitting.value = false
@@ -787,10 +874,13 @@ export function initChapterDetailState() {
     document.addEventListener('visibilitychange', refreshDraftTaskOnVisible)
   })
 
-  watch([projectId, chapterId], ([pid]) => {
+  watch([projectId, chapterId, () => adoptionAuth.user?.id], ([pid]) => {
     if (generateDraftTimer) clearTimeout(generateDraftTimer)
     ++draftStatusVersion
     generationRequestId = undefined
+    draftRequestChecking.value = false
+    try { pendingDraftRequestId.value = localStorage.getItem(draftReceiptKey()) ?? undefined }
+    catch { pendingDraftRequestId.value = undefined }
     disclosures.value = []
     draftTask.value = null
     draftStatusKnown.value = false
@@ -803,6 +893,14 @@ export function initChapterDetailState() {
     void refreshDraftTask()
     void agentProgress.joinProject(pid)
   }, { immediate: true })
+
+  watch(singleAttemptRequired, (required) => {
+    if (!required || pendingDraftRequestId.value) return
+    try {
+      pendingDraftRequestId.value = localStorage.getItem(privateSubmitKey()) ?? undefined
+      if (pendingDraftRequestId.value) void recoverDraftRequest()
+    } catch { /* Protected submission remains latched. */ }
+  })
 
   // Invalidate synchronously on scope change, including switching away and back to the same row.
   watch([projectId, chapterId, requestedDraftTaskId], () => void refreshOriginalDraftReceipt(),
@@ -828,6 +926,7 @@ export function initChapterDetailState() {
 
   return {
     chapter,
+    pendingDraftRequestId, draftRequestChecking, recoverDraftRequest, draftRetryBlocked,
     characters,
     charactersLoaded,
     outline,

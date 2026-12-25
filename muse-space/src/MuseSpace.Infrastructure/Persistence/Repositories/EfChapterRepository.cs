@@ -7,6 +7,7 @@ using MuseSpace.Infrastructure.Drafting;
 using MuseSpace.Infrastructure.Llm;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Domain.Entities;
+using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Infrastructure.Persistence.Repositories;
 
@@ -62,6 +63,48 @@ public sealed class EfChapterRepository : IChapterRepository
     public Task<Chapter?> GetSnapshotAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
         => _db.Chapters.AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == chapterId && c.StoryProjectId == projectId, cancellationToken);
+
+    internal async Task<bool> SaveTrackedDraftAsync(Chapter chapter, uint expectedVersion, Guid taskId,
+        ChapterContinuationSource? source, CancellationToken ct)
+    {
+        _db.Entry(chapter).State = EntityState.Detached;
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT \"Id\" FROM background_tasks WHERE \"Id\" = {taskId} FOR UPDATE", ct);
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT \"Id\" FROM story_projects WHERE \"Id\" = {chapter.StoryProjectId} FOR SHARE", ct);
+        var task = await _db.BackgroundTasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == taskId &&
+            t.StoryProjectId == chapter.StoryProjectId && t.ChapterId == chapter.Id &&
+            t.ChapterVersion == expectedVersion && t.Status == BackgroundTaskStatus.Running &&
+            t.TaskType == BackgroundTaskType.ChapterDraftGeneration && t.Provider != LocalDotPhases.Provider, ct);
+        if (task?.StartedAt is not DateTime startedAt || startedAt + ChapterDraftTracker.RunTimeout <= DateTime.UtcNow ||
+            !await _db.StoryProjects.AnyAsync(p => p.Id == chapter.StoryProjectId && p.UserId == task.UserId, ct))
+            return false;
+
+        if (source is not null)
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT \"Id\" FROM chapters WHERE \"Id\" = {source.ChapterId} FOR SHARE", ct);
+            var previous = await GetSnapshotAsync(chapter.StoryProjectId, source.ChapterId, ct);
+            if (previous is null || previous.StoryOutlineId != source.OutlineId || previous.Number != source.Number ||
+                !ChapterStoryText.Matches(previous, source.TextHash)) return false;
+        }
+
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT \"Id\" FROM chapters WHERE \"Id\" = {chapter.Id} FOR UPDATE", ct);
+        if (startedAt + ChapterDraftTracker.RunTimeout <= DateTime.UtcNow) return false;
+        var saved = await _db.Chapters.Where(c => c.Id == chapter.Id && c.StoryProjectId == chapter.StoryProjectId &&
+            c.Version == expectedVersion && c.FinalText == null && c.Status != ChapterStatus.Finalized)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.DraftText, chapter.DraftText)
+                .SetProperty(c => c.DraftSummary, chapter.DraftSummary)
+                .SetProperty(c => c.StoryOutlineId, chapter.StoryOutlineId)
+                .SetProperty(c => c.LastDraftTaskId, (Guid?)taskId)
+                .SetProperty(c => c.ContractSnapshot, chapter.ContractSnapshot)
+                .SetProperty(c => c.Status, chapter.Status), ct);
+        if (saved != 1) return false;
+        await transaction.CommitAsync(ct);
+        return true;
+    }
 
     // Private plain-draft commit cannot overwrite approved final prose or author planning fields.
     internal async Task<bool> SavePrivateDraftAsync(Guid projectId, Guid outlineId, Chapter chapter, uint expectedVersion,

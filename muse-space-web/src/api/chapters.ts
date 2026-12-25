@@ -93,6 +93,8 @@ export interface ChapterDraftTask {
   stage?: string
   errorMessage?: string
   failureCode?: string
+  receiptState?: 'missing' | 'unconfirmed' | 'received' | 'saved' | 'expired' | 'rejected'
+  costState?: 'notStarted' | 'usageRecorded' | 'unknown'
   postProcessingWarning?: string
   traceWarning?: string
   postProcessingPending: boolean
@@ -113,12 +115,19 @@ export function generateChapterDraft(
   chapterId: string,
   data?: GenerateChapterDraftRequest,
 ): Promise<ChapterDraftTask> {
-  return request.post(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, data ?? {})
+  return request.post(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, data ?? {}, { silent: true })
 }
 
 export function getChapterDraftTask(projectId: string, chapterId: string, taskId?: string) {
   return request.get<ChapterDraftTask | null>(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, {
     params: taskId ? { taskId } : undefined,
+    silent: true,
+  })
+}
+
+export function getChapterDraftRequest(projectId: string, chapterId: string, requestId: string) {
+  return request.get<ChapterDraftTask>(`/projects/${projectId}/chapters/${chapterId}/generate-draft`, {
+    params: { requestId },
     silent: true,
   })
 }
