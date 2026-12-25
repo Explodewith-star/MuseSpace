@@ -2,7 +2,7 @@
 const { chromium } = require('playwright-core')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { project, chapter, runs } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const { project, chapter, runs, cleanProject, cleanChapter } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
 const [rejected, b, a] = runs
 const base = 'http://127.0.0.1:5173'
 const path = '/projects/' + project + '/chapters/' + chapter
@@ -86,6 +86,11 @@ async function verify() {
     await panel.getByText('历史任务 · ' + rejected, { exact: true }).waitFor()
     await page.goto(app + '?draftTask=' + a)
     await panel.locator('blockquote').filter({ hasText: '甲稿独有的纸灯' }).waitFor()
+    const status = await page.request.get(base + '/api' + path + '/generate-draft')
+    assert.equal(status.status(), 200)
+    assert.equal((await status.json()).data.canSubmitNewRequest, false, 'damaged trace blocks generation')
+    const cleanPath = '/projects/' + cleanProject + '/chapters/' + cleanChapter
+    await page.goto(base + cleanPath)
     const plan = page.locator('#chapter-plan')
     const edit = plan.getByRole('button', { name: '编辑' })
     const save = plan.getByRole('button', { name: '保存' })
@@ -118,7 +123,7 @@ async function verify() {
     for (const [i, value] of ['只认得来人', '不可叫出姓名', '仅看见迟疑'].entries()) {
       await fields.nth(i).fill(value)
     }
-    const endpoint = base + '/api' + path + '/generate-draft'
+    const endpoint = base + '/api' + cleanPath + '/generate-draft'
     await page.route(endpoint, route => route.request().method() === 'POST'
       ? route.fulfill({ status: 503, json: { success: false } }) : route.continue())
     const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url() === endpoint)

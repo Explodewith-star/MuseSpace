@@ -320,7 +320,16 @@ public sealed class DraftOutputPostgresTests
         Assert.Contains("快照格式异常", partial.Task.TraceWarning);
         Assert.Equal("未采用的丙稿", partial.CandidateText);
         if (Environment.GetEnvironmentVariable("MUSESPACE_TEST_FIXTURE") is { } path)
-            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new { project = project.Id, chapter = chapter.Id, runs }));
+        {
+            var cleanChapter = await AddReceiptChapter(db);
+            cleanChapter.Goal = "过桥寻人";
+            await db.SaveChangesAsync();
+            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new
+            {
+                project = project.Id, chapter = chapter.Id, runs,
+                cleanProject = cleanChapter.StoryProjectId, cleanChapter = cleanChapter.Id,
+            }));
+        }
     }
 
     [SandboxFact]
