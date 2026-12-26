@@ -49,7 +49,7 @@ public static class ServiceCollectionExtensions
         var placementOnly = configuration.GetValue<bool>("DotCloud:PlacementOnly");
         if (placementOnly && (!privateDotCloud || adoptionOnly || installedWriter))
             throw new InvalidOperationException("PlacementOnly requires an exclusive DotCloudPrivate host.");
-        var noJobs = adoptionOnly || placementOnly;
+        var noJobs = adoptionOnly || placementOnly || ProtectedAuthorFixture.IsEnabled(configuration, runtimeEnvironment);
         if (configuration.GetValue<bool>("DotCloud:AdoptionOnly") && !privateDotCloud)
             throw new InvalidOperationException("AdoptionOnly requires DotCloudPrivate");
         if (adoptionOnly && string.IsNullOrWhiteSpace(configuration["DotCloud:AdoptionDatabaseRole"]))

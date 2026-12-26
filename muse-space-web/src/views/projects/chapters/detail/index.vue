@@ -18,6 +18,7 @@ import FirstCaseChapterOnePreparedStatusPanel from './FirstCaseChapterOnePrepare
 import FirstCaseOriginalDraftTrial from './FirstCaseOriginalDraftTrial.vue'
 import ChapterIdentityPolicyPanel from './ChapterIdentityPolicyPanel.vue'
 import FirstCaseNativeDraftPanel from './FirstCaseNativeDraftPanel.vue'
+import ProtectedAuthorManuscriptPanel from './ProtectedAuthorManuscriptPanel.vue'
 import { validNativePage, type NativePage } from '@/api/first-case-native-draft-contract'
 import { originalDraftTrialEnabled } from '@/api/first-case-original-draft'
 import { chapterOneStatusEnabled } from '@/api/first-case-ch1-material-status'
@@ -310,6 +311,11 @@ const validationLabels: Record<string, string> = {
         :read-page="readNativePage" :identity-confirmed="nativeIdentityReady" :role-evidence="nativeRoleEvidence" @settled="nativeTaskSettled" @adoptable="nativeCandidate = $event" @refresh-page="retryChapterLoad()"
       />
       <FirstCaseOriginalDraftTrial v-else-if="originalTrialEnabled && !rolePrototype" :read-clues="readFirstCaseStatusClues" />
+      <ProtectedAuthorManuscriptPanel
+        v-if="firstCaseNative && statusAuth.user?.id && chapter.number === 2"
+        :key="`${statusAuth.user.id}/${chapter.storyProjectId}/${chapter.id}`"
+        :project-id="chapter.storyProjectId" :chapter-id="chapter.id"
+      />
       <!-- 基本信息卡片 -->
       <AppCard class="section-card">
         <div class="section-header">

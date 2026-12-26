@@ -90,8 +90,8 @@ def jwt(owner, key):
     return (head + b"." + b64(hmac.digest(key.encode(), head, "sha256"))).decode()
 
 
-def http(path, token, data=None, method=None):
-    req = urllib.request.Request(BASE + path, None if data is None else json.dumps(data).encode(),
+def http(path, token, data=None, method=None, base=None):
+    req = urllib.request.Request((base or BASE) + path, None if data is None else json.dumps(data).encode(),
                                  {"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method=method)
     try:
         with opener.open(req, timeout=5) as response:
@@ -287,7 +287,7 @@ class Fixture:
                         if expect_startup_hold:
                             return True
                         raise RuntimeError("private host exited before listen")
-                    return http("/api/version", self.token)[0] == 200
+                    return http("/api/version", self.token, base=env["ASPNETCORE_URLS"])[0] == 200
                 wait(ready)
                 if expect_startup_hold:
                     assert process.returncode == 2, "ambiguous approval let the private API start"
@@ -465,8 +465,8 @@ def summary_review(line):
              evidence=[dict(startUtf16=0, lengthUtf16=len(body), quote=body)], finding="supported")])
 
 
-def data_of(path, token, body=None, expected=200, method=None):
-    status, result = http(path, token, body, method)
+def data_of(path, token, body=None, expected=200, method=None, base=None):
+    status, result = http(path, token, body, method, base)
     assert status == expected and result is not None, (path, status, expected)
     return result
 
@@ -806,6 +806,156 @@ def check_v5_refusals(f, dll, execute, first, source_id):
     print("v5 late writer reply: valid original ticket after revocation, HOLD, one reservation, zero consumption or saved reply", flush=True)
 
 
+def create_collaboration_grant(f, first, selected, pins):
+    grant = uid()
+    ids = ",".join("'" + p["sourceId"] + "'" for p in pins)
+    versions = ",".join(str(p["version"]) for p in pins)
+    hashes = ",".join("'" + p["sha"] + "'" for p in pins)
+    f.sql(f"""INSERT INTO ms_author_collaboration_grants
+        (id,owner_id,project_id,outline_id,outline_updated_at,chapter_id,chapter_version,
+         previous_chapter_id,previous_version,previous_selection_id,previous_sha,
+         source_ids,source_versions,source_sha256,expires_at)
+        SELECT '{grant}','{f.owner}','{f.project}','{f.outline}',o."UpdatedAt",'{f.chapter}',c.xmin::text::bigint,
+               '{first}',{selected["adoptionVersion"]},'{selected["roleSelectionId"]}','{sha(selected["finalText"])}',
+               ARRAY[{ids}]::uuid[],ARRAY[{versions}]::integer[],ARRAY[{hashes}]::text[],clock_timestamp()+interval '8 minutes'
+        FROM story_outlines o JOIN chapters c ON c."StoryOutlineId"=o."Id"
+        WHERE o."Id"='{f.outline}' AND c."Id"='{f.chapter}';""")
+    return grant
+
+
+def exercise_author_browser(f, author_base):
+    first_text, revised_text = "合成作者写下第一版。", "合成作者确认修订版。"
+    phone = f.sql(f"""SELECT "PhoneNumber" FROM users WHERE "Id"='{f.owner}'""")
+    profile = f.root / "author-browser.json"
+    phase.write(profile, dict(api=author_base, path=f.page, authorManuscript=True, phone=phone,
+                              firstText=first_text, revisionText=revised_text))
+    result = subprocess.run(["node", "scripts/verify-native-synthetic-retry.cjs", str(profile)], env=ENV,
+                            capture_output=True, timeout=85)
+    print(result.stdout.decode(errors="replace"), end="", flush=True)
+    if result.returncode:
+        print(result.stderr.decode(errors="replace")[-3500:], file=sys.stderr)
+    assert result.returncode == 0
+    return first_text, revised_text
+
+
+def check_author_collaboration(f, dll, execute, first, selected, pins):
+    with fork_v5_fixture(f, execute, "author01a", copy_mailbox=True):
+        assert f.env["DotCloud__WriterDatabaseName"] == f.sql("SELECT current_database()") != DB
+        # The shared fixture seeds an unstarted history for its retry tests. This copy instead runs
+        # a fresh synthetic original request so the late reply uses the original task and ticket.
+        f.sql(f"""DELETE FROM background_tasks WHERE "Id"='{f.chapter}'
+                  AND "RequestId"='{f.original}' AND "FailureCode"='QUEUE_TIMEOUT';""")
+        for sealed in f.old_files:
+            sealed.unlink()
+        f.sql((ROOT / "muse-space/tests/author-collaboration-fixture.sql").read_text(encoding="utf-8"))
+        f.sql(f"""GRANT SELECT,UPDATE ON ms_author_collaboration_grants TO {ROLE};
+                  GRANT SELECT,INSERT ON ms_author_collaboration_versions TO {ROLE};""")
+        native_path = f.chapter_api + "/first-case-native-draft-v1"
+        original_sha = f.env["MUSESPACE_LOCAL_DOT_FIRST_CASE_SHA256"]
+        original_body = dict(runId=f.batch, requestId=f.original, taskId=f.chapter,
+                             approvedChapterVersion=f.version, approvalSha256=original_sha)
+        old_attempt = f.retry, f.request, f.grant_sha
+        f.retry, f.request, f.grant_sha = f.chapter, f.original, original_sha
+        native_env = {k: v for k, v in f.env.items() if not k.startswith("MUSESPACE_NATIVE_SYNTHETIC_RETRY_")}
+        author_base = f"http://127.0.0.1:{port()}"
+        author_env = support_env(f, ROLE, ASPNETCORE_ENVIRONMENT="SyntheticAuthorCollaboration",
+            DOTNET_ENVIRONMENT="SyntheticAuthorCollaboration", ASPNETCORE_URLS=author_base,
+            ProtectedAuthorManuscript__SyntheticEnabled="true")
+        path = f.chapter_api + "/protected-author-manuscript-v1"
+        try:
+            with f.host(dll, environment=native_env, label="author-original-writer"), \
+                 f.host(dll, environment=author_env, label="author-collaboration"):
+                assert http(native_path, f.token, original_body)[0] == 202
+                wait(lambda: f.offer("LlmGenerate").exists())
+                f.sql(f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{pins[0]["sourceId"]}')""")
+                approved = pins[1:]
+                grant = create_collaboration_grant(f, first, selected, approved)
+                before = f.blocked_snapshot(), v5_retained(f, first)
+                jobs = f.sql("SELECT count(*) FROM hangfire.job")
+                def shared_facts():
+                    return tuple(f.sql(f"""SELECT xmin::text,to_jsonb(t)::text FROM {table} t
+                        WHERE "StoryProjectId"='{f.project}' ORDER BY "Id" """)
+                        for table in ("chapter_events", "canon_facts", "plot_threads"))
+                shared = shared_facts()
+                first_text, revised_text = exercise_author_browser(f, author_base)
+
+                def author(path_suffix="", body=None, token=f.token):
+                    return http(path + path_suffix, token, body, base=author_base)
+
+                status, latest = author()
+                assert status == 200 and latest["version"]["content"] == revised_text
+                second = latest["version"]
+                assert second["revision"] == 2 and second["origin"] == "agent-assisted"
+                assert second["contentSha256"] == sha(revised_text)
+                version_status, earlier = author("/versions/" + second["parentId"])
+                assert version_status == 200 and earlier["version"]["content"] == first_text
+                assert earlier["version"]["contentSha256"] == sha(first_text)
+                replay = dict(grantId=grant, requestId=second["requestId"],
+                              parentId=second["parentId"], origin=second["origin"], content=revised_text)
+                assert author("/versions", replay) == (200, latest)
+                assert author("/versions", dict(replay, content="同键异参合成对照。"))[0] == 409
+                assert author(token=jwt(uid(), author_env["Auth__JwtSecret"]))[0] in (401, 403, 404)
+                assert http(path.replace(f.project, uid(), 1), f.token, base=author_base)[0] in (403, 404)
+                forks = [dict(replay, requestId=uid(), parentId=second["id"], content=word)
+                         for word in ("并发修订甲。", "并发修订乙。")]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(lambda candidate: author("/versions", candidate), forks))
+                assert sorted(code for code, _ in results) == [200, 409], results
+                version = next(result["version"] for code, result in results if code == 200)
+                assert version["revision"] == 3
+                assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "3"
+                assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
+                assert (f.blocked_snapshot(), v5_retained(f, first)) == before and shared_facts() == shared
+                print("AUTHOR-01A API: exact revision read, same-key replay, conflicting key and concurrent overwrite blocked; zero new jobs, generation and shared facts unchanged", flush=True)
+
+                versions = f.sql("SELECT xmin::text,to_jsonb(v)::text FROM ms_author_collaboration_versions v ORDER BY revision")
+                f.answer("LlmGenerate", role_reply(SECOND_LINE))
+                def original_held():
+                    code, found = http(native_path + "/requests/" + f.original, f.token)
+                    return code == 200 and found["taskId"] == f.chapter and found["outcome"] == "unconfirmed"
+                wait(original_held)
+                assert not (f.files / (f.chapter + ".LlmGenerate.consumed")).exists()
+                assert not f.sql(f"""SELECT "Payload"::jsonb->>'originalWriterReply' FROM chapter_draft_traces
+                                     WHERE "TaskId"='{f.chapter}'""")
+                assert http(native_path, f.token, original_body)[0] == 409
+                assert f.sql("SELECT xmin::text,to_jsonb(v)::text FROM ms_author_collaboration_versions v ORDER BY revision") == versions
+                assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
+                assert f.count_new() == 0
+                print("AUTHOR-01A original writer: late reply held, zero consumption or saved reply; collaboration versions byte-stable", flush=True)
+
+                pending = dict(replay, requestId=uid(), parentId=version["id"])
+                f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()-interval '1 second' WHERE id='{grant}'")
+                assert author()[0] == 409 and author("/versions", pending)[0] == 409
+                f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()+interval '8 minutes' WHERE id='{grant}'")
+                expired_source, replacement = approved[0], uid()
+                approved_text = "新批准的合成来源。"
+                f.sql(f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{expired_source["sourceId"]}');
+                    INSERT INTO ms_continuation_sources(id,chapter_id,owner_id,project_id,outline_id,version,purpose,
+                        repository_commit,repository_path,line_number,content,byte_length,sha)
+                    SELECT '{replacement}',chapter_id,owner_id,project_id,outline_id,1,purpose,repository_commit,
+                        repository_path,777,'{approved_text}',{len(approved_text.encode())},'{sha(approved_text)}'
+                    FROM ms_continuation_sources WHERE id='{expired_source["sourceId"]}';""")
+                assert author()[0] == 409 and author("/versions", pending)[0] == 409
+                f.sql(f"UPDATE ms_author_collaboration_grants SET revoked_at=clock_timestamp() WHERE id='{grant}'")
+                active_pins = [dict(sourceId=replacement, version=1, sha=sha(approved_text)), *approved[1:]]
+                fresh = create_collaboration_grant(f, first, selected, active_pins)
+                assert author("/versions", pending)[0] == 409
+                current = dict(replay, grantId=fresh, requestId=uid(), parentId=None, content="新授权下的合成版本。")
+                assert author("/versions", current)[0] == 200
+                assert author("/versions/" + version["id"])[0] == 404
+                assert http(f.chapter_api, f.token, base=author_base)[1]["draftText"] is None
+                assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "4"
+                f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{f.chapter}'""")
+                assert author()[0] == 409 and author("/versions", current)[0] == 409
+                assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "4"
+                assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
+                assert f.count_new() == 0
+                assert shared_facts() == shared
+                print("AUTHOR-01A grants: expired, replaced-source, revoked-grant and stale-target blocked; new pinned source authorized", flush=True)
+        finally:
+            f.retry, f.request, f.grant_sha = old_attempt
+
+
 def run_v5(root, dll, execute, connection):
     canonical = json.dumps(role_policy(), ensure_ascii=False, separators=(",", ":"))
     f = Fixture(root, execute, connection, "continuation-v5", role_policy=canonical)
@@ -813,6 +963,7 @@ def run_v5(root, dll, execute, connection):
     first, pins, expected_offer = prepare_second(f, dll, selected)
     before = v5_retained(f, first)
     check_v5_refusals(f, dll, execute, first, pins[0]["sourceId"])
+    check_author_collaboration(f, dll, execute, first, selected, pins)
     assert v5_retained(f, first) == before
     with f.host(dll, label="v5-writer"):
         status, state = http(f.path, f.token)

@@ -11,9 +11,12 @@ CREATE TABLE ms_author_collaboration_grants (
     previous_version bigint NOT NULL CHECK (previous_version > 0),
     previous_selection_id uuid NOT NULL,
     previous_sha text NOT NULL CHECK (previous_sha ~ '^[0-9a-f]{64}$'),
-    source_ids uuid[] NOT NULL CHECK (cardinality(source_ids) BETWEEN 1 AND 24),
+    source_ids uuid[] NOT NULL CHECK (cardinality(source_ids) BETWEEN 1 AND 24 AND array_position(source_ids,NULL) IS NULL),
+    source_versions integer[] NOT NULL CHECK (cardinality(source_versions)=cardinality(source_ids) AND array_position(source_versions,NULL) IS NULL),
+    source_sha256 text[] NOT NULL CHECK (cardinality(source_sha256)=cardinality(source_ids) AND array_position(source_sha256,NULL) IS NULL),
     expires_at timestamptz NOT NULL,
-    revoked_at timestamptz
+    revoked_at timestamptz,
+    UNIQUE (id, chapter_id)
 );
 
 CREATE UNIQUE INDEX author_collaboration_active_grant
@@ -21,7 +24,7 @@ CREATE UNIQUE INDEX author_collaboration_active_grant
 
 CREATE TABLE ms_author_collaboration_versions (
     id uuid PRIMARY KEY,
-    grant_id uuid NOT NULL REFERENCES ms_author_collaboration_grants(id),
+    grant_id uuid NOT NULL,
     chapter_id uuid NOT NULL,
     request_id uuid NOT NULL,
     revision integer NOT NULL CHECK (revision > 0),
@@ -33,6 +36,7 @@ CREATE TABLE ms_author_collaboration_versions (
     UNIQUE (chapter_id, request_id),
     UNIQUE (grant_id, id),
     UNIQUE (grant_id, revision),
+    FOREIGN KEY (grant_id, chapter_id) REFERENCES ms_author_collaboration_grants(id, chapter_id),
     FOREIGN KEY (grant_id, parent_id) REFERENCES ms_author_collaboration_versions(grant_id, id),
     CHECK ((revision = 1) = (parent_id IS NULL))
 );

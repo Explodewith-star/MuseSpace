@@ -50,9 +50,7 @@ public sealed class ProtectedAuthorManuscriptController(
         Guid project, Guid chapter, SaveVersion? input, CancellationToken ct, Guid? versionId = null)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!host.IsEnvironment("SyntheticAuthorCollaboration") ||
-            !configuration.GetValue<bool>("ProtectedAuthorManuscript:SyntheticEnabled") ||
-            !NativeFirstCaseApproval.IsSyntheticRetryDatabase(db.Database.GetConnectionString()))
+        if (!ProtectedAuthorFixture.IsEnabled(configuration, host.EnvironmentName))
             return NotFound(ApiResponse<Manuscript>.Fail("协作稿入口未开放。"));
         if (!ProjectRequesterIdentity.TryRead(User, out var actor) || actor is not Guid owner)
             return Unauthorized(ApiResponse<Manuscript>.Fail("需要项目所有者账号。"));
@@ -143,13 +141,14 @@ public sealed class ProtectedAuthorManuscriptController(
                 AND o."UpdatedAt"=g.outline_updated_at AND p.xmin::text::bigint=g.previous_version
                 AND p."FinalText" IS NOT NULL
                 AND encode(sha256(convert_to(p."FinalText",'UTF8')),'hex')=g.previous_sha
-                AND NOT EXISTS (
-                    SELECT 1 FROM unnest(g.source_ids) AS permitted(id)
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM ms_continuation_sources s
-                        WHERE s.id=permitted.id AND s.owner_id=g.owner_id AND s.project_id=g.project_id
-                            AND s.outline_id=g.outline_id AND s.chapter_id=g.chapter_id
-                            AND NOT EXISTS (SELECT 1 FROM ms_continuation_deactivations d WHERE d.source_id=s.id)))
+                AND cardinality(g.source_ids)=(
+                    SELECT count(DISTINCT s.id)
+                    FROM unnest(g.source_ids,g.source_versions,g.source_sha256) AS permitted(id,version,sha)
+                    JOIN ms_continuation_sources s ON s.id=permitted.id AND s.version=permitted.version AND s.sha=permitted.sha
+                    WHERE s.owner_id=g.owner_id AND s.project_id=g.project_id
+                        AND s.outline_id=g.outline_id AND s.chapter_id=g.chapter_id
+                        AND encode(sha256(convert_to(s.content,'UTF8')),'hex')=permitted.sha
+                        AND NOT EXISTS (SELECT 1 FROM ms_continuation_deactivations d WHERE d.source_id=s.id))
             FOR UPDATE OF g
             """, ("project", project), ("chapter", chapter), ("outline", outline), ("owner", owner));
         await using var reader = await command.ExecuteReaderAsync(ct);

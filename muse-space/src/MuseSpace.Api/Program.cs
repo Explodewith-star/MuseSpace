@@ -9,6 +9,7 @@ using MuseSpace.Api.Extensions;
 using MuseSpace.Api.Hangfire;
 using MuseSpace.Api.Hubs;
 using MuseSpace.Api.Middleware;
+using MuseSpace.Api.Services;
 using Scalar.AspNetCore;
 using Serilog;
 
@@ -93,6 +94,8 @@ try
         MuseSpace.Infrastructure.Llm.DotLocalProofLedger.AssertConfigured();
         builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
     }
+    if (ProtectedAuthorFixture.IsEnabled(builder.Configuration, builder.Environment.EnvironmentName))
+        builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
 
     builder.Host.UseSerilog((context, services, configuration) => configuration
         .ReadFrom.Configuration(context.Configuration)

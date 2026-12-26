@@ -34,6 +34,10 @@ async function verify() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
     args: ['--disable-background-networking', '--disable-dev-shm-usage'] })
   try {
+    if (fixture.authorManuscript) {
+      await verifyAuthor(browser, origin)
+      return
+    }
     const ctx = await browser.newContext()
     await ctx.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
     await ctx.addInitScript(({ user, token }) => {
@@ -83,5 +87,44 @@ async function verify() {
     await browser.close()
     proxy.close()
   }
+}
+
+async function verifyAuthor(browser, origin) {
+  async function signIn() {
+    const context = await browser.newContext()
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+    const page = await context.newPage()
+    page.setDefaultTimeout(20000)
+    await page.goto(origin + '/login')
+    await page.getByLabel('手机号', { exact: true }).fill(fixture.phone)
+    await Promise.all([
+      page.waitForURL(origin + '/projects'),
+      page.getByRole('button', { name: '登录', exact: true }).click(),
+    ])
+    await page.goto(origin + fixture.path)
+    const guide = page.getByRole('button', { name: '知道了', exact: true })
+    if (await guide.isVisible()) await guide.click()
+    return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
+  }
+  const first = await signIn()
+  const editor = first.panel.getByLabel('协作稿正文')
+  await editor.fill(fixture.firstText)
+  await first.panel.getByRole('button', { name: '保存协作稿' }).click()
+  await first.panel.getByText('第 1 版', { exact: true }).waitFor()
+  await editor.fill(fixture.revisionText)
+  await first.panel.getByLabel('创作来源').selectOption('agent-assisted')
+  await first.panel.getByRole('button', { name: '保存修订' }).click()
+  await first.panel.getByText('第 2 版', { exact: true }).waitFor()
+  await first.page.reload()
+  await first.panel.getByText('第 2 版', { exact: true }).waitFor()
+  assert.equal(await editor.inputValue(), fixture.revisionText)
+  await first.context.close()
+
+  const reopened = await signIn()
+  await reopened.panel.getByText('第 2 版', { exact: true }).waitFor()
+  assert.equal(await reopened.panel.getByLabel('协作稿正文').inputValue(), fixture.revisionText)
+  assert.equal(await reopened.panel.getByLabel('创作来源').inputValue(), 'agent-assisted')
+  await reopened.context.close()
+  console.log('AUTHOR-01A browser: two real logins, initial save, author-confirmed revision, refresh and exact reread')
 }
 verify().catch(error => { console.error(error); proxy.close(); process.exitCode = 1 })
