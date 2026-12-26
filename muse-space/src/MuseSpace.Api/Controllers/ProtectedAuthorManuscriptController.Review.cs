@@ -129,6 +129,8 @@ public sealed partial class ProtectedAuthorManuscriptController
 
     private async Task<Manuscript> Describe(Scope scope, Version? version)
     {
+        if (scope.Formal is not null)
+            return new(scope.Grant.Id, version, null, null, SaveOnly: true);
         if (version is null)
             return new(scope.Grant.Id, null, null, null);
 

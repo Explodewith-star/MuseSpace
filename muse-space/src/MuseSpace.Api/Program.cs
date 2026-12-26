@@ -99,6 +99,17 @@ try
         builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
         builder.Services.AddSingleton<SyntheticContinuationWriter>();
     }
+    if (ProtectedAuthorAdmission.IsHost(builder.Environment.EnvironmentName))
+    {
+        if (Environment.GetEnvironmentVariable("ASPNETCORE_URLS") is not { } authorUrls ||
+            !Uri.TryCreate(authorUrls, UriKind.Absolute, out var authorAddress) ||
+            authorAddress.Scheme != "http" || authorAddress.Host != "127.0.0.1" || authorAddress.IsDefaultPort ||
+            authorAddress.PathAndQuery != "/" || authorAddress.Fragment.Length != 0 ||
+            builder.Configuration.GetSection("Kestrel:Endpoints").GetChildren().Any())
+            throw new InvalidOperationException("The private author host requires an explicit loopback listener.");
+        builder.WebHost.UseUrls(authorUrls);
+        builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
+    }
 
     builder.Host.UseSerilog((context, services, configuration) => configuration
         .ReadFrom.Configuration(context.Configuration)
