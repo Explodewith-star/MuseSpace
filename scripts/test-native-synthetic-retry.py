@@ -220,13 +220,14 @@ class Fixture:
         self.before = self.old_snapshot()
 
     def old_snapshot(self):
-        return (self.sql(f"""SELECT to_jsonb(t)::text FROM background_tasks t WHERE "Id"='{self.chapter}'"""),
-                self.sql(f"""SELECT "Payload" FROM chapter_draft_traces WHERE "TaskId"='{self.chapter}'"""),
+        return (self.sql(f"""SELECT xmin::text, to_jsonb(t)::text FROM background_tasks t WHERE "Id"='{self.chapter}'"""),
+                self.sql(f"""SELECT xmin::text, encode(convert_to("Payload", 'UTF8'), 'hex')
+                             FROM chapter_draft_traces WHERE "TaskId"='{self.chapter}'"""),
                 [p.read_bytes() for p in self.old_files])
 
     def blocked_snapshot(self):
         return (self.old_snapshot(), self.count_new(),
-                self.sql(f"""SELECT to_jsonb(c)::text FROM chapters c WHERE "Id"='{self.chapter}'"""),
+                self.sql(f"""SELECT xmin::text, to_jsonb(c)::text FROM chapters c WHERE "Id"='{self.chapter}'"""),
                 {p.relative_to(self.root): p.read_bytes() for folder in (self.approval, self.files, self.mail)
                  for p in folder.iterdir()})
 
