@@ -116,7 +116,8 @@ public sealed partial class NativeFirstCaseApproval
             await db.BackgroundTasks.AsNoTracking().AnyAsync(t => t.ChapterId == Value.ChapterId &&
                 t.Id != Value.TaskId && t.Id != _retry.TaskId, ct)) return null;
         var prefix = Value.TaskId.ToString("D") + ".";
-        if (Directory.EnumerateFileSystemEntries(root, prefix + "*").Any(p => p != AdmissionFile(root, Value.TaskId)) ||
+        if (Directory.EnumerateFileSystemEntries(root, prefix + "*").Any(
+                p => p != AdmissionFile(root, Value.TaskId) && p != RetrySlot(root)) ||
             Directory.EnumerateFileSystemEntries(LocalDotPhases.ReadScope()!.Mailbox, prefix + "*").Any()) return null;
         VerifyBudgetPrefix(0);
         var prior = Directory.EnumerateFiles(root, "native-phase-*.slot").Count();

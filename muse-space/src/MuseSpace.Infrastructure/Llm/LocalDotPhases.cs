@@ -174,7 +174,12 @@ public static class LocalDotPhases
         catch (UnauthorizedAccessException) { throw new LocalDotHoldException(); }
         try
         {
-            approval?.ReservePhase(session.Task, phase, ticket, digest);
+            if (approval is not null)
+            {
+                var current = NativeFirstCaseApproval.ReadConfigured(scope);
+                if (current.ActiveBinding != approval.ActiveBinding) throw new LocalDotHoldException();
+                current.ReservePhase(session.Task, phase, ticket, digest);
+            }
             if (approval?.IsSyntheticRetry == true && !await session.Verify(ct))
                 throw new LocalDotHoldException();
             Publish(prefix + ".offer.json", JsonSerializer.SerializeToUtf8Bytes(new Offer(pin, system, user), Wire));

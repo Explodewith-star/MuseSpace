@@ -199,12 +199,10 @@ class Fixture:
         self.page = f"/projects/{project}/chapters/{chapter}"
         self.chapter_api = "/api" + self.page
         self.path = self.chapter_api + "/first-case-native-draft-v1/retry"
-        inspect = ROOT / "muse-space/src/MuseSpace.Api/Extensions/PrivateWriterSchema.cs"
-        catalog = inspect.read_text().split('CatalogSql = """')[1].split('""";')[0]
         self.env = dict(ENV, ASPNETCORE_ENVIRONMENT="DotCloudPrivate", DOTNET_ENVIRONMENT="DotCloudPrivate",
                         ASPNETCORE_URLS=BASE, ConnectionStrings__DefaultConnection=connection,
                         Auth__JwtSecret=secret, FirstCaseNativeDraft__Enabled="true", DotCloud__WriterDatabaseRole=ROLE,
-                        DotCloud__WriterDatabaseName=DB, DotCloud__InstalledSchemaSha256=execute("SET search_path TO pg_catalog,public;" + catalog),
+                        DotCloud__WriterDatabaseName=DB,
                         Data__BasePath=str(self.root / "data"), MUSESPACE_LOCAL_DOT_MODE="isolated-ordinary-v1",
                         MUSESPACE_LOCAL_DOT_OWNER=self.owner, MUSESPACE_LOCAL_DOT_PROJECT=project,
                         MUSESPACE_LOCAL_DOT_OUTLINE=outline, MUSESPACE_LOCAL_DOT_CHAPTER=chapter,
@@ -232,6 +230,9 @@ class Fixture:
 
     @contextlib.contextmanager
     def host(self, dll):
+        inspect = ROOT / "muse-space/src/MuseSpace.Api/Extensions/PrivateWriterSchema.cs"
+        catalog = inspect.read_text().split('CatalogSql = """')[1].split('""";')[0]
+        self.env["DotCloud__InstalledSchemaSha256"] = self.sql("SET search_path TO pg_catalog,public;" + catalog)
         log = self.root / "api.log"
         with log.open("wb") as stream:
             process = subprocess.Popen(["dotnet", str(dll)], cwd=dll.parent, env=self.env, stdout=stream, stderr=stream)
@@ -294,6 +295,26 @@ class Fixture:
         assert len(list(self.files.glob(self.retry + ".LlmGenerate.synthetic-retry-reserved.json"))) == 1
         assert len(list(self.files.glob(self.retry + ".LlmGenerate.consumed"))) == consumed
 
+    @contextlib.contextmanager
+    def fault(self, case):
+        if case not in ("taskInterrupted", "ackInterrupted", "receiptInterrupted"):
+            yield
+            return
+        table, event, guard = {
+            "taskInterrupted": ("background_tasks", "INSERT", f"""NEW."Id"='{self.retry}'"""),
+            "ackInterrupted": ("background_tasks", "UPDATE", f"""NEW."Id"='{self.retry}' AND NEW."HangfireJobId" IS NOT NULL"""),
+            "receiptInterrupted": ("chapter_draft_traces", "UPDATE",
+                                   f"""NEW."TaskId"='{self.retry}' AND NEW."Payload"::jsonb ->> 'originalWriterReply' IS NOT NULL"""),
+        }[case]
+        self.sql(f"""CREATE FUNCTION synthetic_retry_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF {guard} THEN RAISE EXCEPTION 'synthetic fault'; END IF; RETURN NEW; END $$;
+          CREATE TRIGGER synthetic_retry_fault BEFORE {event} ON {table}
+          FOR EACH ROW EXECUTE FUNCTION synthetic_retry_fault();""")
+        try:
+            yield
+        finally:
+            self.sql(f"DROP TRIGGER synthetic_retry_fault ON {table}; DROP FUNCTION synthetic_retry_fault()")
+
 
 def run_cases(root, dll, execute, connection):
     good = Fixture(root, execute, connection, "browser")
@@ -330,23 +351,35 @@ def run_cases(root, dll, execute, connection):
                     browser.terminate()
                     browser.wait(timeout=8)
                 print((good.root / "browser.log").read_text()[-2500:])
-    for case in ("sealInterrupted", "wrongReply", "feeRevoked", "conflictingOriginal"):
+    for case in ("sealInterrupted", "taskInterrupted", "ackInterrupted", "receiptInterrupted", "consumeInterrupted",
+                 "wrongReply", "feeRevoked", "conflictingOriginal", "versionChanged"):
         f = Fixture(root, execute, connection, case)
         if case == "conflictingOriginal":
             execute(f"""INSERT INTO chapter_draft_traces ("TaskId","Payload") VALUES
               ('{f.chapter}','{{"buildVersion":"fixture","writerInputTokens":"invalid","modelDispatchStarted":true}}');""")
             f.before = f.old_snapshot()
-        with f.host(dll):
+        with f.fault(case), f.host(dll):
             if case == "sealInterrupted":
                 phase.write(f.files / (f.retry + ".native-admission.json.publishing"), {})
             if case == "feeRevoked":
                 f.fee_path.unlink()
-            if case == "wrongReply":
+            if case == "versionChanged":
+                execute(f"""UPDATE chapters SET "Goal"='版本变化' WHERE "Id"='{f.chapter}'""")
+            if case in ("wrongReply", "ackInterrupted", "receiptInterrupted", "consumeInterrupted"):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as workers:
-                    replies = list(workers.map(lambda _: f.post(), range(6)))
-                assert all(code in (202, 409) for code, _ in replies) and any(code == 202 for code, _ in replies)
+                    replies = list(workers.map(lambda i: f.post() if i % 2 == 0 else
+                                              f.post({**f.body, "requestId": uid()}), range(6)))
+                assert all(code == 409 for code, _ in replies[1::2])
+                assert all(code in (202,409) for code, _ in replies[::2])
+                if case == "ackInterrupted":
+                    assert any(code == 409 for code, _ in replies[::2])
+                assert f.post()[0] == 202
                 assert f.count_new() == 1
-                f.answer("LlmGenerate", {"scene_text": BODY, "summary": SUMMARY}, corrupt=True)
+                wait(lambda: f.offer("LlmGenerate").exists())
+                if case == "consumeInterrupted":
+                    phase.write(f.mail / (f.retry + ".LlmGenerate.consumed.publishing"), {})
+                f.answer("LlmGenerate", {"scene_text": BODY, "summary": SUMMARY},
+                         corrupt=case in ("wrongReply", "ackInterrupted"))
                 wait(lambda: f.get()[1] and f.get()[1]["state"] == "held")
                 f.evidence(0)
                 assert http(f.chapter_api, f.token)[1]["draftText"] is None
@@ -355,7 +388,7 @@ def run_cases(root, dll, execute, connection):
                 assert not list(f.files.glob("*.synthetic-retry-reserved.json"))
                 assert f.old_snapshot() == f.before
             print(f"protected case {case} passed", flush=True)
-        if case == "sealInterrupted":
+        if case in ("sealInterrupted", "taskInterrupted"):
             with f.host(dll):
                 assert f.get()[1]["state"] == "held" and f.post()[0] == 409 and f.count_new() == 0
                 assert f.old_snapshot() == f.before

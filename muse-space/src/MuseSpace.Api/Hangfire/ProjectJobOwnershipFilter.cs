@@ -155,6 +155,16 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
         if(prepared != (genNative||postNative)) return false;
         if(genNative && (job.Args[3] is not Guid run || run==Guid.Empty || job.Args[4] is not string sha ||
             sha.Length!=64 || !sha.All(char.IsAsciiHexDigitLower))) return false;
+        if (NativeFirstCaseApproval.SyntheticRetryConfigured)
+        {
+            try
+            {
+                var pin = NativeFirstCaseApproval.ReadConfigured(scope).ActiveBinding;
+                if (pin.TaskId != task || !Equals(pin.RunId, job.Args[3]) ||
+                    !Equals(pin.ApprovalSha256, job.Args[4])) return false;
+            }
+            catch (LocalDotHoldException) { return false; }
+        }
         if (post && (job.Args[4] is not Guid owner || owner != scope.Owner ||
             job.Args[3] is not string draft || string.IsNullOrWhiteSpace(draft))) return false;
 
