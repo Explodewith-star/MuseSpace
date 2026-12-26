@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import hmac
+import http.server
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -658,6 +660,96 @@ def fork_v5_fixture(f, execute, case, copy_mailbox=False):
         execute(f"DROP DATABASE {database} WITH (FORCE)")
 
 
+@contextlib.contextmanager
+def author_model_counter():
+    calls = []
+
+    class Count(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(self.command)
+            self.send_response(503)
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Count) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", calls
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def check_author_existing_boundary(f, dll, first):
+    # The running fixture has already recorded a rejected synthetic writer reply.
+    # Keep that record and the prior selected chapter while testing the ordinary entry in this disposable database.
+    project, branch, outline, chapter, foreign = [uid() for _ in range(5)]
+    phone = str(secrets.randbelow(10**11)).zfill(11)
+    f.sql(f"""INSERT INTO users ("Id","PhoneNumber","Role","CreatedAt") VALUES ('{foreign}','{phone}','User',now());
+      INSERT INTO story_projects ("Id","UserId","Name","OutlineType","CreatedAt","UpdatedAt")
+        VALUES ('{project}','{f.owner}','合成普通项目','原创主线',now(),now());
+      INSERT INTO outline_chains ("Id","StoryProjectId","Name","Mode","DisplayOrder","CreatedAt")
+        VALUES ('{branch}','{project}','合成普通分支',0,0,now());
+      INSERT INTO story_outlines ("Id","StoryProjectId","ChainId","ChainIndex","Name","Mode","DivergencePolicy","IsDefault","CreatedAt","UpdatedAt")
+        VALUES ('{outline}','{project}','{branch}',1,'合成普通大纲',0,0,true,now(),now());
+      INSERT INTO chapters ("Id","StoryProjectId","StoryOutlineId","Number","Status","Title")
+        VALUES ('{chapter}','{project}','{outline}',1,0,'合成普通章');""")
+    def history():
+        return f.sql(f"""SELECT t.xmin::text,to_jsonb(t)::text,q.xmin::text,encode(convert_to(q."Payload",'UTF8'),'hex')
+            FROM background_tasks t LEFT JOIN chapter_draft_traces q ON q."TaskId"=t."Id"
+            WHERE t."StoryProjectId"='{f.project}' ORDER BY t."Id" """)
+    before = f.blocked_snapshot(), v5_retained(f, first), history()
+    jobs = f.sql("SELECT count(*) FROM hangfire.job")
+    ordinary = f"/api/projects/{project}/chapters/{chapter}/manual-manuscript-v1"
+    guarded = f.chapter_api + "/manual-manuscript-v1"
+    wrong_pair = f"/api/projects/{project}/chapters/{f.chapter}/manual-manuscript-v1"
+    first_edit, second_edit = "合成手稿甲。", "经作者修订的合成手稿乙。"
+    save = dict(content=first_edit, expectedChoiceId=None, expectedGeneration=0, parentChoiceId=None, parentGeneration=0)
+    with author_model_counter() as (base, model_calls):
+        provider_pins = {f"{name}__BaseUrl": base for name in ("Llm", "OpenRouter", "DeepSeek", "Venice", "Embedding")}
+        ordinary_env = support_env(f, "postgres", ASPNETCORE_ENVIRONMENT="SyntheticAuthorBoundary",
+            DOTNET_ENVIRONMENT="SyntheticAuthorBoundary", OrdinaryManualManuscript__Enabled="true", **provider_pins)
+        with f.host(dll, environment=ordinary_env, label="author-current-boundary"):
+            owner = f.token
+            foreign_token = jwt(foreign, ordinary_env["Auth__JwtSecret"])
+            selection = dict(versionId=uid(), requestId=uid(), expectedChoiceId=None, expectedGeneration=0)
+            assert http(guarded, owner)[0] == 404
+            assert http(guarded + "/versions", owner, save)[0] == 404
+            assert http(guarded + "/choices", owner, selection)[0] == 404
+            assert http(f.chapter_api, owner, {"draftText": first_edit}, "PUT")[0] == 409
+            assert http(f.chapter_api + "/adopt-draft", owner, {})[0] == 409
+            assert http(wrong_pair + "/versions", owner, save)[0] == 404
+            assert http(ordinary + "/versions", foreign_token, save)[0] in (403, 404)
+            first_version = data_of(ordinary + "/versions", owner, save)
+            second_version = data_of(ordinary + "/versions", owner, dict(save, content=second_edit))
+            assert first_version["id"] != second_version["id"]
+            assert first_version["contentSha"] == sha(first_edit) and second_version["contentSha"] == sha(second_edit)
+            detached = data_of(ordinary, owner)
+            assert not detached["choices"] and detached["current"]["id"] is None
+            assert {v["contentSha"]: v["content"] for v in detached["versions"]} == {
+                sha(first_edit): first_edit, sha(second_edit): second_edit}
+            pick = dict(selection, versionId=second_version["id"])
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+                choices = list(workers.map(lambda _: data_of(ordinary + "/choices", owner, pick), range(2)))
+            assert choices[0]["id"] == choices[1]["id"] and sum(v.get("replay", False) for v in choices) == 1
+            assert http(ordinary + "/versions", owner, save)[0] == 409
+            reread = data_of(ordinary, owner)
+            assert reread["current"]["id"] == choices[0]["id"] and len(reread["choices"]) == 1
+            assert {v["id"] for v in reread["versions"]} == {first_version["id"], second_version["id"]}
+            assert f.sql(f"""SELECT count(*) FROM background_tasks WHERE "StoryProjectId"='{project}'""") == "0"
+        assert not model_calls
+    assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
+    assert (f.blocked_snapshot(), v5_retained(f, first), history()) == before
+    print("AUTHOR-01 current API: protected GET/save/choose 404, chapter update/adopt 409, non-owner/cross-project blocked", flush=True)
+    print("AUTHOR-01 ordinary control: two versions reread, one concurrent selection, stale save rejected", flush=True)
+    print("AUTHOR-01 isolation: selected predecessor, held tasks/traces, approvals, fee and phase files unchanged; queue delta 0, model requests 0", flush=True)
+
+
 def check_v5_refusals(f, dll, execute, first, source_id):
     replacement = "被替换的前章，不允许承接。"
     for case, change in (
@@ -709,6 +801,7 @@ def check_v5_refusals(f, dll, execute, first, source_id):
                                  WHERE "TaskId"='{f.retry}'""")
             f.evidence(0)
         assert v5_retained(f, first) == before
+        check_author_existing_boundary(f, dll, first)
     print("v5 late writer reply: valid original ticket after revocation, HOLD, one reservation, zero consumption or saved reply", flush=True)
 
 
