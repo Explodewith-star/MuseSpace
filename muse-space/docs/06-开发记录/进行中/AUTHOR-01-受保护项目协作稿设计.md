@@ -1,5 +1,15 @@
 # AUTHOR-01 · 受保护项目协作稿设计与合成核验
 
+## 合成阶段独立裁定
+
+| 切片 | 原 PM 独立裁定 |
+| --- | --- |
+| AUTHOR-01A · 保存与回读 | `4653173` GO，23/23。 [CI #196](https://github.com/Explodewith-star/MuseSpace/actions/runs/51931670935) |
+| AUTHOR-01B · 独立审读与采用 | `ec666f8` GO，七项通过，22/22。 [CI #199](https://github.com/Explodewith-star/MuseSpace/actions/runs/51936274770) |
+| AUTHOR-01C · 第三章混合承接 | `0c4e629` GO，实际编译组件 14/14。 [CI #201](https://github.com/Explodewith-star/MuseSpace/actions/runs/51939605914) |
+
+AUTHOR-01 合成技术阶段闭环。原 PM 已批准 AUTHOR-02 准入准备，正式第二章 HOLD，作品 1/8。以下保留各阶段的设计、首败和工程证据。 [正式准入方案](AUTHOR-02-正式第二章协作准入.md)
+
 项目领导者在 `01a2b14c-3cbd-7961-a4e1-1d6e134b0350` 裁定 RETRY-03C 第二切片 GO，正式自动重试维持 HOLD。本批按 ADR-004 进入作品优先，范围为技术设计、现行入口复现及合成验证。对照版本为 `d216070c07a84a388578593d4b3cb89133d9bc04`，CI #188 三项通过。正式作品 1/8，保护对象为已经采用的首章和失败的第二章原单。 [ADR-004](../../11-技术决策记录/ADR-004-作品优先与阶段验证.md) · [基线 CI #188](https://github.com/Explodewith-star/MuseSpace/actions/runs/51912198785)
 
 ## 现有入口与复现
