@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,50 +18,64 @@ using NpgsqlTypes;
 
 namespace MuseSpace.Api.Controllers;
 
-[ApiController, Authorize(Roles = "User"), ProjectAccess]
+[ApiController, Authorize(Roles = "User")]
 [Route("api/projects/{projectId:guid}/chapters/{chapterId:guid}/protected-author-manuscript-v1")]
-public sealed class ProtectedAuthorManuscriptController(
+public sealed partial class ProtectedAuthorManuscriptController(
     MuseSpaceDbContext db, IConfiguration configuration, IWebHostEnvironment host) : ControllerBase
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record SaveVersion(Guid GrantId, Guid RequestId, Guid? ParentId, string? Origin, string? Content);
 
     public sealed record Version(Guid Id, Guid GrantId, Guid RequestId, int Revision, Guid? ParentId,
-        string Origin, string Content, string ContentSha256, DateTime CreatedAt);
+        string Origin, string Content, string ContentSha256, string BasisSha256, DateTime CreatedAt);
 
-    public sealed record Manuscript(Guid GrantId, Version? Version);
+    public sealed record Manuscript(Guid GrantId, Version? Version, Review? Review, Adoption? Adoption);
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    [HttpGet, SkipLlmPreference]
+    [HttpGet, ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Read(Guid projectId, Guid chapterId, CancellationToken ct) =>
-        Run(projectId, chapterId, null, ct);
+        Run(projectId, chapterId, false, scope => ReadManuscript(scope), ct);
 
-    [HttpGet("versions/{versionId:guid}"), SkipLlmPreference]
+    [HttpGet("versions/{versionId:guid}"), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> ReadExact(
         Guid projectId, Guid chapterId, Guid versionId, CancellationToken ct) =>
-        Run(projectId, chapterId, null, ct, versionId);
+        Run(projectId, chapterId, false, scope => ReadManuscript(scope, versionId), ct);
 
-    [HttpPost("versions"), RequestSizeLimit(400_000), SkipLlmPreference]
+    [HttpPost("versions"), RequestSizeLimit(400_000), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Save(
         Guid projectId, Guid chapterId, SaveVersion input, CancellationToken ct) =>
-        Run(projectId, chapterId, input, ct);
+        Run(projectId, chapterId, false, scope => SaveVersionAsync(scope, input), ct);
 
     private async Task<ActionResult<ApiResponse<Manuscript>>> Run(
-        Guid project, Guid chapter, SaveVersion? input, CancellationToken ct, Guid? versionId = null)
+        Guid project, Guid chapter, bool reviewerAccess,
+        Func<Scope, Task<ActionResult<ApiResponse<Manuscript>>>> action, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         if (!ProtectedAuthorFixture.IsEnabled(configuration, host.EnvironmentName))
             return NotFound(ApiResponse<Manuscript>.Fail("协作稿入口未开放。"));
-        if (!ProjectRequesterIdentity.TryRead(User, out var actor) || actor is not Guid owner)
-            return Unauthorized(ApiResponse<Manuscript>.Fail("需要项目所有者账号。"));
-        if (input is not null && !Valid(input))
-            return BadRequest(ApiResponse<Manuscript>.Fail("协作稿版本参数无效。"));
+        if (!ProjectRequesterIdentity.TryRead(User, out var person) || person is not Guid actor)
+            return Unauthorized(ApiResponse<Manuscript>.Fail("需要已授权的个人账号。"));
 
         try
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'", ct);
+            var owner = actor;
+            if (reviewerAccess)
+            {
+                await using var access = Command(transaction, """
+                    SELECT g.owner_id FROM ms_author_collaboration_grants g
+                    JOIN ms_author_collaboration_members m ON m.grant_id=g.id
+                    WHERE g.project_id=@project AND g.chapter_id=@chapter AND g.owner_id<>@actor
+                        AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+                        AND m.user_id=@actor AND m.role='reviewer'
+                        AND m.revoked_at IS NULL AND m.expires_at>clock_timestamp()
+                    """, ("project", project), ("chapter", chapter), ("actor", actor));
+                if (await access.ExecuteScalarAsync(ct) is not Guid projectOwner)
+                    return NotFound(ApiResponse<Manuscript>.Fail("未找到获准审读的协作稿。"));
+                owner = projectOwner;
+            }
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 SELECT 1 FROM story_projects WHERE "Id"={project} AND "UserId"={owner} FOR UPDATE
                 """, ct);
@@ -77,60 +92,87 @@ public sealed class ProtectedAuthorManuscriptController(
                     AND "StoryProjectId"={project} AND "Number" IN (1,2) ORDER BY "Number" FOR SHARE
                 """, ct);
             var grant = await ReadGrant(project, chapter, target.OutlineId, owner, transaction, ct);
-            if (grant is null || input is not null && input.GrantId != grant.Id ||
+            if (grant is null ||
                 await StagedDerivedPublication.ReadRoleSelectionIdAsync(db, owner, project, target.OutlineId,
                     grant.PreviousChapter, ct) != grant.Selection)
                 return Held();
-
-            var latest = await ReadVersion(chapter, grant.Id, null, versionId, transaction, ct);
-            if (input is null)
-            {
-                if (versionId is not null && latest is null)
-                    return NotFound(ApiResponse<Manuscript>.Fail("未找到当前授权下的协作稿版本。"));
-                return Ok(ApiResponse<Manuscript>.Ok(new(grant.Id, latest)));
-            }
-
-            var prior = await ReadVersion(chapter, grant.Id, input.RequestId, null, transaction, ct);
-            if (prior is not null)
-                return prior.GrantId == grant.Id && prior.ParentId == input.ParentId &&
-                    prior.Origin == input.Origin && prior.Content == input.Content
-                    ? Ok(ApiResponse<Manuscript>.Ok(new(grant.Id, prior)))
-                    : Held();
-            if (latest?.Id != input.ParentId)
+            var scope = new Scope(chapter, owner, actor, grant, transaction, ct);
+            if (reviewerAccess && !await ActiveReviewer(scope, actor))
                 return Held();
-
-            var id = Guid.NewGuid();
-            var revision = (latest?.Revision ?? 0) + 1;
-            var sha = NativeFirstCaseApproval.TextSha(input.Content!);
-            await using var insert = Command(transaction, """
-                INSERT INTO ms_author_collaboration_versions
-                    (id, grant_id, chapter_id, request_id, revision, parent_id, origin, content, content_sha)
-                SELECT @id, g.id, g.chapter_id, @request, @revision, @parent, @origin, @content, @sha
-                FROM ms_author_collaboration_grants g
-                WHERE g.id=@grant AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()
-                RETURNING created_at
-                """, ("id", id), ("grant", grant.Id), ("request", input.RequestId), ("revision", revision),
-                ("parent", input.ParentId), ("origin", input.Origin), ("content", input.Content), ("sha", sha));
-            if (await insert.ExecuteScalarAsync(ct) is not DateTime created)
-                return Held();
-            await transaction.CommitAsync(ct);
-            return Ok(ApiResponse<Manuscript>.Ok(new(grant.Id,
-                new(id, grant.Id, input.RequestId, revision, input.ParentId, input.Origin!, input.Content!, sha, created))));
+            return await action(scope);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
-            ex is PostgresException or LocalDotHoldException or System.Text.Json.JsonException or IOException)
+            ex is PostgresException or LocalDotHoldException or JsonException or IOException)
         {
             return Held();
         }
     }
 
-    private sealed record Grant(Guid Id, Guid PreviousChapter, Guid Selection);
+    private sealed record Grant(Guid Id, Guid PreviousChapter, Guid Selection, string BasisSha256);
+
+    private sealed record Scope(Guid Chapter, Guid Owner, Guid Actor, Grant Grant,
+        IDbContextTransaction Transaction, CancellationToken Ct);
+
+    private async Task<ActionResult<ApiResponse<Manuscript>>> ReadManuscript(Scope scope, Guid? versionId = null)
+    {
+        var version = await ReadVersion(scope, versionId: versionId);
+        if (versionId is not null && version is null)
+            return NotFound(ApiResponse<Manuscript>.Fail("未找到当前授权下的协作稿版本。"));
+        if (version is not null && version.BasisSha256 != scope.Grant.BasisSha256)
+            return Held();
+        return Ok(ApiResponse<Manuscript>.Ok(await Describe(scope, version)));
+    }
+
+    private async Task<ActionResult<ApiResponse<Manuscript>>> SaveVersionAsync(Scope scope, SaveVersion input)
+    {
+        if (!Valid(input))
+            return BadRequest(ApiResponse<Manuscript>.Fail("协作稿版本参数无效。"));
+        var grant = scope.Grant;
+        if (input.GrantId != grant.Id)
+            return Held();
+        var prior = await ReadVersion(scope, requestId: input.RequestId);
+        if (prior is not null)
+            return prior.GrantId == grant.Id && prior.BasisSha256 == grant.BasisSha256 &&
+                prior.ParentId == input.ParentId && prior.Origin == input.Origin && prior.Content == input.Content
+                ? Ok(ApiResponse<Manuscript>.Ok(await Describe(scope, prior)))
+                : Held();
+
+        var latest = await ReadVersion(scope);
+        if (latest?.Id != input.ParentId || latest is not null && latest.BasisSha256 != grant.BasisSha256 ||
+            await ReadAdoption(scope) is not null)
+            return Held();
+
+        var id = Guid.NewGuid();
+        var revision = (latest?.Revision ?? 0) + 1;
+        var sha = NativeFirstCaseApproval.TextSha(input.Content!);
+        await using var insert = Command(scope.Transaction, """
+            INSERT INTO ms_author_collaboration_versions
+                (id,grant_id,chapter_id,request_id,revision,parent_id,origin,content,content_sha,basis_sha)
+            SELECT @id,g.id,g.chapter_id,@request,@revision,@parent,@origin,@content,@sha,@basis
+            FROM ms_author_collaboration_grants g
+            WHERE g.id=@grant AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+            RETURNING created_at
+            """, ("id", id), ("grant", grant.Id), ("request", input.RequestId), ("revision", revision),
+            ("parent", input.ParentId), ("origin", input.Origin), ("content", input.Content), ("sha", sha),
+            ("basis", grant.BasisSha256));
+        if (await insert.ExecuteScalarAsync(scope.Ct) is not DateTime created)
+            return Held();
+        await scope.Transaction.CommitAsync(scope.Ct);
+        return Ok(ApiResponse<Manuscript>.Ok(new(grant.Id,
+            new(id, grant.Id, input.RequestId, revision, input.ParentId, input.Origin!, input.Content!, sha,
+                grant.BasisSha256, created), null, null)));
+    }
 
     private async Task<Grant?> ReadGrant(Guid project, Guid chapter, Guid outline, Guid owner,
         IDbContextTransaction transaction, CancellationToken ct)
     {
         await using var command = Command(transaction, """
-            SELECT g.id,g.previous_chapter_id,g.previous_selection_id
+            SELECT g.id,g.previous_chapter_id,g.previous_selection_id,
+                encode(sha256(convert_to(jsonb_build_array(
+                    g.id,g.owner_id,g.project_id,g.outline_id,extract(epoch FROM g.outline_updated_at),
+                    g.chapter_id,g.chapter_version,g.previous_chapter_id,g.previous_version,
+                    g.previous_selection_id,g.previous_sha,g.source_ids,g.source_versions,g.source_sha256
+                )::text,'UTF8')),'hex')
             FROM ms_author_collaboration_grants g
             JOIN chapters c ON c."Id"=g.chapter_id AND c."StoryProjectId"=g.project_id AND c."StoryOutlineId"=g.outline_id
             JOIN story_outlines o ON o."Id"=g.outline_id AND o."StoryProjectId"=g.project_id
@@ -152,25 +194,25 @@ public sealed class ProtectedAuthorManuscriptController(
             FOR UPDATE OF g
             """, ("project", project), ("chapter", chapter), ("outline", outline), ("owner", owner));
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2)) : null;
+        return await reader.ReadAsync(ct)
+            ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetString(3))
+            : null;
     }
 
-    private async Task<Version?> ReadVersion(Guid chapter, Guid grant, Guid? request, Guid? versionId,
-        IDbContextTransaction transaction,
-        CancellationToken ct)
+    private async Task<Version?> ReadVersion(Scope scope, Guid? requestId = null, Guid? versionId = null)
     {
-        await using var command = Command(transaction, """
-            SELECT id,grant_id,request_id,revision,parent_id,origin,content,content_sha,created_at
+        await using var command = Command(scope.Transaction, """
+            SELECT id,grant_id,request_id,revision,parent_id,origin,content,content_sha,basis_sha,created_at
             FROM ms_author_collaboration_versions
             WHERE chapter_id=@chapter
                 AND ((@request IS NULL AND grant_id=@grant AND (@version IS NULL OR id=@version)) OR request_id=@request)
             ORDER BY revision DESC LIMIT 1
-            """, ("chapter", chapter), ("grant", grant), ("request", request), ("version", versionId));
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
+            """, ("chapter", scope.Chapter), ("grant", scope.Grant.Id), ("request", requestId), ("version", versionId));
+        await using var reader = await command.ExecuteReaderAsync(scope.Ct);
+        if (!await reader.ReadAsync(scope.Ct)) return null;
         return new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt32(3),
             reader.IsDBNull(4) ? null : reader.GetGuid(4), reader.GetString(5), reader.GetString(6),
-            reader.GetString(7), reader.GetDateTime(8));
+            reader.GetString(7), reader.GetString(8), reader.GetDateTime(9));
     }
 
     private NpgsqlCommand Command(IDbContextTransaction transaction, string sql, params (string Name, object? Value)[] args)

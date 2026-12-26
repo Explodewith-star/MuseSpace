@@ -14,6 +14,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/LoginView.vue'),
     meta: { public: true },
   },
+  {
+    path: '/collaboration-review/:projectId/:chapterId',
+    name: 'ProtectedAuthorIndependentReview',
+    component: () => import('@/views/projects/chapters/detail/ProtectedAuthorIndependentReview.vue'),
+    props: true,
+  },
   ...projectRoutes,
   {
     path: '/about',

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
@@ -36,7 +37,9 @@ async function verify() {
     args: ['--disable-background-networking', '--disable-dev-shm-usage'] })
   try {
     if (fixture.authorManuscript) {
-      await verifyAuthor(browser, origin)
+      if (fixture.authorStage === 'review') await verifyAuthorReview(browser, origin)
+      else if (fixture.authorStage === 'adopt') await verifyAuthorAdoption(browser, origin)
+      else await verifyAuthor(browser, origin)
       return
     }
     const ctx = await browser.newContext()
@@ -91,33 +94,42 @@ async function verify() {
   }
 }
 
+const authorApi = '/api' + fixture.path + '/protected-author-manuscript-v1'
+
+async function signIn(browser, origin, phone) {
+  const context = await browser.newContext()
+  await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+  const page = await context.newPage()
+  page.setDefaultTimeout(20000)
+  page.setDefaultNavigationTimeout(20000)
+  await page.goto(origin + '/login')
+  await page.getByRole('button', { name: '知道了', exact: true }).click()
+  await page.getByLabel('手机号', { exact: true }).fill(phone)
+  const [login] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login'),
+    page.getByRole('button', { name: '登录', exact: true }).click(),
+  ])
+  assert.equal(login.status(), 200, 'ordinary login')
+  await page.waitForURL(origin + '/projects')
+  return { context, page }
+}
+
+async function readPanel(page, origin, path, apiPath) {
+  const [response] = await Promise.all([
+    page.waitForResponse(result => new URL(result.url()).pathname === apiPath),
+    page.goto(origin + path),
+  ])
+  assert.equal(response.status(), 200, 'authorized collaboration panel lookup')
+}
+
+async function authorPage(browser, origin) {
+  const { context, page } = await signIn(browser, origin, fixture.phone)
+  await readPanel(page, origin, fixture.path, authorApi)
+  return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
+}
+
 async function verifyAuthor(browser, origin) {
-  async function signIn() {
-    const context = await browser.newContext()
-    await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
-    const page = await context.newPage()
-    page.setDefaultTimeout(20000)
-    page.setDefaultNavigationTimeout(20000)
-    await page.goto(origin + '/login')
-    await page.getByRole('button', { name: '知道了', exact: true }).click()
-    await page.getByLabel('手机号', { exact: true }).fill(fixture.phone)
-    const [login] = await Promise.all([
-      page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login'),
-      page.getByRole('button', { name: '登录', exact: true }).click(),
-    ])
-    assert.equal(login.status(), 200, 'ordinary author login')
-    console.log('AUTHOR-01A browser: ordinary login returned 200')
-    await page.waitForURL(origin + '/projects')
-    const panelPath = '/api' + fixture.path + '/protected-author-manuscript-v1'
-    const [scope] = await Promise.all([
-      page.waitForResponse(response => new URL(response.url()).pathname === panelPath),
-      page.goto(origin + fixture.path),
-    ])
-    assert.equal(scope.status(), 200, 'authorized author panel lookup')
-    console.log('AUTHOR-01A browser: author panel lookup returned 200')
-    return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
-  }
-  const first = await signIn()
+  const first = await authorPage(browser, origin)
   const editor = first.panel.getByLabel('协作稿正文')
   await editor.fill(fixture.firstText)
   await first.panel.getByRole('button', { name: '保存协作稿' }).click()
@@ -133,11 +145,123 @@ async function verifyAuthor(browser, origin) {
   assert.equal(await editor.inputValue(), fixture.revisionText)
   await first.context.close()
 
-  const reopened = await signIn()
+  const reopened = await authorPage(browser, origin)
   await reopened.panel.getByText('第 2 版', { exact: true }).waitFor()
   assert.equal(await reopened.panel.getByLabel('协作稿正文').inputValue(), fixture.revisionText)
   assert.equal(await reopened.panel.getByLabel('创作来源').inputValue(), 'agent-assisted')
   await reopened.context.close()
   console.log('AUTHOR-01A browser: two real logins, initial save, author-confirmed revision, refresh and exact reread')
+}
+
+async function verifyAuthorReview(browser, origin) {
+  const author = await authorPage(browser, origin)
+  const { panel } = author
+  const editor = panel.getByLabel('协作稿正文')
+  assert.equal(await editor.inputValue(), fixture.firstText)
+  await panel.getByText('等待独立审读', { exact: true }).waitFor()
+  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).count(), 0)
+  const reviewPath = await panel.getByRole('link', { name: '独立审读入口' }).getAttribute('href')
+  assert.equal(reviewPath, fixture.reviewPath)
+
+  const reviewer = await signIn(browser, origin, fixture.reviewerPhone)
+  const reviewPanel = reviewer.page.getByRole('region', { name: '协作稿独立审读' })
+  const reviewApi = authorApi + '/independent-review'
+  const noteLabels = {
+    characters: '人物', causality: '因果', priorContext: '前情', suspense: '悬念',
+    language: '语言', readingInterest: '阅读意愿', revisionBasis: '修订依据',
+  }
+  async function review(content, notes) {
+    await readPanel(reviewer.page, origin, reviewPath, reviewApi)
+    await reviewPanel.getByText(content, { exact: true }).waitFor()
+    for (const [key, label] of Object.entries(noteLabels)) {
+      await reviewPanel.getByLabel(label, { exact: true }).fill(notes[key])
+    }
+    await reviewPanel.getByLabel('审读结论', { exact: true }).selectOption('passed')
+    await reviewPanel.getByRole('button', { name: '提交独立审读' }).click()
+    await reviewPanel.getByText('审读已提交', { exact: true }).waitFor()
+  }
+
+  await review(fixture.firstText, fixture.firstNotes)
+  const [reviewedA] = await Promise.all([
+    author.page.waitForResponse(response => new URL(response.url()).pathname === authorApi),
+    panel.getByRole('button', { name: '刷新审读' }).click(),
+  ])
+  const a = (await reviewedA.json()).data
+  await panel.getByText('独立审读通过', { exact: true }).waitFor()
+  await panel.getByText(fixture.firstNotes.revisionBasis, { exact: true }).waitFor()
+  await editor.fill(fixture.revisionText)
+  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).isDisabled(), true)
+  await panel.getByLabel('创作来源').selectOption('agent-assisted')
+  const [savedB] = await Promise.all([
+    author.page.waitForResponse(response => new URL(response.url()).pathname === authorApi + '/versions'),
+    panel.getByRole('button', { name: '保存修订' }).click(),
+  ])
+  const b = (await savedB.json()).data.version
+  await panel.getByText('第 2 版', { exact: true }).waitFor()
+  await panel.getByText('等待独立审读', { exact: true }).waitFor()
+  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).count(), 0)
+  const token = await author.page.evaluate(() => localStorage.getItem('musespace_token'))
+  for (const version of [a.version, b]) {
+    const refused = await author.page.request.post(origin + authorApi + '/adoptions', {
+      headers: { Authorization: 'Bearer ' + token },
+      data: {
+        grantId: version.grantId, versionId: version.id, contentSha256: version.contentSha256,
+        basisSha256: version.basisSha256, reviewId: a.review.id, requestId: randomUUID(),
+      },
+    })
+    assert.equal(refused.status(), 409, 'A is stale, and B is waiting for its own review')
+  }
+
+  await review(fixture.revisionText, fixture.revisedNotes)
+  await panel.getByRole('button', { name: '刷新审读' }).click()
+  await panel.getByText(fixture.revisedNotes.revisionBasis, { exact: true }).waitFor()
+  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).isEnabled(), true)
+  assert.equal(await reviewPanel.getByRole('button', { name: '采用此版本' }).count(), 0)
+  await reviewer.context.close()
+  await author.context.close()
+  console.log('AUTHOR-01B browser: separate reviewer logged in, reviewed A, revision B required its own review before adoption became available')
+}
+
+async function verifyAuthorAdoption(browser, origin) {
+  const { context, page, panel } = await authorPage(browser, origin)
+  await panel.getByText(fixture.revisedNotes.revisionBasis, { exact: true }).waitFor()
+  let requests = 0
+  let race
+  await page.route(origin + authorApi + '/adoptions', async route => {
+    requests++
+    const alternate = { ...route.request().postDataJSON(), requestId: randomUUID() }
+    race = Promise.all([route.fetch(), route.fetch(), route.fetch({ postData: alternate })])
+    await route.fulfill({ response: (await race)[0] })
+  })
+  await panel.getByRole('button', { name: '采用此版本' }).click()
+  const confirm = page.getByRole('button', { name: '确认采用', exact: true })
+  await confirm.waitFor()
+  assert.equal(requests, 0, 'opening confirmation must not submit')
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === authorApi + '/adoptions'),
+    confirm.click(),
+  ])
+  const [submission, duplicate, alternate] = await race
+  assert.equal(duplicate.status(), submission.status())
+  assert.deepEqual([submission.status(), alternate.status()].sort(), [200, 409])
+  if (submission.status() === 200) {
+    assert.deepEqual((await submission.json()).data.adoption, (await duplicate.json()).data.adoption)
+    await panel.getByText('协作稿已采用', { exact: true }).waitFor()
+  } else {
+    await panel.getByText('采用被拒绝，请核对当前版本、审读和授权。', { exact: true }).waitFor()
+  }
+  assert.equal(requests, 1)
+  await page.reload()
+  await panel.getByText('已采用第 2 版', { exact: true }).waitFor()
+  await context.close()
+
+  const reopened = await authorPage(browser, origin)
+  await reopened.panel.getByText('已采用第 2 版', { exact: true }).waitFor()
+  await reopened.panel.getByText(fixture.revisedNotes.revisionBasis, { exact: true }).waitFor()
+  assert.equal(await reopened.panel.getByLabel('协作稿正文').inputValue(), fixture.revisionText)
+  assert.equal(await reopened.panel.getByLabel('创作来源').inputValue(), 'agent-assisted')
+  assert.equal(await reopened.panel.getByRole('button', { name: '采用此版本' }).count(), 0)
+  await reopened.context.close()
+  console.log('AUTHOR-01B browser: explicit confirmation, concurrent same-key and different-key requests yield one decision, adopted B reloaded after new login')
 }
 verify().catch(error => { console.error(error); proxy.close(); proxy.closeAllConnections(); process.exitCode = 1 })
