@@ -45,7 +45,7 @@ async function verify() {
     const writes = []
     const lookups = []
     ctx.on('request', req => {
-      if (req.method() === 'POST') writes.push(req.url())
+      if (req.method() === 'POST' && new URL(req.url()).pathname.startsWith('/api/')) writes.push(req.url())
       else if (req.url().includes('/first-case-native-draft-v1/retry?')) lookups.push(req.url())
     })
     await page.goto(origin + fixture.path)
@@ -64,8 +64,7 @@ async function verify() {
       { headers: { Authorization: 'Bearer ' + fixture.token } })
     assert.equal(response.status(), 200)
     assert.match((await response.json()).data.draftText, /玛拉停在窗边/)
-    assert.equal(writes.length, 1)
-    assert.ok(writes[0].endsWith('/first-case-native-draft-v1/retry'))
+    assert.deepEqual(writes, [origin + '/api' + fixture.path + '/first-case-native-draft-v1/retry'])
     assert.ok(lookups.length && new Set(lookups).size === 1)
     console.log('browser: two tabs, one POST, exact request refresh and synthetic draft reread')
   } finally {
