@@ -229,17 +229,33 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SemanticJudgePriorExcluded=null);
     private sealed record PreparedRender(DraftPipelineContext Context,PreparedWriterEvidence Evidence);
     private static string Sha(string text)=>Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static bool MatchesPreparedPredecessors(ChapterContract contract, string previous)
+    {
+        if (contract.ChapterNumber is < 2 or > 8 || contract.SelectedPredecessors is not { Length: > 0 } pins ||
+            pins.Where((p,i) => p.Number != i + 1 || p.OutlineId != contract.OutlineId).Any() ||
+            contract.ContinuationSource is not { IsFinal: true } source || source.OutlineId != contract.OutlineId ||
+            source.Number != contract.ChapterNumber - 1 || string.IsNullOrWhiteSpace(previous) ||
+            !string.Equals(Sha(previous), source.TextHash, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (contract.CollaborationPredecessor is not { } collaboration)
+            return pins.Length == contract.ChapterNumber - 1 && source.ChapterId == pins[^1].ChapterId &&
+                source.TextHash == pins[^1].FinalSha256;
+        return contract.ChapterNumber == 3 && pins.Length == 1 && pins[0].TaskId != Guid.Empty &&
+            collaboration.OutlineId == contract.OutlineId && collaboration.ChapterId == source.ChapterId &&
+            collaboration.ChapterId != pins[0].ChapterId && collaboration.SelectionId != Guid.Empty &&
+            collaboration.VersionId != Guid.Empty && collaboration.ReviewId != Guid.Empty &&
+            collaboration.ChapterVersion > 0 && collaboration.Origin is ("author" or "agent-assisted") &&
+            collaboration.BasisSha256 is { Length: 64 } basis && basis.All(char.IsAsciiHexDigitLower) &&
+            collaboration.ContentSha256 == source.TextHash;
+    }
     private static async Task<PreparedRender> RenderPreparedWriterAsync(ChapterContract contract,TokenBudget budget,
         IPromptTemplateProvider provider,IPromptTemplateRenderer renderer,ITokenCounter counter,CancellationToken ct,string? previous=null)
     {
         var continuation=previous is not null;
-        if(continuation){
-            if(contract.ChapterNumber is <2 or >8||contract.SelectedPredecessors is not {Length:>0} pins||
-               pins.Length!=contract.ChapterNumber-1||pins.Where((p,i)=>p.Number!=i+1||p.OutlineId!=contract.OutlineId).Any()||
-               contract.ContinuationSource is not {IsFinal:true} source||source.ChapterId!=pins[^1].ChapterId||source.OutlineId!=contract.OutlineId||
-               source.Number!=contract.ChapterNumber-1||source.TextHash!=pins[^1].FinalSha256||
-               string.IsNullOrWhiteSpace(previous)||!string.Equals(Sha(previous),pins[^1].FinalSha256,StringComparison.OrdinalIgnoreCase))throw new LocalDotHoldException();
-        }else if(contract.ChapterNumber!=1||contract.SelectedPredecessors is not {Length:0}||contract.ContinuationSource is not null)throw new LocalDotHoldException();
+        if (continuation ? !MatchesPreparedPredecessors(contract, previous!) :
+            contract.ChapterNumber != 1 || contract.SelectedPredecessors is not { Length: 0 } ||
+            contract.ContinuationSource is not null || contract.CollaborationPredecessor is not null)
+            throw new LocalDotHoldException();
         if(contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy||
            contract.GenerationMode!=GenerationMode.Original||contract.IdentityPolicy is not {Version:2} identities||
            !ChapterIdentityPolicy.Valid(identities)||contract.ApprovedStyleRules is not {Length:3} styles||
@@ -290,10 +306,23 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         IPromptTemplateProvider provider,IPromptTemplateRenderer renderer,ITokenCounter counter,CancellationToken ct)
         => (await RenderPreparedWriterAsync(contract,TokenBudget.CreateDefault(),provider,renderer,counter,ct,previous)).Evidence;
 
+    public sealed record PreparedWriterInput(PreparedWriterEvidence Evidence, string SystemPrompt, string UserPrompt);
+
+    public static async Task<PreparedWriterInput> CompileMixedContinuationInputAsync(ChapterContract contract, string previous,
+        IPromptTemplateProvider provider, IPromptTemplateRenderer renderer, ITokenCounter counter, CancellationToken ct)
+    {
+        if (contract.CollaborationPredecessor is null)
+            throw new LocalDotHoldException();
+        var built = await RenderPreparedWriterAsync(contract, TokenBudget.CreateDefault(), provider, renderer, counter, ct, previous);
+        return new(built.Evidence with { CompilerVersion = "source-bound-mixed-continuation-writer-v1" },
+            built.Context.RenderedSystemPrompt!, built.Context.RenderedUserPrompt!);
+    }
+
     private async Task<bool> ExecuteSourceBoundAsync(DraftPipelineContext context,CancellationToken ct)
     {
         var contract=context.Contract!;
-        if(!LocalDotPhases.HasSession||context.TaskId is not Guid task||context.Trace is not { } trace||
+        if(contract.CollaborationPredecessor is not null||
+           !LocalDotPhases.HasSession||context.TaskId is not Guid task||context.Trace is not { } trace||
            context.CheckApprovedFirstChapterTargetAsync is null||!await context.CheckApprovedFirstChapterTargetAsync(ct)||
            !LocalIdentityPolicyPin.RoleWriterAllowed(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber,contract.ContinuitySourcePolicy)||
            !LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber)||

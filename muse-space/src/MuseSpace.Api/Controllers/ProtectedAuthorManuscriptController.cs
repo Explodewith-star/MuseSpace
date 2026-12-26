@@ -47,15 +47,15 @@ public sealed partial class ProtectedAuthorManuscriptController(
         Guid projectId, Guid chapterId, SaveVersion input, CancellationToken ct) =>
         Run(projectId, chapterId, false, scope => SaveVersionAsync(scope, input), ct);
 
-    private async Task<ActionResult<ApiResponse<Manuscript>>> Run(
+    private async Task<ActionResult<ApiResponse<T>>> Run<T>(
         Guid project, Guid chapter, bool reviewerAccess,
-        Func<Scope, Task<ActionResult<ApiResponse<Manuscript>>>> action, CancellationToken ct)
+        Func<Scope, Task<ActionResult<ApiResponse<T>>>> action, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         if (!ProtectedAuthorFixture.IsEnabled(configuration, host.EnvironmentName))
-            return NotFound(ApiResponse<Manuscript>.Fail("协作稿入口未开放。"));
+            return NotFound(ApiResponse<T>.Fail("协作稿入口未开放。"));
         if (!ProjectRequesterIdentity.TryRead(User, out var person) || person is not Guid actor)
-            return Unauthorized(ApiResponse<Manuscript>.Fail("需要已授权的个人账号。"));
+            return Unauthorized(ApiResponse<T>.Fail("需要已授权的个人账号。"));
 
         try
         {
@@ -73,7 +73,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
                         AND m.revoked_at IS NULL AND m.expires_at>clock_timestamp()
                     """, ("project", project), ("chapter", chapter), ("actor", actor));
                 if (await access.ExecuteScalarAsync(ct) is not Guid projectOwner)
-                    return NotFound(ApiResponse<Manuscript>.Fail("未找到获准审读的协作稿。"));
+                    return NotFound(ApiResponse<T>.Fail("未找到获准审读的协作稿。"));
                 owner = projectOwner;
             }
             await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -82,7 +82,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
             // The scope lookup under the project lock confirms ownership and the prepared original outline.
             var target = await NativeFirstCaseScope.ReadAsync(db, configuration, owner, project, chapter, ct);
             if (target is null || target.Chapter.Number != 2)
-                return NotFound(ApiResponse<Manuscript>.Fail("未找到受保护章节。"));
+                return NotFound(ApiResponse<T>.Fail("未找到受保护章节。"));
 
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 SELECT 1 FROM story_outlines WHERE "Id"={target.OutlineId} FOR SHARE
@@ -95,16 +95,16 @@ public sealed partial class ProtectedAuthorManuscriptController(
             if (grant is null ||
                 await StagedDerivedPublication.ReadRoleSelectionIdAsync(db, owner, project, target.OutlineId,
                     grant.PreviousChapter, ct) != grant.Selection)
-                return Held();
+                return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
             var scope = new Scope(chapter, owner, actor, grant, transaction, ct);
             if (reviewerAccess && !await ActiveReviewer(scope, actor))
-                return Held();
+                return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
             return await action(scope);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
             ex is PostgresException or LocalDotHoldException or JsonException or IOException)
         {
-            return Held();
+            return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
         }
     }
 

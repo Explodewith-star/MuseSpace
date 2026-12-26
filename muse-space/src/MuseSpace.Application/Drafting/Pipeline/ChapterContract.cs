@@ -66,6 +66,8 @@ public sealed record ChapterContract
     public ChapterContinuationSource? ContinuationSource { get; init; }
     // Null for legacy generation. An explicit empty array is the verified no-predecessor case.
     public SelectedPredecessorPin[]? SelectedPredecessors { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AdoptedCollaborationPin? CollaborationPredecessor { get; init; }
 }
 
 public sealed record ChapterContinuationSource(
@@ -73,3 +75,6 @@ public sealed record ChapterContinuationSource(
 
 public sealed record SelectedPredecessorPin(Guid ChapterId, Guid OutlineId, int Number, Guid TaskId,
     uint Version, string FinalSha256, string SummarySha256);
+
+public sealed record AdoptedCollaborationPin(Guid ChapterId, Guid OutlineId, Guid SelectionId, Guid VersionId,
+    Guid ReviewId, uint ChapterVersion, string Origin, string ContentSha256, string BasisSha256);

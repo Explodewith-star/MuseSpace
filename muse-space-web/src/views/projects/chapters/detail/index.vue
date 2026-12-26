@@ -19,6 +19,7 @@ import FirstCaseOriginalDraftTrial from './FirstCaseOriginalDraftTrial.vue'
 import ChapterIdentityPolicyPanel from './ChapterIdentityPolicyPanel.vue'
 import FirstCaseNativeDraftPanel from './FirstCaseNativeDraftPanel.vue'
 import ProtectedAuthorManuscriptPanel from './ProtectedAuthorManuscriptPanel.vue'
+import MixedContinuationPreviewPanel from './MixedContinuationPreviewPanel.vue'
 import { validNativePage, type NativePage } from '@/api/first-case-native-draft-contract'
 import { originalDraftTrialEnabled } from '@/api/first-case-original-draft'
 import { chapterOneStatusEnabled } from '@/api/first-case-ch1-material-status'
@@ -313,6 +314,11 @@ const validationLabels: Record<string, string> = {
       <FirstCaseOriginalDraftTrial v-else-if="originalTrialEnabled && !rolePrototype" :read-clues="readFirstCaseStatusClues" />
       <ProtectedAuthorManuscriptPanel
         v-if="firstCaseNative && statusAuth.user?.id && chapter.number === 2"
+        :key="`${statusAuth.user.id}/${chapter.storyProjectId}/${chapter.id}`"
+        :project-id="chapter.storyProjectId" :chapter-id="chapter.id"
+      />
+      <MixedContinuationPreviewPanel
+        v-if="firstCaseNative && statusAuth.user?.id && chapter.number === 3"
         :key="`${statusAuth.user.id}/${chapter.storyProjectId}/${chapter.id}`"
         :project-id="chapter.storyProjectId" :chapter-id="chapter.id"
       />

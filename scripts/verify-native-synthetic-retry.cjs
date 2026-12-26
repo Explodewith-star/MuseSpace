@@ -39,6 +39,7 @@ async function verify() {
     if (fixture.authorManuscript) {
       if (fixture.authorStage === 'review') await verifyAuthorReview(browser, origin)
       else if (fixture.authorStage === 'adopt') await verifyAuthorAdoption(browser, origin)
+      else if (fixture.authorStage === 'mixed') await verifyMixedPreflight(browser, origin)
       else await verifyAuthor(browser, origin)
       return
     }
@@ -126,6 +127,28 @@ async function authorPage(browser, origin) {
   const { context, page } = await signIn(browser, origin, fixture.phone)
   await readPanel(page, origin, fixture.path, authorApi)
   return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
+}
+
+async function verifyMixedPreflight(browser, origin) {
+  const { context, page } = await signIn(browser, origin, fixture.phone)
+  const api = '/api' + fixture.thirdPath + '/prepared-continuation-materials-v1/mixed-preview'
+  const [response] = await Promise.all([
+    page.waitForResponse(result => new URL(result.url()).pathname === api),
+    page.goto(origin + fixture.thirdPath),
+  ])
+  assert.equal(response.status(), 200)
+  const preview = (await response.json()).data
+  assert.equal(preview.native.source, 'native')
+  assert.equal(preview.native.selectionId, fixture.nativeSelection)
+  assert.equal(preview.collaboration.source, 'author-collaboration')
+  assert.equal(preview.collaboration.pin.selectionId, fixture.collaborationSelection)
+  assert.equal(preview.collaboration.pin.versionId, fixture.selectedVersion)
+  assert.equal(preview.dispatchAuthorized, false)
+  const section = page.getByRole('region', { name: '第三章承接预检' })
+  await section.getByText('前稿与写手输入已核验。', { exact: true }).waitFor()
+  await section.getByText('第二章 · 作者已采用的协作稿', { exact: true }).waitFor()
+  await context.close()
+  console.log('AUTHOR-01C browser: real third chapter preflight and exact Native/collaboration selection IDs')
 }
 
 async function verifyAuthor(browser, origin) {

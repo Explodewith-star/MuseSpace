@@ -842,7 +842,99 @@ def exercise_author_browser(f, author_base, role="save", **fields):
     assert result.returncode == 0
 
 
-def check_author_review(f, author_base, author_env, author, grant, first, shared_facts):
+@contextlib.contextmanager
+def mixed_continuation(f, dll, author_env, version, review):
+    third, title, goal, plan = uid(), "门后的光", "探明光线从何而来", "沿台阶观察光线，先确认方向再靠近。"
+    f.sql(f"""INSERT INTO chapters ("Id","StoryProjectId","StoryOutlineId","Number","Title","Goal","Summary","Status")
+              VALUES ('{third}','{f.project}','{f.outline}',3,'{title}','{goal}','{plan}',0)""")
+    chapter_version = int(f.sql(f"""SELECT xmin::text FROM chapters WHERE "Id"='{third}'"""))
+    approval = dict(projectId=f.project, chapterId=third, chapterVersion=chapter_version,
+                    previousChapterId=f.chapter, versionId=version["id"], reviewId=review["id"],
+                    titleSha256=sha(title), goalSha256=sha(goal), planSha256=sha(plan),
+                    styleRules=["动作清楚。", "保留悬念。", "句子简洁。"], expiresUtc=f.expiry)
+    base = f"http://127.0.0.1:{port()}"
+    environment = dict(author_env, ASPNETCORE_URLS=base, PreparedContinuationMaterials__Enabled="true",
+                       ProtectedAuthorManuscript__SyntheticMixedApproval=json.dumps(approval, ensure_ascii=False))
+    page = f"/projects/{f.project}/chapters/{third}"
+    preview = "/api" + page + "/prepared-continuation-materials-v1/mixed-preview"
+    with f.host(dll, environment=environment, label="mixed-continuation"):
+        assert http(preview, f.token, base=author_env["ASPNETCORE_URLS"])[0] == 404
+        assert http(preview, f.token, base=base)[0] == 409
+        assert http(preview + "/capture", f.token, base=base)[0] == 409
+        assert http(preview.replace("/mixed-preview", "/preview"), f.token, base=base)[0] in (404, 409)
+        yield base, page, preview, approval
+
+
+def check_mixed_writer(f, dll, author_env, route, author, previous_a, first, reviewer_token, shared_facts):
+    base, page, path, approval = route
+    version_a = previous_a["version"]
+    current = author()[1]
+    adopted, version, review = current["adoption"], current["version"], current["review"]
+    assert adopted["versionId"] == approval["versionId"] == version["id"]
+    third_snapshot = f.sql(f"""SELECT xmin::text,to_jsonb(c)::text FROM chapters c WHERE "Id"='{approval["chapterId"]}'""")
+    protected_before = f.blocked_snapshot(), v5_retained(f, first), shared_facts()
+    jobs = f.sql("SELECT count(*) FROM hangfire.job")
+    adopted_snapshot = f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a")
+    preview = data_of(path, f.token, base=base)
+    assert not preview["dispatchAuthorized"] and not preview["captured"]
+    native, collab = preview["native"], preview["collaboration"]
+    native_selection = f.sql(f"""SELECT previous_selection_id FROM ms_author_collaboration_grants WHERE id='{adopted["grantId"]}'""")
+    native_request = f.sql(f"""SELECT "RequestId" FROM background_tasks WHERE "Id"='{first}'""")
+    assert native["source"] == "native" and native["chapterId"] == native["taskId"] == first
+    assert native["selectionId"] == native_selection and native["requestId"] == native_request
+    assert collab["source"] == "author-collaboration" and collab["pin"]["chapterId"] == f.chapter
+    assert collab["pin"]["selectionId"] == adopted["id"] and collab["pin"]["reviewId"] == review["id"]
+    assert collab["pin"]["versionId"] == version["id"] and collab["pin"]["origin"] == version["origin"]
+    assert collab["pin"]["contentSha256"] == version["contentSha256"] and "taskId" not in collab["pin"]
+    assert http(path, reviewer_token, base=base)[0] in (403, 404)
+
+    wrong_review_base = f"http://127.0.0.1:{port()}"
+    environment = dict(author_env, ASPNETCORE_URLS=wrong_review_base,
+                       ProtectedAuthorManuscript__SyntheticMixedApproval=json.dumps(
+                           dict(approval, reviewId=previous_a["review"]["id"]), ensure_ascii=False))
+    with f.host(dll, environment=environment, label="mixed-wrong-review"):
+        assert http(path, f.token, base=wrong_review_base)[0] == 409
+
+    request = dict(selectionId=adopted["id"], chapterVersion=preview["chapterVersion"],
+                   offerSha256=preview["writerPreflight"]["offerPayloadSha256"])
+    capture = path + "/capture"
+    assert http(capture, f.token, dict(request, selectionId=version_a["id"]), base=base)[0] == 409
+    assert http(capture, f.token, dict(request, chapterVersion=request["chapterVersion"] + 1), base=base)[0] == 409
+    assert http(capture, f.token, dict(request, offerSha256="0" * 64), base=base)[0] == 409
+    source = f.sql(f"SELECT source_ids[1] FROM ms_author_collaboration_grants WHERE id='{adopted["grantId"]}'")
+    f.sql(f"INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source}')")
+    assert http(path, f.token, base=base)[0] == 409 and http(capture, f.token, request, base=base)[0] == 409
+    f.sql(f"DELETE FROM ms_continuation_deactivations WHERE source_id='{source}'")
+    assert http(capture, f.token, base=base)[0] == 404
+    print("AUTHOR-01C controls: unadopted, legacy lane, wrong review, source withdrawal, wrong selection/version/digest rejected; zero captures", flush=True)
+
+    exercise_author_browser(f, base, "mixed", thirdPath=page, nativeSelection=native_selection,
+                            collaborationSelection=adopted["id"], selectedVersion=version["id"])
+    assert data_of(capture, f.token, request, base=base)["captured"]
+    assert data_of(path, f.token, base=base)["captured"]
+    recorded = data_of(capture, f.token, base=base)
+    system, user = recorded["systemPrompt"], recorded["userPrompt"]
+    assert recorded["selectionId"] == adopted["id"]
+    assert sha(system + "\0" + user) == recorded["offerSha256"] == request["offerSha256"]
+    assert sha(version["content"]) == preview["writerPreflight"]["selectedPriorSha256"]
+    assert user.count(version["content"]) == 1 and version["content"] not in system
+    assert all(text not in system + user for text in (version_a["content"], SECOND_LINE, *UNSELECTED))
+    assert http(capture, f.token, request, base=base)[0] == 409
+    assert data_of(capture, f.token, base=base) == recorded
+    assert f.sql(f"""SELECT count(*) FROM background_tasks WHERE "ChapterId"='{approval["chapterId"]}'""") == "0"
+    assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
+    assert f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a") == adopted_snapshot
+    assert f.sql(f"""SELECT xmin::text,to_jsonb(c)::text FROM chapters c WHERE "Id"='{approval["chapterId"]}'""") == third_snapshot
+    assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == protected_before
+    print("AUTHOR-01C capture: one fake writer input, selected B exactly once; A, unselected variants and late HOLD reply absent; native task and author choice IDs distinct", flush=True)
+    print("AUTHOR-01C snapshots: original task/HOLD, fees, approval, first final, author choice and Ch3 plan unchanged; zero Ch3 tasks or generation receipts", flush=True)
+
+    f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{approval["chapterId"]}'""")
+    assert http(path, f.token, base=base)[0] == 409
+    assert http(capture, f.token, request, base=base)[0] == 409
+
+
+def check_author_review(f, dll, author_base, author_env, author, grant, first, shared_facts):
     reviewer, participant = uid(), uid()
     reviewer_phone, participant_phone = (str(secrets.randbelow(10**11)).zfill(11) for _ in range(2))
     f.sql(f"""INSERT INTO users ("Id","PhoneNumber","Role","CreatedAt") VALUES
@@ -938,7 +1030,9 @@ def check_author_review(f, author_base, author_env, author, grant, first, shared
     assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
     print("AUTHOR-01B API: self/participant review, foreign author action, wrong digest/review/version, expiry, revocation, source and predecessor changes blocked; no changes to facts or held history", flush=True)
 
-    exercise_author_browser(f, author_base, "adopt", **browser)
+    with mixed_continuation(f, dll, author_env, version_b, review_b) as mixed:
+        exercise_author_browser(f, author_base, "adopt", **browser)
+        check_mixed_writer(f, dll, author_env, mixed, author, a, first, reviewer_token, shared_facts)
     selected = author()[1]
     choice = selected["adoption"]
     assert choice["versionId"] == version_b["id"] and choice["reviewId"] == review_b["id"]
@@ -1100,7 +1194,7 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                 chapter_page = data_of(f.chapter_api, f.token, base=author_base)
                 assert chapter_page["draftText"] is None and chapter_page["finalText"] is None
                 assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "4"
-                check_author_review(f, author_base, author_env, author, fresh, first, shared_facts)
+                check_author_review(f, dll, author_base, author_env, author, fresh, first, shared_facts)
                 f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{f.chapter}'""")
                 assert author()[0] == 409 and author("/versions", current)[0] == 409
                 assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "5"

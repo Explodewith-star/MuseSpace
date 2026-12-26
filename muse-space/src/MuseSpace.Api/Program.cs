@@ -95,7 +95,10 @@ try
         builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
     }
     if (ProtectedAuthorFixture.IsEnabled(builder.Configuration, builder.Environment.EnvironmentName))
+    {
         builder.Services.ConfigureHttpClientDefaults(x => x.AddHttpMessageHandler(() => new PrivateNoUpstreamTransport()));
+        builder.Services.AddSingleton<SyntheticContinuationWriter>();
+    }
 
     builder.Host.UseSerilog((context, services, configuration) => configuration
         .ReadFrom.Configuration(context.Configuration)
