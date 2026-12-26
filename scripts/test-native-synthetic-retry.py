@@ -191,7 +191,7 @@ class Fixture:
         self.fee_path = self.approval / "fee"
         phase.write(self.fee_path, dict(authorizationId=uid(), retryApprovalSha256=self.grant_sha, ownerId=self.owner,
                     taskId=self.retry, requestId=self.request, expiresUtc=expiry,
-                    priorOccupiedUnits=1, newUnits=3, totalUnits=4))
+                    priorOccupiedUnits=1, writerUnits=1, totalUnits=2))
         secret = secrets.token_hex(32)
         self.token = jwt(self.owner, secret)
         self.body = dict(runId=self.batch, requestId=self.request, taskId=self.retry,
@@ -201,6 +201,8 @@ class Fixture:
         self.path = self.chapter_api + "/first-case-native-draft-v1/retry"
         self.env = dict(ENV, ASPNETCORE_ENVIRONMENT="DotCloudPrivate", DOTNET_ENVIRONMENT="DotCloudPrivate",
                         ASPNETCORE_URLS=BASE, ConnectionStrings__DefaultConnection=connection,
+                        Serilog__Using__0="Serilog.Sinks.Console", Serilog__WriteTo__0__Name="Console",
+                        Serilog__MinimumLevel__Default="Information",
                         Auth__JwtSecret=secret, FirstCaseNativeDraft__Enabled="true", DotCloud__WriterDatabaseRole=ROLE,
                         DotCloud__WriterDatabaseName=DB,
                         Data__BasePath=str(self.root / "data"), MUSESPACE_LOCAL_DOT_MODE="isolated-ordinary-v1",
@@ -244,6 +246,8 @@ class Fixture:
                 wait(ready)
                 yield
             except BaseException:
+                print(self.sql(f"""SELECT "Status","FailureCode","Stage" FROM background_tasks WHERE "Id"='{self.retry}'"""),
+                      file=sys.stderr)
                 if log.exists():
                     # The fixture uses no real credentials or manuscripts. Keep only diagnostic messages.
                     lines = log.read_text(errors="replace").splitlines()
@@ -285,7 +289,7 @@ class Fixture:
         phase.write(order, {**grant, "decision": "approved-local-dot-settle", "replySha256": sha(body),
                             "projectionSha256": claim["projectionSha256"]})
         if corrupt:
-            phase.write(Path(str(prefix) + ".reply.json"), {"binding": {**binding, "request": self.original},
+            phase.write(Path(str(prefix) + ".reply.json"), {"binding": {**binding, "request": self.original, "ticket": uid()},
                        "claimId": claim["claimId"], "text": body.decode(), "resultSha256": sha(body)})
         else:
             run(*cli, "settle", "--order", str(order), "--reply", str(reply))
@@ -352,7 +356,7 @@ def run_cases(root, dll, execute, connection):
                     browser.wait(timeout=8)
                 print((good.root / "browser.log").read_text()[-2500:])
     for case in ("sealInterrupted", "taskInterrupted", "ackInterrupted", "receiptInterrupted", "consumeInterrupted",
-                 "wrongReply", "feeRevoked", "conflictingOriginal", "versionChanged"):
+                 "wrongReply", "feeRevoked", "conflictingOriginal", "versionChanged", "retainedDraft", "ownerRevoked"):
         f = Fixture(root, execute, connection, case)
         if case == "conflictingOriginal":
             execute(f"""INSERT INTO chapter_draft_traces ("TaskId","Payload") VALUES
@@ -365,6 +369,11 @@ def run_cases(root, dll, execute, connection):
                 f.fee_path.unlink()
             if case == "versionChanged":
                 execute(f"""UPDATE chapters SET "Goal"='版本变化' WHERE "Id"='{f.chapter}'""")
+            if case == "retainedDraft":
+                execute(f"""UPDATE chapters SET "DraftText"='原稿', "LastDraftTaskId"='{f.chapter}'
+                             WHERE "Id"='{f.chapter}'""")
+            if case == "ownerRevoked":
+                execute(f"""UPDATE story_projects SET "UserId"=NULL WHERE "Id"='{f.project}'""")
             if case in ("wrongReply", "ackInterrupted", "receiptInterrupted", "consumeInterrupted"):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=6) as workers:
                     replies = list(workers.map(lambda i: f.post() if i % 2 == 0 else
@@ -383,8 +392,13 @@ def run_cases(root, dll, execute, connection):
                 wait(lambda: f.get()[1] and f.get()[1]["state"] == "held")
                 f.evidence(0)
                 assert http(f.chapter_api, f.token)[1]["draftText"] is None
+                if case == "consumeInterrupted":
+                    trace = f.sql(f"""SELECT "Payload"::jsonb ->> 'originalWriterReply'
+                                     FROM chapter_draft_traces WHERE "TaskId"='{f.retry}'""")
+                    assert json.loads(trace)["scene_text"] == BODY
             else:
-                assert f.post()[0] == 409 and f.count_new() == 0
+                expected = (403, 404) if case == "ownerRevoked" else (409,)
+                assert f.post()[0] in expected and f.count_new() == 0
                 assert not list(f.files.glob("*.synthetic-retry-reserved.json"))
                 assert f.old_snapshot() == f.before
             print(f"protected case {case} passed", flush=True)
@@ -393,6 +407,11 @@ def run_cases(root, dll, execute, connection):
                 assert f.get()[1]["state"] == "held" and f.post()[0] == 409 and f.count_new() == 0
                 assert f.old_snapshot() == f.before
                 print("restart after seal: exact hold, no enqueue", flush=True)
+        if case in ("ackInterrupted", "consumeInterrupted"):
+            with f.host(dll):
+                assert f.get()[1]["state"] == "held" and f.post()[0] == 202 and f.count_new() == 1
+                f.evidence(0)
+                print("restart after uncertain dispatch: retained exact task, no new offer", flush=True)
 
 
 def main():

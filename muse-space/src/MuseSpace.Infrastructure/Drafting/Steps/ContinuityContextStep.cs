@@ -75,7 +75,7 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
         {
             var local = LocalDotPhases.ReadScope() ?? throw new LocalDotHoldException();
             var manifest = NativeFirstCaseApproval.ReadConfigured(local);
-            if (!LocalDotPhases.HasSession || context.TaskId != manifest.Value.TaskId || !manifest.MatchesSealedAdmission())
+            if (!LocalDotPhases.HasSession || context.TaskId != manifest.ActiveBinding.TaskId || !manifest.MatchesSealedAdmission())
                 throw new LocalDotHoldException();
             var pin = manifest.Value.Prior;
             var prior = pin.Length == 0 ? [] : (await _chapterRepo.GetByOutlineAsync(contract.ProjectId, contract.OutlineId, ct))
@@ -92,7 +92,7 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
                 sources.Add(new(p.Id,p.StoryOutlineId,p.Number,x.TaskId,p.Version,
                     ChapterStoryText.Fingerprint(p.FinalText),ChapterStoryText.Fingerprint(p.DraftSummary)));
             }
-            DotLocalProofLedger.PinSources(local,manifest.Value.TaskId,sources.ToArray());
+            DotLocalProofLedger.PinSources(local,manifest.ActiveBinding.TaskId,sources.ToArray());
             context.Contract = contract with { SelectedPredecessors = sources.ToArray() };
             if (prior.LastOrDefault() is { } last)
             {

@@ -29,7 +29,7 @@ public sealed partial class NativeFirstCaseApproval
 
     private sealed record RetryFee([property: JsonRequired] Guid AuthorizationId, [property: JsonRequired] string RetryApprovalSha256,
         [property: JsonRequired] Guid OwnerId, [property: JsonRequired] Guid TaskId, [property: JsonRequired] Guid RequestId, [property: JsonRequired] DateTimeOffset ExpiresUtc,
-        [property: JsonRequired] int PriorOccupiedUnits, [property: JsonRequired] int NewUnits, [property: JsonRequired] int TotalUnits);
+        [property: JsonRequired] int PriorOccupiedUnits, [property: JsonRequired] int WriterUnits, [property: JsonRequired] int TotalUnits);
 
     private sealed record RetrySeal(Admission Attempt, Guid OriginalTask, Guid OriginalRequest, string OriginalApproval,
         Guid FeeAuthorization, string FeeSha256);
@@ -81,8 +81,8 @@ public sealed partial class NativeFirstCaseApproval
             retry.CumulativePhaseLimit >= retry.PhaseLimit && retry.CumulativePhaseLimit <= Value.MaxRunPhaseCalls &&
             fee.AuthorizationId != Guid.Empty && fee.RetryApprovalSha256 == approvalSha && fee.OwnerId == Value.OwnerId &&
             fee.TaskId == retry.TaskId && fee.RequestId == retry.RequestId && fee.ExpiresUtc == retry.ExpiresUtc &&
-            fee.NewUnits == retry.PhaseLimit && fee.PriorOccupiedUnits is >= 0 and <= 55 &&
-            fee.TotalUnits >= fee.PriorOccupiedUnits + fee.NewUnits && fee.TotalUnits <= 55);
+            fee.WriterUnits == 1 && fee.PriorOccupiedUnits >= Value.Prior.Length && fee.PriorOccupiedUnits <= 55 &&
+            fee.TotalUnits >= fee.PriorOccupiedUnits + fee.WriterUnits && fee.TotalUnits <= 55);
         (_retry, _retrySha, _fee, _feeSha) = (retry, approvalSha, fee, feeSha);
     }
 
@@ -121,7 +121,7 @@ public sealed partial class NativeFirstCaseApproval
             Directory.EnumerateFileSystemEntries(LocalDotPhases.ReadScope()!.Mailbox, prefix + "*").Any()) return null;
         VerifyBudgetPrefix(0);
         var prior = Directory.EnumerateFiles(root, "native-phase-*.slot").Count();
-        if (_fee!.PriorOccupiedUnits < prior || prior + _retry.PhaseLimit > _retry.CumulativePhaseLimit)
+        if (prior + _retry.PhaseLimit > _retry.CumulativePhaseLimit)
             return null;
         return await VerifyAsync(db, false, ct);
     }
@@ -148,8 +148,8 @@ public sealed partial class NativeFirstCaseApproval
         Need(index >= 0 && index < approval.PhaseBudget);
         VerifyBudgetPrefix(0);
         var prior = Directory.EnumerateFiles(root, "native-phase-*.slot").Count();
-        Need(prior + index + 1 <= approval.MaxRunPhaseCalls && _fee!.PriorOccupiedUnits >= prior &&
-            _fee.PriorOccupiedUnits + index + 1 <= _fee.TotalUnits && index + 1 <= _fee.NewUnits);
+        Need(prior + index + 1 <= approval.MaxRunPhaseCalls &&
+            _fee!.PriorOccupiedUnits + _fee.WriterUnits <= _fee.TotalUnits);
         var allowed = sequence.Take(index).Select(p => RetryPhase(root, p)).ToHashSet(StringComparer.Ordinal);
         Need(Directory.EnumerateFiles(root, "*.synthetic-retry-reserved.json").ToHashSet(StringComparer.Ordinal).SetEquals(allowed));
         var tickets = new HashSet<Guid> { ticket };
@@ -161,7 +161,7 @@ public sealed partial class NativeFirstCaseApproval
             ValidateConsumption(root, approval with { RoleProtocol = true }, row!, 1);
         }
         if (ContinuationBound && index == 0) Need(MatchesContinuationWriterOffer(promptHash));
-        // This immutable reservation is also the one-unit synthetic meter record. No refund or reissue.
+        // Only the writer reservation is a synthetic charge. Review reservations use phase capacity.
         LocalDotPhases.Publish(RetryPhase(root, phase), JsonSerializer.SerializeToUtf8Bytes(
             new Reservation(approval.RunId, task, phase, ticket, approval.ApprovalSha256, promptHash), Wire));
     }
