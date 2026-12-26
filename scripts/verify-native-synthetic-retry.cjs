@@ -63,7 +63,19 @@ async function verify() {
     const response = await page.request.get(origin + '/api' + fixture.path,
       { headers: { Authorization: 'Bearer ' + fixture.token } })
     assert.equal(response.status(), 200)
-    assert.match((await response.json()).data.draftText, /玛拉停在窗边/)
+    const chapter = (await response.json()).data
+    if (fixture.expectedDraft) {
+      assert.equal(chapter.draftText, fixture.expectedDraft)
+      const expectedLookup = origin + '/api' + fixture.path + '/first-case-native-draft-v1/retry?requestId=' + fixture.requestId
+      assert.ok(lookups.includes(expectedLookup))
+      const exact = await page.request.get(expectedLookup, { headers: { Authorization: 'Bearer ' + fixture.token } })
+      const status = (await exact.json()).data
+      assert.equal(status.requestId, fixture.requestId)
+      assert.equal(status.state, 'draftSaved')
+      assert.equal(status.taskId, chapter.lastDraftTaskId)
+    } else {
+      assert.match(chapter.draftText, /玛拉停在窗边/)
+    }
     assert.deepEqual(writes, [origin + '/api' + fixture.path + '/first-case-native-draft-v1/retry'])
     assert.ok(lookups.length && new Set(lookups).size === 1)
     console.log('browser: two tabs, one POST, exact request refresh and synthetic draft reread')

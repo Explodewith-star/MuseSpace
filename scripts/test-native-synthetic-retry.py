@@ -24,6 +24,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 DB = "muse_retry03b_fixture"
 ROLE = "muse_retry03b_writer"
+ADOPTER = "muse_retry03b_adopter"
+PLACER = "muse_retry03b_placer"
 BODY = "灯灭了。玛拉停在窗边，看着一点新雪慢慢落在窗台上。"
 SUMMARY = "玛拉在窗边看雪。"
 POLICY = '{"version":1,"characters":[],"requiredActions":[],"deferredOrOptionalActions":[]}'
@@ -86,9 +88,9 @@ def jwt(owner, key):
     return (head + b"." + b64(hmac.digest(key.encode(), head, "sha256"))).decode()
 
 
-def http(path, token, data=None):
+def http(path, token, data=None, method=None):
     req = urllib.request.Request(BASE + path, None if data is None else json.dumps(data).encode(),
-                                 {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                                 {"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method=method)
     try:
         with opener.open(req, timeout=5) as response:
             return response.status, json.load(response).get("data")
@@ -124,16 +126,25 @@ def private_db(sandbox):
         execute(run(*dump, "--data-only", "-t", 'public."__EFMigrationsHistory"', "-t",
                     "public.schema_migrations", "-t", "hangfire.schema").decode())
         execute(f"""CREATE ROLE {ROLE} LOGIN PASSWORD '{password}';
+            CREATE ROLE {ADOPTER} LOGIN PASSWORD '{password}';
+            CREATE ROLE {PLACER} LOGIN PASSWORD '{password}';
+            REVOKE TEMPORARY ON DATABASE {DB} FROM PUBLIC;
             GRANT USAGE ON SCHEMA public,hangfire,memory TO {ROLE};
             GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public,hangfire,memory TO {ROLE};
-            GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public,hangfire,memory TO {ROLE};""")
+            GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public,hangfire,memory TO {ROLE};
+            GRANT USAGE ON SCHEMA public,hangfire,memory TO {ADOPTER},{PLACER};
+            GRANT SELECT ON ALL TABLES IN SCHEMA public,hangfire,memory TO {ADOPTER},{PLACER};
+            GRANT UPDATE ON chapters,chapter_draft_traces TO {ADOPTER};
+            GRANT INSERT ON chapter_events,canon_facts,plot_threads TO {ADOPTER};
+            GRANT INSERT ("Id","StoryProjectId","StoryOutlineId","Number","Title","Goal","Summary","Status",
+                    "KeyCharacterIds","MustIncludePoints","IdentityPolicyJson","IdentityPolicyStale") ON chapters TO {PLACER};""")
         yield execute, f"Host=127.0.0.1;Port={pg_port};Database={DB};Username={ROLE};Password={password}"
     finally:
         run("docker", "stop", "-t", "3", container)
 
 
 class Fixture:
-    def __init__(self, root, execute, connection, mode):
+    def __init__(self, root, execute, connection, mode, role_policy=None):
         self.sql = execute
         self.connection = connection
         self.root = root / mode
@@ -146,7 +157,7 @@ class Fixture:
         self.owner, project, chapter, self.original, self.retry, self.request, self.batch = [uid() for _ in range(7)]
         self.project, self.chapter = project, chapter
         self.original_task = chapter
-        branch, outline = stable("branch", project), stable("outline", project)
+        branch, outline = self.branch, self.outline = stable("branch", project), stable("outline", project)
         phone = str(secrets.randbelow(10**11)).zfill(11)
         execute(f"""INSERT INTO users ("Id","PhoneNumber","Role","CreatedAt") VALUES ('{self.owner}','{phone}','User',now());
           INSERT INTO story_projects ("Id","UserId","Name","OutlineType","CreatedAt","UpdatedAt")
@@ -156,49 +167,26 @@ class Fixture:
           INSERT INTO story_outlines ("Id","StoryProjectId","ChainId","ChainIndex","Name","Mode","DivergencePolicy","IsDefault","CreatedAt","UpdatedAt")
             VALUES ('{outline}','{project}','{branch}',1,'合成大纲',0,0,true,now(),now());
           INSERT INTO chapters ("Id","StoryProjectId","StoryOutlineId","Number","Status","Title","Goal","Summary","IdentityPolicyJson")
-            VALUES ('{chapter}','{project}','{outline}',1,0,'窗边','写玛拉看雪','玛拉在窗边看雪。','{POLICY}');""")
-        ticks = int(execute(f"""SELECT 621355968000000000+(extract(epoch FROM "UpdatedAt")*10000000)::bigint
+            VALUES ('{chapter}','{project}','{outline}',1,0,'窗边','写玛拉看雪','玛拉在窗边看雪。','{role_policy or POLICY}');""")
+        ticks = self.outline_ticks = int(execute(f"""SELECT 621355968000000000+(extract(epoch FROM "UpdatedAt")*10000000)::bigint
                                   FROM story_outlines WHERE "Id"='{outline}'"""))
         self.version = int(execute(f"""SELECT xmin::text FROM chapters WHERE "Id"='{chapter}'"""))
-        execute(f"""INSERT INTO background_tasks ("Id","TaskType","Status","Progress","Title","CreatedAt","UpdatedAt","FinishedAt",
-         "StoryProjectId","ChapterId","UserId","Provider","RequestId","ChapterVersion","FailureCode")
-           VALUES ('{chapter}',2,3,0,'合成旧单未发',now()-interval '30 minutes',now(),now(),'{project}','{chapter}',
-                   '{self.owner}','DotCloud','{self.original}',{self.version},'QUEUE_TIMEOUT');""")
-        expiry = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        m = dict(contractVersion=2, runId=self.batch, ownerId=self.owner, projectId=project, branchId=branch,
-                 outlineId=outline, chapterId=chapter, chapterNumber=1, chapterVersion=self.version,
+        if role_policy is None:
+            self.seed_failed_task()
+        expiry = self.expiry = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        m = dict(contractVersion=2 if role_policy is None else 3, runId=self.batch, ownerId=self.owner, projectId=project,
+                 branchId=branch, outlineId=outline, chapterId=chapter, chapterNumber=1, chapterVersion=self.version,
                  requestId=self.original, taskId=chapter, maxRunPhaseCalls=6, phaseBudget=6, expiresUtc=expiry,
                  outlineVersionUtcTicks=ticks, goalSha256=sha("写玛拉看雪"), planSummarySha256=sha(SUMMARY),
-                 titleSha256=sha("窗边"), identityPolicySha256=sha(POLICY), prior=[])
+                 titleSha256=sha("窗边"), identityPolicySha256=sha(role_policy or POLICY), prior=[])
         original_path = self.approval / "original"
         phase.write(original_path, m)
         original_sha = sha(original_path.read_bytes())
-        admitted = {k: m[k] for k in ("runId", "requestId", "taskId", "ownerId", "projectId", "branchId",
-                                      "outlineId", "chapterId", "chapterNumber", "chapterVersion",
-                                      "phaseBudget", "maxRunPhaseCalls")}
-        admitted["approvalSha256"] = original_sha
-        self.old_files = [self.files / (chapter + ".native-admission.json"), self.files / "native-chapter-1.slot"]
-        for path in self.old_files:
-            phase.write(path, admitted)
-        run_pin = dict(run=self.batch, owner=self.owner, project=project, branch=branch, outline=outline,
-                       max=6, root=str(self.files))
-        phase.write(self.files / "native-run.json", run_pin)
-        grant_path = self.grant_path = self.approval / "retry"
-        phase.write(grant_path, dict(taskId=self.retry, requestId=self.request, originalTaskId=chapter,
-                    originalRequestId=self.original, originalApprovalSha256=original_sha, chapterVersion=self.version,
-                    expiresUtc=expiry, phaseLimit=3, cumulativePhaseLimit=6))
-        self.grant_sha = sha(grant_path.read_bytes())
-        self.fee_path = self.approval / "fee"
-        phase.write(self.fee_path, dict(authorizationId=uid(), retryApprovalSha256=self.grant_sha, ownerId=self.owner,
-                    taskId=self.retry, requestId=self.request, expiresUtc=expiry,
-                    priorOccupiedUnits=1, writerUnits=1, totalUnits=2))
         secret = secrets.token_hex(32)
         self.token = jwt(self.owner, secret)
-        self.body = dict(runId=self.batch, requestId=self.request, taskId=self.retry,
-                         approvedChapterVersion=self.version, approvalSha256=self.grant_sha)
         self.page = f"/projects/{project}/chapters/{chapter}"
         self.chapter_api = "/api" + self.page
-        self.path = self.chapter_api + "/first-case-native-draft-v1/retry"
+        self.path = self.chapter_api + "/first-case-native-draft-v1"
         self.env = dict(ENV, ASPNETCORE_ENVIRONMENT="DotCloudPrivate", DOTNET_ENVIRONMENT="DotCloudPrivate",
                         ASPNETCORE_URLS=BASE, ConnectionStrings__DefaultConnection=connection,
                         Serilog__Using__0="Serilog.Sinks.Console", Serilog__WriteTo__0__Name="Console",
@@ -212,12 +200,57 @@ class Fixture:
                         MUSESPACE_LOCAL_DOT_EXPIRES_UTC=expiry, MUSESPACE_LOCAL_DOT_MAILBOX=str(self.mail),
                         MUSESPACE_LOCAL_DOT_FIRST_CASE_MANIFEST=str(original_path),
                         MUSESPACE_LOCAL_DOT_FIRST_CASE_SHA256=original_sha,
-                        MUSESPACE_LOCAL_DOT_PUBLICATION_PROOFS=str(self.files),
-                        MUSESPACE_NATIVE_SYNTHETIC_RETRY_MANIFEST=str(grant_path),
+                        MUSESPACE_LOCAL_DOT_PUBLICATION_PROOFS=str(self.files))
+        self.old_files = []
+        if role_policy is not None:
+            self.retry, self.request, self.grant_sha = chapter, self.original, original_sha
+            self.bind_body()
+            return
+        run_pin = dict(run=self.batch, owner=self.owner, project=project, branch=branch, outline=outline,
+                       max=6, root=str(self.files))
+        phase.write(self.files / "native-run.json", run_pin)
+        self.install_retry(m, original_path, generation_phases=3, cumulative=6, occupied_units=1)
+
+    def seed_failed_task(self):
+        self.sql(f"""INSERT INTO background_tasks ("Id","TaskType","Status","Progress","Title","CreatedAt","UpdatedAt","FinishedAt",
+         "StoryProjectId","ChapterId","UserId","Provider","RequestId","ChapterVersion","FailureCode")
+           VALUES ('{self.chapter}',2,3,0,'合成旧单未发',now()-interval '30 minutes',now(),now(),'{self.project}','{self.chapter}',
+                   '{self.owner}','DotCloud','{self.original}',{self.version},'QUEUE_TIMEOUT');""")
+
+    def install_retry(self, m, original_path, generation_phases, cumulative, occupied_units):
+        original_sha = sha(original_path.read_bytes())
+        admitted = {k: m[k] for k in ("runId", "requestId", "taskId", "ownerId", "projectId", "branchId",
+                                      "outlineId", "chapterId", "chapterNumber", "chapterVersion",
+                                      "phaseBudget", "maxRunPhaseCalls")}
+        admitted["approvalSha256"] = original_sha
+        if m["contractVersion"] >= 3:
+            admitted["roleProtocol"] = True
+        if "continuationLinkSha256" in m:
+            admitted["continuationLinkSha256"] = m["continuationLinkSha256"]
+        self.old_files = [self.files / (self.chapter + ".native-admission.json"),
+                          self.files / f'native-chapter-{m["chapterNumber"]}.slot']
+        for path in self.old_files:
+            phase.write(path, admitted)
+        grant_path = self.grant_path = self.approval / "retry"
+        phase.write(grant_path, dict(taskId=self.retry, requestId=self.request, originalTaskId=self.chapter,
+                    originalRequestId=self.original, originalApprovalSha256=original_sha, chapterVersion=self.version,
+                    expiresUtc=self.expiry, phaseLimit=generation_phases, cumulativePhaseLimit=cumulative))
+        self.grant_sha = sha(grant_path.read_bytes())
+        self.fee_path = self.approval / "fee"
+        phase.write(self.fee_path, dict(authorizationId=uid(), retryApprovalSha256=self.grant_sha, ownerId=self.owner,
+                    taskId=self.retry, requestId=self.request, expiresUtc=self.expiry,
+                    priorOccupiedUnits=occupied_units, writerUnits=1, totalUnits=occupied_units+1))
+        self.bind_body()
+        self.path = self.chapter_api + "/first-case-native-draft-v1/retry"
+        self.env.update(MUSESPACE_NATIVE_SYNTHETIC_RETRY_MANIFEST=str(grant_path),
                         MUSESPACE_NATIVE_SYNTHETIC_RETRY_SHA256=self.grant_sha,
                         MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE=str(self.fee_path),
                         MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE_SHA256=sha(self.fee_path.read_bytes()))
         self.before = self.old_snapshot()
+
+    def bind_body(self):
+        self.body = dict(runId=self.batch, requestId=self.request, taskId=self.retry,
+                         approvedChapterVersion=self.version, approvalSha256=self.grant_sha)
 
     def old_snapshot(self):
         return (self.sql(f"""SELECT xmin::text, to_jsonb(t)::text FROM background_tasks t WHERE "Id"='{self.chapter}'"""),
@@ -238,13 +271,14 @@ class Fixture:
         return http(self.path + "?requestId=" + self.request, self.token)
 
     @contextlib.contextmanager
-    def host(self, dll, expect_startup_hold=False):
+    def host(self, dll, expect_startup_hold=False, environment=None, label="api"):
         inspect = ROOT / "muse-space/src/MuseSpace.Api/Extensions/PrivateWriterSchema.cs"
         catalog = inspect.read_text().split('CatalogSql = """')[1].split('""";')[0]
-        self.env["DotCloud__InstalledSchemaSha256"] = self.sql("SET search_path TO pg_catalog,public;" + catalog)
-        log = self.root / "api.log"
+        env = dict(self.env if environment is None else environment)
+        env["DotCloud__InstalledSchemaSha256"] = self.sql("SET search_path TO pg_catalog,public;" + catalog)
+        log = self.root / (label + ".log")
         with log.open("wb") as stream:
-            process = subprocess.Popen(["dotnet", str(dll)], cwd=dll.parent, env=self.env, stdout=stream, stderr=stream)
+            process = subprocess.Popen(["dotnet", str(dll)], cwd=dll.parent, env=env, stdout=stream, stderr=stream)
             try:
                 def ready():
                     code = process.poll()
@@ -298,6 +332,8 @@ class Fixture:
         phase.write(descriptor, {**grant, "protocol": 2, "claimId": claim["claimId"], "request": self.request,
             "task": self.retry, "ticket": binding["ticket"], "phase": step, "projectionSha256": claim["projectionSha256"],
             "projection": str(prefix) + ".projection.private.json", "approvedOutputSlot": str(reply)})
+        if callable(result):
+            result = result(json.loads(Path(str(prefix) + ".projection.private.json").read_bytes()))
         body = json.dumps(result, ensure_ascii=False).encode()
         run(*cli, "actor-reply", "--descriptor", str(descriptor), data=body)
         order = Path(str(prefix) + ".settle-order.json")
@@ -398,6 +434,241 @@ def check_duplicate_approvals(root, dll, execute, connection):
         with f.host(dll, expect_startup_hold=True):
             assert f.count_new() == 0 and f.blocked_snapshot() == before
         print(f"protected approval {name}: matching digests, startup HOLD, no task/reservation/dispatch/fee/consumption, snapshots unchanged", flush=True)
+
+
+ROLE_ID = "r_" + "7" * 32
+ROLE_NAME = "玛拉"
+FIRST_LINE = "停在窗边，看着一点新雪慢慢落在窗台上。"
+SECOND_LINE = "走到长廊尽头，把一盏纸灯放进木柜。"
+UNSELECTED = ("未选版本留在河边。", "错误历史版本停在石桥。")
+REVIEW_SCORES = dict.fromkeys(("goal_adherence", "character_fidelity", "temporal_boundary",
+                              "continuity", "reveal_compliance"), .95)
+CHAPTER_ONE_PHASES = ("LlmGenerate", "SemanticJudge", "SummaryGround", "PostEvents", "PostCanon", "PostThreads")
+
+
+def role_policy():
+    return dict(version=2, characters=[dict(name=ROLE_NAME, aliases=[], forbiddenNames=[], required=False, id=ROLE_ID)],
+                requiredActions=[], deferredOrOptionalActions=[], roleActions=[])
+
+
+def role_reply(line):
+    segments = [dict(role_id=ROLE_ID, variant="canonical"), dict(text=line)]
+    return dict(protocol="identity-role-v1", scene_segments=segments, summary_segments=segments,
+                characters_appeared=[ROLE_ID])
+
+
+def summary_review(line):
+    body = ROLE_NAME + line
+    return dict(protocol="summary-evidence-v1", accurate=True, claims=[
+        dict(summaryStartUtf16=0, summaryLengthUtf16=len(body), summaryQuote=body, roleIds=[ROLE_ID],
+             evidence=[dict(startUtf16=0, lengthUtf16=len(body), quote=body)], finding="supported")])
+
+
+def data_of(path, token, body=None, expected=200, method=None):
+    status, result = http(path, token, body, method)
+    assert status == expected and result is not None, (path, status, expected)
+    return result
+
+
+def support_env(f, role, **settings):
+    env = {k: v for k, v in f.env.items() if not k.startswith("MUSESPACE_")}
+    env["ConnectionStrings__DefaultConnection"] = f.connection.replace("Username=" + ROLE, "Username=" + role)
+    return dict(env, MUSESPACE_LOCAL_DOT_PUBLICATION_PROOFS=str(f.files), **settings)
+
+
+def adopt_first(f, dll):
+    with f.host(dll, label="first-writer"):
+        assert f.post()[0] == 202, "first role draft was not admitted"
+        for step, result in zip(CHAPTER_ONE_PHASES, (
+            role_reply(FIRST_LINE), dict(scores=REVIEW_SCORES, must_include_checks=[]), summary_review(FIRST_LINE),
+            dict(events=[dict(eventType="Action", eventText=ROLE_NAME + FIRST_LINE)]),
+            dict(newFacts=[], invalidations=[]), dict(newThreads=[], updates=[]),
+        ), strict=True):
+            f.answer(step, result)
+        ready = wait(lambda: (row if (row := http(f.chapter_api, f.token)[1]) and
+                             row.get("managedPublicationState") == "ready" else None))
+    assert ready["draftText"] == ROLE_NAME + FIRST_LINE and ready["lastDraftTaskId"] == f.chapter
+    request = dict(expectedTaskId=f.chapter, expectedChapterVersion=ready["adoptionVersion"],
+                   expectedDraftHash=ready["draftTextHash"])
+    adopt = support_env(f, ADOPTER, DotCloud__AdoptionOnly="true", DotCloud__AdoptionDatabaseRole=ADOPTER,
+                        DotCloud__AdoptProject=f.project, DotCloud__AdoptChapter=f.chapter,
+                        DotCloud__AdoptionOwner=f.owner, DotCloud__AdoptionTask=f.chapter,
+                        DotCloud__AdoptionOutline=f.outline, DotCloud__AdoptionReadyVersion=str(ready["adoptionVersion"]),
+                        DotCloud__AdoptionDraftSha256=ready["draftTextHash"])
+    with f.host(dll, environment=adopt, label="first-adopter"):
+        assert data_of(f.chapter_api + "/adopt-draft", f.token, request)["adopted"]
+        selected = data_of(f.chapter_api, f.token)
+    assert selected["finalText"] == ready["draftText"] and selected["roleSelectionId"]
+    assert selected["managedPublicationState"] == "published"
+    print("v5 first chapter: six private phases, real adoption API, selected task/body/selection read back", flush=True)
+    return selected
+
+
+def first_receipt_digest(f):
+    rows = []
+    for ordinal, step in enumerate(CHAPTER_ONE_PHASES, 1):
+        def digest(name):
+            return sha((f.files / name).read_bytes())
+        rows.append(dict(phase=step, ordinal=ordinal, slotSha256=digest(f"native-phase-{ordinal}.slot"),
+                         reservationSha256=digest(f"{f.chapter}.{step}.native-reserved.json"),
+                         consumedSha256=digest(f"{f.chapter}.{step}.consumed")))
+    return sha(json.dumps(rows, separators=(",", ":")))
+
+
+def prepare_second(f, dll, selected):
+    first, first_version = f.chapter, selected["adoptionVersion"]
+    prior = dict(chapterId=first, taskId=first, selectionId=selected["roleSelectionId"], number=1,
+                 version=first_version, finalSha256=sha(selected["finalText"]), summarySha256=sha(selected["draftSummary"]))
+    first_admission = sha((f.files / "native-chapter-1.slot").read_bytes())
+    first_receipts = first_receipt_digest(f)
+    inherited = f.sql(f"""SELECT "IdentityPolicyJson" FROM chapters WHERE "Id"='{first}'""")
+    records = ",\n".join(f"('{uid()}','{f.owner}','{f.project}','{f.outline}','{first}','{text}','{sha(text)}','manual')"
+                          for text in UNSELECTED)
+    f.sql(f"""INSERT INTO ms_manual_versions(id,owner_id,project_id,outline_id,chapter_id,content,content_sha,origin)
+                VALUES {records};
+              INSERT INTO ms_prepared_role_targets(chapter_id,owner_id,project_id,outline_id,initial_version,approval_ref)
+                VALUES ('{first}','{f.owner}','{f.project}','{f.outline}','{first_version}','{sha(uid())}');""")
+    title, goal, plan = "长廊", "将纸灯收起", "沿长廊走到木柜前，将纸灯放入柜内。"
+    expiry = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    marks = f.root / "placement"
+    marks.mkdir(mode=0o700)
+    placement = support_env(f, PLACER, DotCloud__PlacementOnly="true", FirstCaseNativeDraft__RolePlacementEnabled="true",
+                            DotCloud__PlacementOwner=f.owner, DotCloud__PlacementProject=f.project,
+                            DotCloud__PlacementOutline=f.outline, DotCloud__PlacementPreviousChapter=first,
+                            DotCloud__PlacementPreviousTask=first, DotCloud__PlacementNumber="2",
+                            DotCloud__PlacementPreviousVersion=str(first_version),
+                            DotCloud__PlacementPreviousFinalSha256=prior["finalSha256"], DotCloud__PlacementTitleSha256=sha(title),
+                            DotCloud__PlacementGoalSha256=sha(goal), DotCloud__PlacementSummarySha256=sha(plan),
+                            DotCloud__PlacementDatabaseRole=PLACER, DotCloud__PlacementDatabaseName=DB,
+                            DotCloud__PlacementExpiresUtc=expiry, MUSESPACE_LOCAL_DOT_PLACEMENT_MARKS=str(marks))
+    with f.host(dll, environment=placement, label="second-placement"):
+        child = data_of(f.chapter_api + "/place-next-role-chapter", f.token,
+                        dict(expectedTaskId=first, expectedChapterVersion=first_version, expectedDraftHash=prior["finalSha256"],
+                             expectedSelectionId=prior["selectionId"], title=title, goal=goal, summary=plan))
+    f.chapter = f.original_task = child["id"]
+    f.page = f"/projects/{f.project}/chapters/{f.chapter}"
+    f.chapter_api = "/api" + f.page
+    f.original, f.retry, f.request = uid(), uid(), uid()
+    materials = [
+        ("chapter_title", title), ("chapter_outline", goal), ("chapter_outline", plan),
+        ("style_rule", "动作交代清楚。"), ("style_rule", "保持同一视角。"), ("style_rule", "使用简洁句子。"),
+    ]
+    entries = [dict(purpose=purpose, commit="a" * 40, path="synthetic/sources.txt", line=index,
+                    bytes=len(content.encode()), sha=sha(content))
+               for index, (purpose, content) in enumerate(materials, 1)]
+    slices = [dict(line=n, start=0, end=len(content)) for n, (_, content) in enumerate(materials, 1)]
+    version = str(child["adoptionVersion"])
+    authority = dict(owner=f.owner, project=f.project, outline=f.outline, chapter=f.chapter, number=2,
+                     chapterVersion=version, approvalAuditRef=sha(uid()), sources=entries, title=slices[0],
+                     goal=slices[1], plan=slices[2], inheritedIdentitySha256=sha(inherited), prior=[prior],
+                     requiredInheritedIds=[], newRoles=[], actions=[], requiredActions=[])
+    setup = support_env(f, "postgres", ASPNETCORE_ENVIRONMENT="SyntheticSourceSetup", DOTNET_ENVIRONMENT="SyntheticSourceSetup",
+                        PreparedContinuationMaterials__Enabled="true",
+                        MUSESPACE_LOCAL_DOT_NATIVE_ROLE_SETUP="true", MUSESPACE_LOCAL_DOT_NATIVE_ROLE_SETUP_OWNER=f.owner,
+                        MUSESPACE_LOCAL_DOT_NATIVE_ROLE_SETUP_PROJECT=f.project, MUSESPACE_LOCAL_DOT_NATIVE_ROLE_SETUP_OUTLINE=f.outline,
+                        MUSESPACE_LOCAL_DOT_NATIVE_ROLE_SETUP_CHAPTER=f.chapter, MUSESPACE_LOCAL_DOT_PLACEMENT_MARKS=str(marks),
+                        PreparedContinuationMaterials__ApprovedManifest=json.dumps(authority, separators=(",", ":")))
+    sources = f.chapter_api + "/prepared-continuation-materials-v1"
+    with f.host(dll, environment=setup, label="second-source-prepare"):
+        pins = []
+        for item, (_, content) in zip(entries, materials, strict=True):
+            body = {k: item[k] for k in ("purpose", "commit", "path", "line")}
+            saved = data_of(sources + "/sources", f.token, dict(body, content=content, expectedChapterVersion=version))
+            pins.append(dict(sourceId=saved["id"], version=saved["version"], sha=saved["sha"]))
+        imported = data_of(sources + "/identity-import", f.token)
+        assert imported["policy"] == role_policy()
+        confirmed = data_of(f.chapter_api, f.token, dict(identityPolicy=imported["policy"],
+                            identityPolicyExpectedChapterVersion=int(version)), method="PUT")
+    f.version = confirmed["adoptionVersion"]
+    authority["chapterVersion"] = str(f.version)
+    setup["PreparedContinuationMaterials__ApprovedManifest"] = json.dumps(authority, separators=(",", ":"))
+    with f.host(dll, environment=setup, label="second-source-grant"):
+        grant = data_of(sources + "/grants", f.token, dict(expectedChapterVersion=str(f.version), sources=pins))
+        preview = data_of(sources + "/preview", f.token)
+    preflight = preview["writerPreflight"]
+    assert preview["eligible"] and preview["prior"] == [prior] and preflight["fitsBudget"]
+    assert preflight["selectedPriorSha256"] == prior["finalSha256"] and preflight["semanticJudgePriorExcluded"]
+    identity = f.sql(f"""SELECT "IdentityPolicyJson" FROM chapters WHERE "Id"='{f.chapter}'""")
+    assert sha(identity) == imported["identitySha256"]
+    f.seed_failed_task()
+    link = dict(version=1, runId=f.batch, ownerId=f.owner, projectId=f.project, branchId=f.branch,
+                outlineId=f.outline, chapterId=f.chapter, chapterNumber=2, chapterVersion=f.version,
+                requestId=f.original, taskId=f.chapter, runPinSha256=sha((f.files / "native-run.json").read_bytes()),
+                previousLinkSha256=None, previousSelection=prior, previousAdmissionSha256=first_admission,
+                previousReceiptSetSha256=first_receipts, sourceGrantId=grant["grantId"], sourceGrantSha256=grant["grantSha256"],
+                writerOfferSha256Expected=preflight["offerPayloadSha256"], approvalAuditRef=authority["approvalAuditRef"],
+                expiresUtc=f.expiry, maxPhaseCalls=13)
+    link_path = f.files / "native-continuation-2.json"
+    phase.write(link_path, link)
+    manifest = {k: link[k] for k in ("runId", "ownerId", "projectId", "branchId", "outlineId",
+        "chapterId", "chapterNumber", "chapterVersion", "requestId", "taskId", "sourceGrantId", "sourceGrantSha256", "expiresUtc")}
+    manifest.update(contractVersion=5, phaseBudget=7, maxRunPhaseCalls=13, prior=[prior],
+                    outlineVersionUtcTicks=f.outline_ticks, goalSha256=sha(goal), planSummarySha256=sha(plan),
+                    titleSha256=sha(title), identityPolicySha256=sha(identity),
+                    continuationLinkSha256=sha(link_path.read_bytes()))
+    original_path = f.approval / "second-original"
+    phase.write(original_path, manifest)
+    f.env.update(MUSESPACE_LOCAL_DOT_CHAPTER=f.chapter, MUSESPACE_LOCAL_DOT_NUMBER="2",
+                 MUSESPACE_LOCAL_DOT_VERSION=str(f.version), MUSESPACE_LOCAL_DOT_PLACEMENT_MARKS=str(marks),
+                 MUSESPACE_LOCAL_DOT_FIRST_CASE_MANIFEST=str(original_path),
+                 MUSESPACE_LOCAL_DOT_FIRST_CASE_SHA256=sha(original_path.read_bytes()),
+                 PreparedContinuationMaterials__ApprovedManifest=setup["PreparedContinuationMaterials__ApprovedManifest"])
+    f.install_retry(manifest, original_path, generation_phases=4, cumulative=10, occupied_units=1)
+    print("v5 second chapter: product placement, six verified materials, identity and grant, selected source preflight", flush=True)
+    return first, pins, preflight["offerPayloadSha256"]
+
+
+def run_v5(root, dll, execute, connection):
+    canonical = json.dumps(role_policy(), ensure_ascii=False, separators=(",", ":"))
+    f = Fixture(root, execute, connection, "continuation-v5", role_policy=canonical)
+    selected = adopt_first(f, dll)
+    first, _, expected_offer = prepare_second(f, dll, selected)
+    with f.host(dll, label="v5-writer"):
+        status, state = http(f.path, f.token)
+        assert status == 200 and state["state"] == "ready", ("v5 retry readiness", status, state)
+        assert f.post({**f.body, "approvalSha256": "d" * 64})[0] == 409
+        fixture = f.root / "v5-browser.json"
+        expected = ROLE_NAME + SECOND_LINE
+        phase.write(fixture, dict(api=BASE, path=f.page, user={"id": f.owner, "role": "User"}, token=f.token,
+                                  expectedDraft=expected, requestId=f.request))
+        with (f.root / "browser.log").open("wb") as output:
+            browser = subprocess.Popen(["node", "scripts/verify-native-synthetic-retry.cjs", str(fixture)], env=ENV,
+                                       stdout=output, stderr=output)
+            try:
+                def writer(projection):
+                    prompt = projection["userPrompt"]
+                    system = projection["systemPrompt"]
+                    selected_body = selected["finalText"]
+                    assert prompt.count(selected_body) == 1 and selected_body not in system
+                    assert all(text not in prompt + system for text in UNSELECTED)
+                    assert sha(system + "\0" + prompt) == expected_offer == projection["binding"]["promptSha256"]
+                    assert ROLE_ID in prompt
+                    print("v5 captured fake writer projection: exact adopted text once, wrong/unselected text absent, preflight digest equal", flush=True)
+                    return role_reply(SECOND_LINE)
+                f.answer("LlmGenerate", writer)
+                f.answer("SemanticJudge", dict(scores=REVIEW_SCORES, must_include_checks=[]))
+                f.answer("SummaryGround", summary_review(SECOND_LINE))
+                def selected_evidence(projection):
+                    scope = json.loads(projection["userPrompt"])
+                    assert scope["sourceFinal"] == selected["finalText"] and scope["pin"]["sourceChapterId"] == first
+                    assert scope["pin"]["sourceTaskId"] == selected["lastDraftTaskId"]
+                    return dict(policyVersion=1, candidateSha256=scope["candidateSha256"], sourceFinalSha256=scope["sourceFinalSha256"],
+                                coverage=[dict(u, kind="new", verdict="compatible", reason="本章新行动", claims=[])
+                                          for u in scope["candidateUnits"]])
+                f.answer("SelectedSourceEvidence", selected_evidence)
+                wait(lambda: f.get()[1] and f.get()[1]["state"] == "draftSaved")
+                assert browser.wait(timeout=25) == 0
+                assert data_of(f.chapter_api, f.token)["draftText"] == expected
+                assert f.count_new() == 1
+                f.evidence(1)
+                assert len(list(f.files.glob(f.retry + ".*.synthetic-retry-reserved.json"))) == 4
+                assert len(list(f.files.glob("native-phase-*.slot"))) == 6
+                print("v5 browser/private HTTP/PG: one new task, one writer reservation and consumption, four retry phases, exact refresh", flush=True)
+            finally:
+                if browser.poll() is None:
+                    browser.terminate()
+                    browser.wait(timeout=8)
+                print((f.root / "browser.log").read_text()[-2500:])
 
 
 def run_cases(root, dll, execute, connection):
@@ -519,6 +790,7 @@ def main():
         api = Path("src/MuseSpace.Api/bin/Release/net10.0")
         shutil.copytree(ROOT / "muse-space" / api, root / api, ignore=shutil.ignore_patterns("appsettings*.json"))
         shutil.copytree(ROOT / "muse-space/prompts", root / "prompts")
+        run_v5(root, root / api / "MuseSpace.Api.dll", execute, conn)
         run_cases(root, root / api / "MuseSpace.Api.dll", execute, conn)
 
 
