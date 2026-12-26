@@ -1058,6 +1058,42 @@ def check_author_review(f, dll, author_base, author_env, author, grant, first, s
     assert f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a") == saved_choice
 
 
+def check_formal_ambiguous_admission(f, dll, env, first, grant, path, request_path, save, shared_facts, calls):
+    approval = env["ProtectedAuthorAdmission__Grant"]
+    expires = json.dumps("2000-01-01T00:00:00Z")
+    duplicates = {
+        "expiry-duplicate": '"expiresUtc":' + expires,
+        "expiry-case-alias": '"ExpiresUtc":' + expires,
+        "expiry-escaped-alias": r'"\u0065xpiresUtc":' + expires,
+        "owner-conflict": '"OwnerId":' + json.dumps(uid()),
+        "owner-same": '"ownerId":' + json.dumps(f.owner),
+        "basis-conflict": '"basisSha256":' + json.dumps("b" * 64),
+    }
+
+    def snapshot():
+        return (f.blocked_snapshot(), v5_retained(f, first), shared_facts(),
+                f.sql(f"SELECT xmin::text,to_jsonb(g) FROM ms_author_collaboration_grants g WHERE id='{grant}'"),
+                f.sql(f"SELECT xmin::text,to_jsonb(v) FROM ms_author_collaboration_versions v WHERE grant_id='{grant}' ORDER BY revision"),
+                f.sql("SELECT count(*) FROM hangfire.job"), len(calls))
+
+    before = snapshot()
+    for label, field in duplicates.items():
+        variants = {
+            "first": "{" + field + "," + approval[1:],
+            "last": approval[:-1] + "," + field + "}",
+        }
+        for order, payload in variants.items():
+            base = f"http://127.0.0.1:{port()}"
+            invalid = dict(env, ASPNETCORE_URLS=base, ProtectedAuthorAdmission__Grant=payload)
+            with f.host(dll, environment=invalid, label=f"formal-ambiguous-{label}-{order}"):
+                statuses = (http(path, f.token, base=base)[0],
+                            http(path + request_path, f.token, base=base)[0],
+                            http(path + "/versions", f.token, save, base=base)[0])
+                assert statuses == (404, 404, 404), (label, order, statuses)
+        assert snapshot() == before, label
+        print(f"AUTHOR-02A P1 {label}: both orders, latest GET / exact request GET / save POST all 404; snapshots unchanged", flush=True)
+
+
 def check_formal_author_save(f, dll, first, grant, shared_facts):
     basis = f.sql(f"""SELECT encode(sha256(convert_to(jsonb_build_array(
         id,owner_id,project_id,outline_id,extract(epoch FROM outline_updated_at),chapter_id,chapter_version,
@@ -1109,8 +1145,11 @@ def check_formal_author_save(f, dll, first, grant, shared_facts):
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(lambda candidate: call("/versions", candidate), forks))
             assert sorted(status for status, _ in results) == [200, 409]
+            winner = next(result["version"] for status, result in results if status == 200)
             rows = f.sql(f"SELECT xmin::text,to_jsonb(v) FROM ms_author_collaboration_versions v WHERE grant_id='{grant}' ORDER BY revision")
             assert f.sql(f"SELECT count(*) FROM ms_author_collaboration_versions WHERE grant_id='{grant}'") == "3"
+            check_formal_ambiguous_admission(f, dll, env, first, grant, path, request_path,
+                dict(save, parentId=winner["id"], requestId=uid(), content="授权配置反例。"), shared_facts, calls)
 
             def rejected():
                 assert call()[0] == 409 and call(request_path)[0] == 409 and call("/versions", pending)[0] == 409

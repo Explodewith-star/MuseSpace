@@ -22,7 +22,18 @@ internal static class ProtectedAuthorAdmission
             return null;
         try
         {
-            var grant = JsonSerializer.Deserialize<Grant>(raw, JsonSerializerOptions.Web);
+            using var document = JsonDocument.Parse(raw);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+
+            // Match the persisted evidence rule for decoded names and case-insensitive readers.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in root.EnumerateObject())
+                if (!names.Add(property.Name))
+                    return null;
+
+            var grant = root.Deserialize<Grant>(JsonSerializerOptions.Web);
             return grant is not null && grant.OwnerId != Guid.Empty && grant.ProjectId != Guid.Empty &&
                 grant.OutlineId != Guid.Empty && grant.ChapterId != Guid.Empty && grant.GrantId != Guid.Empty &&
                 grant.BasisSha256 is { Length: 64 } sha && sha.All(char.IsAsciiHexDigitLower) &&
