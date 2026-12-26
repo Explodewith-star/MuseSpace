@@ -83,7 +83,8 @@ public sealed class ChapterDraftJob(
         try
         {
             var a=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
-            if(a.Value.RunId!=runId||a.Sha256!=approvalSha||!a.MatchesTask(task)) throw new LocalDotHoldException();
+            if (a.IsSyntheticRetry && taskId != a.ActiveBinding.TaskId) return;
+            if(a.Value.RunId!=runId||a.ActiveBinding.ApprovalSha256!=approvalSha||!a.MatchesTask(task)) throw new LocalDotHoldException();
         }
         catch(LocalDotHoldException)
         {await tasks.FinishAsync(task,BackgroundTaskStatus.Pending,"LOCAL_DOT_HOLD","正式首案授权缺失或不匹配；原任务停止。",ct);return;}
@@ -167,6 +168,7 @@ public sealed class ChapterDraftJob(
         var ct = timeout.Token;
         DraftPipelineContext? result = null;
         var physicalHold = false;
+        var syntheticRetry = false;
         var ordinary = !protectedRun && task.Provider != LocalDotPhases.Provider;
         var trace = new ChapterDraftTraceResponse
         {
@@ -212,13 +214,21 @@ public sealed class ChapterDraftJob(
                 throw new LocalDotHoldException();
             if (formalRequired != NativeFirstCaseApproval.IsConfigured) throw new LocalDotHoldException();
             var formal = formalRequired ? NativeFirstCaseApproval.ReadConfigured(local) : null;
-            var formalChapter = formal is null ? null : await formal.VerifyAsync(db, false, ct);
+            syntheticRetry = formal?.IsSyntheticRetry == true;
+            var formalChapter = formal is null ? null : syntheticRetry
+                ? await formal.VerifySyntheticRetryAsync(db, tasks, ct)
+                : await formal.VerifyAsync(db, false, ct);
             if (formal is not null && (local is null || formalChapter is null || !formal.MatchesTask(task)
                 || !formal.MatchesSealedAdmission() || options is not null || recovery is not null || protectedRun))
                 throw new LocalDotHoldException();
-            async Task<bool> FormalFresh(CancellationToken token) => formal is null ||
-                NativeFirstCaseApproval.ReadConfigured(local).Sha256 == formal.Sha256 &&
-                formal.MatchesSealedAdmission() && await formal.VerifyAsync(db, false, token) is not null;
+            async Task<bool> FormalFresh(CancellationToken token)
+            {
+                if (formal is null) return true;
+                var current = NativeFirstCaseApproval.ReadConfigured(local);
+                if (current.ActiveBinding != formal.ActiveBinding || !current.MatchesTask(task)) return false;
+                return (syntheticRetry ? await current.VerifySyntheticRetryAsync(db, tasks, token)
+                    : await current.VerifyAsync(db, false, token)) is not null;
+            }
             using var localLease = local is null ? null : LocalDotPhases.Bind(local, task.Id, task.RequestId, async token =>
                 await LocalReady(local, task, token, requireSourcePin: true) && await FormalFresh(token) &&
                 (recovery is null || await ChapterDraftRecovery.VerifyRunningAsync(db, local, recovery, task, trace.RecoveryAttempt!, token)));
@@ -354,9 +364,9 @@ public sealed class ChapterDraftJob(
         }
 
         // 草稿与任务标记在同一次章节保存中写入。若此处进程退出，恢复器可据此确认成功。
-        await FinishWithTraceAsync(task, trace, null, null, postProcessingPending: !skipEnqueue);
+        await FinishWithTraceAsync(task, trace, null, null, postProcessingPending: !skipEnqueue && !syntheticRetry);
         await PublishAsync(task, CancellationToken.None);
-        if (result is { DraftText: { } text } && !skipEnqueue)
+        if (result is { DraftText: { } text } && !skipEnqueue && !syntheticRetry)
         {
             try
             {
@@ -373,7 +383,7 @@ public sealed class ChapterDraftJob(
                 await PublishAsync(task, CancellationToken.None);
             }
         }
-        else if (result is null && !skipEnqueue)
+        else if (result is null && !skipEnqueue && !syntheticRetry)
         {
             await tasks.FinishPostProcessingAsync(task.Id, "草稿已保存，后处理未启动。", CancellationToken.None);
             await PublishAsync(task, CancellationToken.None);

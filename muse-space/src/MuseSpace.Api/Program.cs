@@ -39,6 +39,9 @@ try
     var local = MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadScope();
     var recovery = MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadRecovery(local);
     var nativeFirstCase = MuseSpace.Infrastructure.Llm.NativeFirstCaseApproval.IsConfigured;
+    var syntheticRetry = MuseSpace.Infrastructure.Llm.NativeFirstCaseApproval.SyntheticRetryConfigured;
+    if (syntheticRetry && !nativeFirstCase)
+        throw new MuseSpace.Infrastructure.Llm.LocalDotHoldException();
     if (nativeFirstCase)
     {
         if (local is null || recovery is not null || !builder.Configuration.GetValue<bool>("FirstCaseNativeDraft:Enabled"))
@@ -182,7 +185,7 @@ try
             : $"/api/projects/{local!.Project:D}/chapters/{local.Chapter:D}";
         var allowedWrites = new HashSet<string>(StringComparer.Ordinal)
         {
-            "POST " + chapterPath + (placement is not null ? "" : adopter ? "/adopt-draft" : nativeFirstCase ? "/first-case-native-draft-v1" : recovery is null ? "/generate-draft" : "/draft-recovery-attempts"),
+            "POST " + chapterPath + (syntheticRetry ? "/first-case-native-draft-v1/retry" : placement is not null ? "" : adopter ? "/adopt-draft" : nativeFirstCase ? "/first-case-native-draft-v1" : recovery is null ? "/generate-draft" : "/draft-recovery-attempts"),
         };
         app.Use(async (context, next) =>
         {

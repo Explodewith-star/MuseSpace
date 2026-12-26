@@ -26,18 +26,20 @@ namespace MuseSpace.Api.Controllers;
 [ProjectAccess]
 [Route("api/projects/{projectId:guid}/chapters/{chapterId:guid}/first-case-native-draft-v1")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfiguration cfg,
+public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfiguration cfg,
     ChapterDraftTracker tasks, IBackgroundJobClient jobs, IPromptTemplateProvider templates, IPromptTemplateRenderer renderer, ITokenCounter tokens) : ControllerBase
 {
     public sealed record Status(int ContractVersion, string State, Guid OwnerId, Guid ProjectId,
         Guid BranchId, Guid OutlineId, Guid ChapterId, int ChapterNumber, uint CurrentChapterVersion,
         Guid? RunId, Guid? RequestId, Guid? TaskId, uint? ApprovedChapterVersion, string? ApprovalSha256,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReceiptState = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CostState = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CostState = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SyntheticRetryAvailable = null);
     private Status Describe(Guid owner, Guid project, NativeFirstCaseScope.Target t, string state,
         NativeFirstCaseApproval.Admission? pin = null) => new(1, state, owner, project, t.BranchId, t.OutlineId,
             t.Chapter.Id, t.Chapter.Number, t.Chapter.Version, pin?.RunId, pin?.RequestId, pin?.TaskId,
-            pin?.ChapterVersion, pin?.ApprovalSha256);
+            pin?.ChapterVersion, pin?.ApprovalSha256, SyntheticRetryAvailable:
+            NativeFirstCaseApproval.SyntheticRetryConfigured ? true : null);
     private async Task<NativeFirstCaseScope.Target?> Target(Guid owner, Guid project, Guid chapter, CancellationToken ct)
         => await NativeFirstCaseScope.ReadAsync(db, cfg, owner, project, chapter, ct);
     private static bool MatchesTarget(NativeFirstCaseApproval.Admission pin, Guid owner, Guid project,
@@ -221,7 +223,7 @@ public sealed class FirstCaseNativeDraftController(MuseSpaceDbContext db, IConfi
         if (target is null) return NotFound(ApiResponse<Status>.Fail("非本机首案范围。"));
         if (Request.Query.Count != 0 || !TrySubmission(body, out var pin) || pin is null)
             return UnprocessableEntity(ApiResponse<Status>.Fail("只接受已固定的首案原任务编号与版本。"));
-        if (!NativeFirstCaseApproval.IsConfigured || !LocalDotPhases.Enabled)
+        if (!NativeFirstCaseApproval.IsConfigured || !LocalDotPhases.Enabled || NativeFirstCaseApproval.SyntheticRetryConfigured)
             return Conflict(ApiResponse<Status>.Fail("首案当前未批准生成。"));
         try
         {

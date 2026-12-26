@@ -1,0 +1,76 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const http = require('node:http')
+const path = require('node:path')
+const { chromium } = require('playwright-core')
+
+const fixture = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const root = path.resolve(__dirname, '../muse-space-web/dist')
+const api = new URL(fixture.api)
+assert.equal(api.hostname, '127.0.0.1')
+const proxy = http.createServer((req, res) => {
+  const pathname = new URL(req.url, 'http://127.0.0.1').pathname
+  if (pathname.startsWith('/api/')) {
+    const upstream = http.request(new URL(req.url, api), { method: req.method, headers: req.headers }, response => {
+      res.writeHead(response.statusCode, response.headers)
+      response.pipe(res)
+    })
+    upstream.on('error', () => res.writeHead(502).end())
+    req.pipe(upstream)
+    return
+  }
+  if (pathname.startsWith('/hubs/')) return res.writeHead(404).end()
+  const file = path.resolve(root, '.' + pathname)
+  const target = file.startsWith(root + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()
+    ? file : path.join(root, 'index.html')
+  const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }
+  res.setHeader('content-type', mime[path.extname(target)] || 'application/octet-stream')
+  fs.createReadStream(target).pipe(res)
+})
+
+async function verify() {
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const origin = 'http://127.0.0.1:' + proxy.address().port
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    args: ['--disable-background-networking', '--disable-dev-shm-usage'] })
+  try {
+    const ctx = await browser.newContext()
+    await ctx.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+    await ctx.addInitScript(({ user, token }) => {
+      localStorage.setItem('musespace_token', token)
+      localStorage.setItem('musespace_user', JSON.stringify(user))
+    }, fixture)
+    const page = await ctx.newPage()
+    page.setDefaultTimeout(20000)
+    const writes = []
+    const lookups = []
+    ctx.on('request', req => {
+      if (req.method() === 'POST') writes.push(req.url())
+      else if (req.url().includes('/first-case-native-draft-v1/retry?')) lookups.push(req.url())
+    })
+    await page.goto(origin + fixture.path)
+    const guide = page.getByRole('button', { name: '知道了', exact: true })
+    if (await guide.isVisible()) await guide.click()
+    const panel = page.getByRole('region', { name: '首案合成新尝试' })
+    await panel.getByText('本次合成尝试已独立批准。').waitFor()
+    const submit = panel.getByRole('button', { name: '提交合成新尝试' })
+    await submit.dblclick()
+    const second = await ctx.newPage()
+    await second.goto(origin + fixture.path)
+    await panel.getByText('合成草稿已保存，刷新本章可读回正文。').waitFor({ timeout: 35000 })
+    await page.reload()
+    await panel.getByText('合成草稿已保存，刷新本章可读回正文。').waitFor()
+    const response = await page.request.get(origin + '/api' + fixture.path,
+      { headers: { Authorization: 'Bearer ' + fixture.token } })
+    assert.equal(response.status(), 200)
+    assert.match((await response.json()).data.draftText, /玛拉停在窗边/)
+    assert.equal(writes.length, 1)
+    assert.ok(writes[0].endsWith('/first-case-native-draft-v1/retry'))
+    assert.ok(lookups.length && new Set(lookups).size === 1)
+    console.log('browser: two tabs, one POST, exact request refresh and synthetic draft reread')
+  } finally {
+    await browser.close()
+    proxy.close()
+  }
+}
+verify().catch(error => { console.error(error); proxy.close(); process.exitCode = 1 })

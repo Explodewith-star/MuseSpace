@@ -121,6 +121,7 @@ public sealed partial class NativeFirstCaseApproval
             else Need(m.ContinuationLinkSha256 is null);
             var a = new NativeFirstCaseApproval(m, expected);
             _ = a.ProofRoot(scope);
+            a.LoadSyntheticRetry();
             return a;
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or
@@ -187,9 +188,12 @@ public sealed partial class NativeFirstCaseApproval
         LocalDotPhases.Publish(Path.Combine(ProofRoot(),$"native-chapter-{Value.ChapterNumber}.slot"),JsonSerializer.SerializeToUtf8Bytes(Binding,Wire));
         LocalDotPhases.Publish(AdmissionFile(ProofRoot(), Value.TaskId), JsonSerializer.SerializeToUtf8Bytes(Binding, Wire));
     }
+    private bool MatchesOriginalAdmission() =>
+        LocalDotPhases.Read<Admission>(AdmissionFile(ProofRoot(), Value.TaskId), 8192) == Binding;
+
     public bool MatchesSealedAdmission()
     {
-        try { return LocalDotPhases.Read<Admission>(AdmissionFile(ProofRoot(), Value.TaskId), 8192) == Binding; }
+        try { return IsSyntheticRetry ? MatchesSyntheticRetrySeal(ProofRoot()) : MatchesOriginalAdmission(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or LocalDotHoldException) { return false; }
     }
     public static Admission? ReadRetainedAdmission(Guid task)
@@ -214,8 +218,8 @@ public sealed partial class NativeFirstCaseApproval
     }
 
     public bool MatchesTask(BackgroundTaskRecord task) =>
-        task.Id == Value.TaskId && task.UserId == Value.OwnerId && task.StoryProjectId == Value.ProjectId &&
-        task.ChapterId == Value.ChapterId && task.RequestId == Value.RequestId &&
+        task.Id == ActiveBinding.TaskId && task.UserId == Value.OwnerId && task.StoryProjectId == Value.ProjectId &&
+        task.ChapterId == Value.ChapterId && task.RequestId == ActiveBinding.RequestId &&
         task.ChapterVersion == Value.ChapterVersion && task.Provider == LocalDotPhases.Provider &&
         task.TaskType == BackgroundTaskType.ChapterDraftGeneration && MatchesSealedAdmission();
 
@@ -266,11 +270,17 @@ public sealed partial class NativeFirstCaseApproval
         Need(Directory.EnumerateFiles(root, "*.native-reserved.json").All(allowed.Contains));
         Need(Directory.EnumerateFiles(root,"native-phase-*.slot").Count()==allowed.Count);
         if(ContinuationBound)Need(Directory.EnumerateFiles(root,"native-continuation-*.json").ToHashSet(StringComparer.Ordinal).SetEquals(Enumerable.Range(2,Value.ChapterNumber-1).Select(n=>ContinuationFile(root,n))));
-        Need(Directory.EnumerateFiles(root,"native-chapter-*.slot").Count()==Value.Prior.Length+(MatchesSealedAdmission()?1:0));
+        var hasOriginal = IsSyntheticRetry ? MatchesOriginalAdmission() : MatchesSealedAdmission();
+        Need(Directory.EnumerateFiles(root,"native-chapter-*.slot").Count()==Value.Prior.Length+(hasOriginal?1:0));
         Need(allowed.Count + 1 <= Value.MaxRunPhaseCalls);
     }
     internal void ReservePhase(Guid task, string phase, Guid ticket, string promptHash)
     {
+        if (IsSyntheticRetry)
+        {
+            ReserveSyntheticRetryPhase(task, phase, ticket, promptHash);
+            return;
+        }
         Need(task == Value.TaskId && ticket != Guid.Empty && Sha(promptHash) && MatchesSealedAdmission());
         var index = Array.IndexOf(LocalDotPhases.SequenceFor(Value.ChapterNumber), phase);
         Need(index >= 0 && index < Value.PhaseBudget);
@@ -370,7 +380,7 @@ public sealed partial class NativeFirstCaseApproval
                 verifiedProjection=projection;
             }
         }
-        if(ContinuationBound){var priorTasks=m.Prior.Select(p=>p.TaskId).ToArray();if(await db.BackgroundTasks.AsNoTracking().AnyAsync(t=>t.StoryProjectId==m.ProjectId&&t.Id!=m.TaskId&&!priorTasks.Contains(t.Id),ct))return null;}
+        if(ContinuationBound){var priorTasks=m.Prior.Select(p=>p.TaskId).ToArray();var retryTask=_retry?.TaskId;if(await db.BackgroundTasks.AsNoTracking().AnyAsync(t=>t.StoryProjectId==m.ProjectId&&t.Id!=m.TaskId&&t.Id!=retryTask&&!priorTasks.Contains(t.Id),ct))return null;}
         var previous = await db.Chapters.AsNoTracking().Where(x => x.StoryProjectId == m.ProjectId &&
             x.StoryOutlineId == m.OutlineId && x.Number < m.ChapterNumber).OrderBy(x => x.Number).ToListAsync(ct);
         if (previous.Count != m.Prior.Length) return null;

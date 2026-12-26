@@ -141,6 +141,7 @@ public sealed class ProjectJobOwnershipFilter(IServiceScopeFactory scopeFactory)
         if (scope is null) return false;
         var genNative=job.Type==typeof(ChapterDraftJob) && job.Method.Name==nameof(ChapterDraftJob.ExecuteNativeFirstCaseAsync);
         var postNative=job.Type==typeof(ChapterDraftPostProcessingJob) && job.Method.Name==nameof(ChapterDraftPostProcessingJob.ExecuteNativeFirstCaseAsync);
+        if (NativeFirstCaseApproval.SyntheticRetryConfigured && !genNative) return false;
         var gen = genNative || job.Type == typeof(ChapterDraftJob) && job.Method.Name == nameof(ChapterDraftJob.ExecuteTrackedAsync);
         var post = postNative || job.Type == typeof(ChapterDraftPostProcessingJob) && job.Method.Name == nameof(ChapterDraftPostProcessingJob.ExecuteAsync);
         if ((!gen && !post) || job.Args.Count != (gen && !genNative ? 5 : 6) ||

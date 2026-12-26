@@ -6,6 +6,7 @@ import {
 } from '@/api/first-case-native-draft-contract'
 import { readFirstCaseNativeDraft, readFirstCaseNativeRequest, submitFirstCaseNativeDraft,
   type NativeRequestStatus } from '@/api/first-case-native-draft'
+import FirstCaseSyntheticRetryPanel from './FirstCaseSyntheticRetryPanel.vue'
 
 const props = defineProps<{ readPage: () => NativePage | undefined; identityConfirmed: boolean; roleEvidence?: boolean }>()
 const emit = defineEmits<{ settled: [taskId: string]; adoptable: [candidate: { taskId: string; chapterVersion: number } | null]; refreshPage: [] }>()
@@ -159,6 +160,7 @@ const labels: Record<NativeDraft['state'], string> = {
   pending: '已保留原任务，等待执行。', running: '原任务正在执行。',
   candidateReady: '候选稿已就绪，请在本页草稿和评审区核对，决定是否采用。',
   held: '原任务待核，不要再次提交。', published: '本章已采用，下一章需重新核对批准材料和前稿。',
+  draftSaved: '合成草稿已保存。',
 }
 </script>
 
@@ -199,6 +201,8 @@ const labels: Record<NativeDraft['state'], string> = {
       <dt>费用</dt><dd>{{ history.feeState === 'noCharge' ? '确认未产生本次派发费用' : '费用待核' }}</dd>
       <dt>新尝试资格</dt><dd>{{ history.qualification === 'approvalRequired' ? '仍需独立批准新请求和费用' : '当前不可新建请求' }}</dd>
     </dl>
+    <FirstCaseSyntheticRetryPanel v-if="page && result?.syntheticRetryAvailable"
+      :page="page" :identity-confirmed="identityConfirmed" />
   </aside>
 </template>
 

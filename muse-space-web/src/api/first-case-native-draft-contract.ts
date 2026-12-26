@@ -1,5 +1,5 @@
 // The explicit first-case Native lane is separate from ordinary generation and the raw-only trial.
-export const nativeStates = ['notReady', 'ready', 'pending', 'running', 'candidateReady', 'held', 'published'] as const
+export const nativeStates = ['notReady', 'ready', 'pending', 'running', 'candidateReady', 'held', 'published', 'draftSaved'] as const
 export type NativeState = typeof nativeStates[number]
 export type NativePage = {
   pageKey: string; epoch: number; ownerId: string; projectId: string; branchId: string;
@@ -10,7 +10,7 @@ export type NativePin = {
 }
 export type NativeDraft = {
   state: NativeState; currentChapterVersion: number; pin?: NativePin
-  receiptState?: string; costState?: string
+  receiptState?: string; costState?: string; syntheticRetryAvailable?: boolean
 }
 type StoragePort = Pick<globalThis.Storage, 'getItem' | 'setItem'>
 type LockPort = <T>(name: string, body: () => Promise<T>) => Promise<T>
@@ -29,10 +29,13 @@ function strictRecord(v: unknown, keys: readonly string[]): Record<string, unkno
   return Object.keys(r).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(r, k)) ? r : undefined
 }
 function statusFrame(value: unknown) {
-  const frame = strictRecord(value, [...frameKeys, 'receiptState', 'costState'])
+  const hint = !!value && typeof value === 'object' && 'syntheticRetryAvailable' in value
+  if (hint && value.syntheticRetryAvailable !== true) return
+  const keys = hint ? [...frameKeys, 'syntheticRetryAvailable'] : frameKeys
+  const frame = strictRecord(value, [...keys, 'receiptState', 'costState'])
   if (frame && typeof frame.receiptState === 'string' && receipts.includes(frame.receiptState) &&
       typeof frame.costState === 'string' && costs.includes(frame.costState)) return frame
-  return strictRecord(value, frameKeys)
+  return strictRecord(value, keys)
 }
 export function validNativePage(page: NativePage): boolean {
   return Boolean(page.pageKey) && Number.isSafeInteger(page.epoch) &&
@@ -62,12 +65,16 @@ export function matchNativeDraft(value: unknown, page: NativePage, frozen?: Nati
     r.chapterNumber !== page.chapterNumber || !validNativeVersion(r.currentChapterVersion)) return
   const state = r.state as NativeState
   if ((state === 'ready' || state === 'candidateReady') && r.currentChapterVersion !== page.currentChapterVersion) return
-  if (state === 'notReady' && !frozen && pinKeys.every(k => r[k] === null)) return { state, currentChapterVersion: r.currentChapterVersion }
+  if ((state === 'notReady' || state === 'held' && r.syntheticRetryAvailable === true) &&
+      !frozen && pinKeys.every(k => r[k] === null))
+    return { state, currentChapterVersion: r.currentChapterVersion,
+      ...(r.syntheticRetryAvailable === true ? { syntheticRetryAvailable: true } : {}) }
   const pin = parseNativePin(Object.fromEntries(pinKeys.map(k => [k, r[k]])))
   if (!pin || (frozen && !sameNativePin(pin, frozen)) ||
       (state === 'ready' && r.currentChapterVersion !== pin.approvedChapterVersion)) return
   return { state, currentChapterVersion: r.currentChapterVersion, pin,
-    receiptState: r.receiptState as string | undefined, costState: r.costState as string | undefined }
+    receiptState: r.receiptState as string | undefined, costState: r.costState as string | undefined,
+    ...(r.syntheticRetryAvailable === true ? { syntheticRetryAvailable: true } : {}) }
 }
 // Used only to display a refresh-required state, never to authorize a write.
 export function nativeReadbackNeedsRefresh(value: unknown, page: NativePage, frozen?: NativePin): boolean {
@@ -87,9 +94,8 @@ export function readNativeMarker(storage: StoragePort, key: string): { blocked: 
   } catch { return { blocked: true } }
 }
 export async function submitNativeOnce<T>(page: NativePage, pin: NativePin, lock: LockPort, storage: StoragePort,
-  canSend: () => boolean, post: (body: NativePin) => Promise<T>): Promise<T | undefined> {
+  canSend: () => boolean, post: (body: NativePin) => Promise<T>, key = nativeMarkerKey(page)): Promise<T | undefined> {
   if (!validNativePage(page) || !parseNativePin(pin) || page.currentChapterVersion !== pin.approvedChapterVersion) throw Error('invalid native scope')
-  const key = nativeMarkerKey(page)
   return lock(key, async () => {
     // Any previous marker, even malformed, blocks a second submission. It is never erased by this UI.
     if (storage.getItem(key) !== null) return

@@ -36,11 +36,19 @@ export async function readFirstCaseNativeRequest(page: NativePage, requestId: st
   return value
 }
 
-export async function submitFirstCaseNativeDraft(page: NativePage, pin: NativePin): Promise<unknown> {
+export function readFirstCaseSyntheticRetry(page: NativePage, requestId: string | undefined, signal: AbortSignal) {
+  requireSameOrigin()
+  return request.get(pathFor(page) + '/retry', {
+    readonlyPanel: true, silent: true, signal, params: requestId ? { requestId } : undefined,
+    headers: { 'Cache-Control': 'no-cache, no-store' },
+  })
+}
+
+export async function submitFirstCaseNativeDraft(page: NativePage, pin: NativePin, syntheticRetry = false): Promise<unknown> {
   requireSameOrigin()
   const token = localStorage.getItem('musespace_token')
   if (!token) throw Error('Native session unavailable')
-  const res = await fetch('/api' + pathFor(page), {
+  const res = await fetch('/api' + pathFor(page) + (syntheticRetry ? '/retry' : ''), {
     method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     signal: AbortSignal.timeout(120_000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ runId: pin.runId, requestId: pin.requestId, taskId: pin.taskId,

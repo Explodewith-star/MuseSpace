@@ -305,7 +305,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
            budget.ModelContextWindow!=128000||budget.ReservedForOutput!=8000)
             throw new LocalDotHoldException();
         var approval=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
-        if(!approval.SourceBound||approval.Value.TaskId!=task||!approval.MatchesSealedAdmission())throw new LocalDotHoldException();
+        if(!approval.SourceBound||approval.ActiveBinding.TaskId!=task||!approval.MatchesSealedAdmission())throw new LocalDotHoldException();
         string? previous=null;
         if(approval.ContinuationBound){
             if(context.PromptVariables.Count!=1||!context.PromptVariables.TryGetValue("previous_chapter_tail",out previous)||

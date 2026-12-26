@@ -150,7 +150,9 @@ public static class LocalDotPhases
             throw new LocalDotHoldException();
         var scope = session.Scope;
         var within = DateTimeOffset.UtcNow;
-        var expiry = scope.Expires < within.AddMinutes(4) ? scope.Expires : within.AddMinutes(4);
+        var approval = NativeFirstCaseApproval.IsConfigured ? NativeFirstCaseApproval.ReadConfigured(scope) : null;
+        var approvalExpiry = approval?.ActiveExpiry ?? scope.Expires;
+        var expiry = approvalExpiry < within.AddMinutes(4) ? approvalExpiry : within.AddMinutes(4);
         if (expiry <= within || string.IsNullOrWhiteSpace(system) ||
             string.IsNullOrWhiteSpace(user) || system.Contains((char)0) || user.Contains((char)0) || (long)system.Length + user.Length > 360000)
             throw new LocalDotHoldException();
@@ -163,7 +165,7 @@ public static class LocalDotPhases
             session.Task.ToString("D") + "." + previous + ".consumed")))) throw new LocalDotHoldException();
         var ticket = Guid.NewGuid();
         var digest = Hash(Encoding.UTF8.GetBytes(system + (char)0 + user));
-        var manifestSha = NativeFirstCaseApproval.IsConfigured ? NativeFirstCaseApproval.ReadConfigured(scope).Sha256 : null;
+        var manifestSha = approval?.ActiveBinding.ApprovalSha256;
         var pin = new Binding(session.Task, ticket, phase, 1, scope.Owner, scope.Project, scope.Outline,
             scope.Chapter, scope.Number, scope.Version, digest, expiry, 2, session.Request, manifestSha);
         // A duplicate must not alter the first attempt's outstanding projection.
@@ -172,8 +174,9 @@ public static class LocalDotPhases
         catch (UnauthorizedAccessException) { throw new LocalDotHoldException(); }
         try
         {
-            if (NativeFirstCaseApproval.IsConfigured)
-                NativeFirstCaseApproval.ReadConfigured(scope).ReservePhase(session.Task, phase, ticket, digest);
+            approval?.ReservePhase(session.Task, phase, ticket, digest);
+            if (approval?.IsSyntheticRetry == true && !await session.Verify(ct))
+                throw new LocalDotHoldException();
             Publish(prefix + ".offer.json", JsonSerializer.SerializeToUtf8Bytes(new Offer(pin, system, user), Wire));
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (DateTimeOffset.UtcNow < expiry && clock.Elapsed < expiry - within)
