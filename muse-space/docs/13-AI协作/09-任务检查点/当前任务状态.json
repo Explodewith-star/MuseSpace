@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "模式 A · 作品优先 · 《亲领》已采用 1/8，第二章原任务 HOLD，AUTHOR-02B 合成工程验证完成，待 PM 独立复验",
+  "stage": "模式 A · 作品优先 · 《亲领》已采用 1/8，第二章原任务 HOLD，AUTHOR-02A/02B 合成工程闭环，AUTHOR-02W 待具体授权",
   "goal": "在 MuseSpace 中由 LeoNiu 与 Agent 协作完成、修订、通读并保存《往生门》首案八章。作者终验并决定真实发表，依据市场反馈和持续创作体验再决定平台投入。工程、协作成稿、自动化能力、发表及市场结论分开记录。",
   "branch": "codex-staging",
-  "base": "d57ba6c25df77685d81066f4c93ddd17d9d04fcb",
+  "base": "81748b3f4ded72f65633d3122759309a8af3f498",
   "updated": "2026-12-26",
   "record": "muse-space/docs/06-开发记录/进行中/AUTHOR-02-正式第二章协作准入.md",
-  "verification": "原 PM 已关闭 AUTHOR-02A P1。AUTHOR-02B 代码 d57ba6c 同版 CI #208 三项通过，实际 Chromium、HTTP 与临时 PostgreSQL 验证独审、重审、作者采用、原号回查、重登及旧 HOLD、审批、费用、首章快照和零新增模型/计量。",
-  "next": "原 PM 按 AUTHOR-02B 工程交接收取证据，独立复验两项正式授权与原号回查后裁定。无正式授权或上线，第二章原任务 HOLD，作品 1/8。",
+  "verification": "原 PM 独立关闭 AUTHOR-02A P1，裁定 AUTHOR-02B 工程 GO。81748b3 同版 CI #209 三项通过，六项门槛全过，独立配置 25/25、临时 PostgreSQL 25/25，复用同版浏览器证据。",
+  "next": "工程停止。AUTHOR-02W 等 LeoNiu 具体确认创作与独审角色、获准资料、私有位置及访问范围后启动第二章工作稿。正式仍为 1/8，原自动任务 HOLD，费用状态保持。",
   "exceptions": {}
 }
