@@ -252,7 +252,9 @@ async function verifyAuthorReview(browser, origin) {
   await panel.getByText('独立审读通过', { exact: true }).waitFor()
   await panel.getByText(fixture.firstNotes.revisionBasis, { exact: true }).waitFor()
   await editor.fill(fixture.revisionText)
-  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).isDisabled(), true)
+  const adoptButton = panel.getByRole('button', { name: '采用此版本' })
+  if (fixture.formalReviewOnly) assert.equal(await adoptButton.count(), 0)
+  else assert.equal(await adoptButton.isDisabled(), true)
   await panel.getByLabel('创作来源').selectOption('agent-assisted')
   const [savedB] = await Promise.all([
     author.page.waitForResponse(response => new URL(response.url()).pathname === authorApi + '/versions'),
@@ -271,17 +273,20 @@ async function verifyAuthorReview(browser, origin) {
         basisSha256: version.basisSha256, reviewId: a.review.id, requestId: randomUUID(),
       },
     })
-    assert.equal(refused.status(), 409, 'A is stale, and B is waiting for its own review')
+    assert.equal(refused.status(), fixture.formalReviewOnly ? 404 : 409)
   }
 
   await review(fixture.revisionText, fixture.revisedNotes)
   await panel.getByRole('button', { name: '刷新审读' }).click()
   await panel.getByText(fixture.revisedNotes.revisionBasis, { exact: true }).waitFor()
-  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).isEnabled(), true)
+  if (fixture.formalReviewOnly) assert.equal(await adoptButton.count(), 0)
+  else assert.equal(await adoptButton.isEnabled(), true)
   assert.equal(await reviewPanel.getByRole('button', { name: '采用此版本' }).count(), 0)
   await reviewer.context.close()
   await author.context.close()
-  console.log('AUTHOR-01B browser: separate reviewer logged in, reviewed A, revision B required its own review before adoption became available')
+  console.log(fixture.formalReviewOnly
+    ? 'AUTHOR-02B browser: separately authorized reviewer reviewed A and B; revision cleared current review; adoption still disabled'
+    : 'AUTHOR-01B browser: separate reviewer logged in, reviewed A, revision B required its own review before adoption became available')
 }
 
 async function verifyAuthorAdoption(browser, origin) {
@@ -289,9 +294,19 @@ async function verifyAuthorAdoption(browser, origin) {
   await panel.getByText(fixture.revisedNotes.revisionBasis, { exact: true }).waitFor()
   let requests = 0
   let race
+  let lostRequest
   await page.route(origin + authorApi + '/adoptions', async route => {
     requests++
-    const alternate = { ...route.request().postDataJSON(), requestId: randomUUID() }
+    const body = route.request().postDataJSON()
+    const alternate = { ...body, requestId: randomUUID() }
+    if (fixture.formalAdoption) {
+      lostRequest = body.requestId
+      race = Promise.all([route.fetch(), route.fetch()]).then(async results =>
+        [...results, await route.fetch({ postData: alternate })])
+      await race
+      await route.abort('connectionreset')
+      return
+    }
     race = Promise.all([route.fetch(), route.fetch(), route.fetch({ postData: alternate })])
     await route.fulfill({ response: (await race)[0] })
   })
@@ -299,21 +314,35 @@ async function verifyAuthorAdoption(browser, origin) {
   const confirm = page.getByRole('button', { name: '确认采用', exact: true })
   await confirm.waitFor()
   assert.equal(requests, 0, 'opening confirmation must not submit')
-  await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === authorApi + '/adoptions'),
-    confirm.click(),
-  ])
+  if (fixture.formalAdoption) {
+    await confirm.click()
+    await panel.getByText('采用尚未确认，可按原请求查询或重试同一次提交。', { exact: true }).waitFor()
+  } else {
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === authorApi + '/adoptions'),
+      confirm.click(),
+    ])
+  }
   const [submission, duplicate, alternate] = await race
   assert.equal(duplicate.status(), submission.status())
   assert.deepEqual([submission.status(), alternate.status()].sort(), [200, 409])
   if (submission.status() === 200) {
     assert.deepEqual((await submission.json()).data.adoption, (await duplicate.json()).data.adoption)
-    await panel.getByText('协作稿已采用', { exact: true }).waitFor()
+    if (!fixture.formalAdoption) await panel.getByText('协作稿已采用', { exact: true }).waitFor()
   } else {
     await panel.getByText('采用被拒绝，请核对当前版本、审读和授权。', { exact: true }).waitFor()
   }
   assert.equal(requests, 1)
-  await page.reload()
+  if (fixture.formalAdoption) {
+    const read = page.waitForResponse(response =>
+      new URL(response.url()).pathname === authorApi + '/adoptions/requests/' + lostRequest && response.request().method() === 'GET')
+    await page.reload()
+    assert.equal((await read).status(), 200)
+    await panel.getByText('按原请求找回采用结果。', { exact: true }).waitFor()
+    assert.equal(requests, 1)
+  } else {
+    await page.reload()
+  }
   await panel.getByText('已采用第 2 版', { exact: true }).waitFor()
   await context.close()
 
@@ -324,6 +353,8 @@ async function verifyAuthorAdoption(browser, origin) {
   assert.equal(await reopened.panel.getByLabel('创作来源').inputValue(), 'agent-assisted')
   assert.equal(await reopened.panel.getByRole('button', { name: '采用此版本' }).count(), 0)
   await reopened.context.close()
-  console.log('AUTHOR-01B browser: explicit confirmation, concurrent same-key and different-key requests yield one decision, adopted B reloaded after new login')
+  console.log(fixture.formalAdoption
+    ? 'AUTHOR-02B browser: owner confirmed, concurrent same-key adopts and alternate key yielded one decision; lost acknowledgement recovered by exact GET, fresh login recovered chosen B and review'
+    : 'AUTHOR-01B browser: explicit confirmation, concurrent same-key and different-key requests yield one decision, adopted B reloaded after new login')
 }
 verify().catch(error => { console.error(error); proxy.close(); proxy.closeAllConnections(); process.exitCode = 1 })

@@ -59,6 +59,7 @@ export type AuthorManuscript = {
   adoption: AuthorAdoption | null
   canAdopt: boolean
   saveOnly?: boolean
+  reviewEnabled?: boolean
 }
 
 export type SaveAuthorManuscript = {
@@ -118,4 +119,10 @@ export async function adoptAuthorManuscript(
   projectId: string, chapterId: string, body: AdoptAuthorManuscript, signal: AbortSignal,
 ) {
   return request.post<AuthorManuscript>(`${pathFor(projectId, chapterId)}/adoptions`, body, { silent: true, signal })
+}
+
+export async function readAuthorAdoptionRequest(projectId: string, chapterId: string, requestId: string, signal: AbortSignal) {
+  return request.get<AuthorManuscript>(`${pathFor(projectId, chapterId)}/adoptions/requests/${encodeURIComponent(requestId)}`, {
+    readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' },
+  })
 }

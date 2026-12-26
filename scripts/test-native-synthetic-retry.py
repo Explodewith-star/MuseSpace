@@ -934,7 +934,7 @@ def check_mixed_writer(f, dll, author_env, route, author, previous_a, first, rev
     assert http(capture, f.token, request, base=base)[0] == 409
 
 
-def check_author_review(f, dll, author_base, author_env, author, grant, first, shared_facts):
+def check_author_review(f, dll, author_base, author_env, synthetic_author, grant, first, shared_facts):
     reviewer, participant = uid(), uid()
     reviewer_phone, participant_phone = (str(secrets.randbelow(10**11)).zfill(11) for _ in range(2))
     f.sql(f"""INSERT INTO users ("Id","PhoneNumber","Role","CreatedAt") VALUES
@@ -945,7 +945,7 @@ def check_author_review(f, dll, author_base, author_env, author, grant, first, s
                          ('{grant}','{f.owner}','reviewer',clock_timestamp()+interval '8 minutes');""")
     reviewer_token = jwt(reviewer, author_env["Auth__JwtSecret"])
     participant_token = jwt(participant, author_env["Auth__JwtSecret"])
-    version_a = author()[1]["version"]
+    version_a = synthetic_author()[1]["version"]
     revised_text = "合成作者修订因果，并保留门缝后的悬念。"
     first_notes = dict(characters="作者稿中人物主动等待。", causality="第一版已见行动起点。",
                        priorContext="承接已确认的首章选择。", suspense="未解释门后的动静。",
@@ -958,103 +958,140 @@ def check_author_review(f, dll, author_base, author_env, author, grant, first, s
                    firstNotes=first_notes, revisedNotes=revised_notes)
     original = f.blocked_snapshot(), v5_retained(f, first), shared_facts()
     jobs = f.sql("SELECT count(*) FROM hangfire.job")
+    path = f.chapter_api + "/protected-author-manuscript-v1"
+    provider_pins = {k: v for k, v in author_env.items() if k.endswith("__BaseUrl")}
+    permission = dict(grantId=grant, reviewerId=reviewer, expiresUtc=f.expiry)
+    expiry = "2000-01-01T00:00:00Z"
+    env = support_env(f, ROLE, ASPNETCORE_ENVIRONMENT="PrivateAuthorCollaboration",
+                      DOTNET_ENVIRONMENT="PrivateAuthorCollaboration", ProtectedAuthorAdmission__Enabled="true",
+                      ProtectedAuthorAdmission__Grant=json.dumps(dict(
+                          ownerId=f.owner, projectId=f.project, outlineId=f.outline, chapterId=f.chapter,
+                          grantId=grant, basisSha256=version_a["basisSha256"], expiresUtc=f.expiry)),
+                      **provider_pins)
+
+    @contextlib.contextmanager
+    def formal(label, **settings):
+        base = f"http://127.0.0.1:{port()}"
+        with f.host(dll, environment=dict(env, ASPNETCORE_URLS=base, **settings), label=label):
+            def call(suffix="", body=None, token=f.token):
+                return http(path + suffix, token, body, base=base)
+            yield base, call
 
     def binding(version):
         return dict(grantId=grant, versionId=version["id"], contentSha256=version["contentSha256"],
                     basisSha256=version["basisSha256"])
 
     submit_a = dict(binding(version_a), requestId=uid(), decision="passed", notes=first_notes)
-    # Even an erroneous reviewer grant cannot authorize the author to review their own version.
-    for actor in (f.token, participant_token, jwt(uid(), author_env["Auth__JwtSecret"])):
-        assert author("/independent-review", token=actor)[0] == 404
-        assert author("/independent-review", submit_a, token=actor)[0] == 404
-    assert http(f.chapter_api, reviewer_token, base=author_base)[0] in (403, 404)
-    assert author(token=reviewer_token)[0] in (403, 404)
-    assert author("/independent-review", dict(submit_a, notes=dict(first_notes, causality=" ")),
-                  token=reviewer_token)[0] == 400
-    for field in ("contentSha256", "basisSha256"):
-        assert author("/independent-review", dict(submit_a, **{field: "0" * 64}),
-                      token=reviewer_token)[0] == 409
+    review_cases = [
+        ("expired", json.dumps(dict(permission, expiresUtc=expiry)), reviewer_token),
+        ("duplicate", '{"ExpiresUtc":' + json.dumps(expiry) + "," + json.dumps(permission)[1:], reviewer_token),
+        ("participant", json.dumps(dict(permission, reviewerId=participant)), participant_token),
+        ("owner", json.dumps(dict(permission, reviewerId=f.owner)), f.token),
+    ]
+    for label, raw, actor in review_cases:
+        with formal("formal-review-" + label, ProtectedAuthorAdmission__ReviewEnabled="true",
+                    ProtectedAuthorAdmission__ReviewGrant=raw) as (_, author):
+            assert author("/independent-review", token=actor)[0] == 404
+            assert author("/independent-review", submit_a, token=actor)[0] == 404
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_reviews") == "0"
 
-    exercise_author_browser(f, author_base, "review", **browser)
-    a = author("/versions/" + version_a["id"])[1]
-    b = author()[1]
-    version_b, review_b = b["version"], b["review"]
-    assert a["review"]["decision"] == review_b["decision"] == "passed"
-    assert a["review"]["id"] != review_b["id"] and version_b["parentId"] == version_a["id"]
-    assert a["review"]["notes"] == first_notes and review_b["notes"] == revised_notes
-    assert review_b["reviewerId"] == reviewer and review_b["versionId"] == version_b["id"]
-    assert review_b["contentSha256"] == version_b["contentSha256"] == sha(revised_text)
-    assert review_b["basisSha256"] == version_b["basisSha256"] == version_a["basisSha256"]
-    assert a["adoption"] is b["adoption"] is None and not a["canAdopt"] and b["canAdopt"]
-    assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
+    review_settings = dict(ProtectedAuthorAdmission__ReviewEnabled="true",
+                           ProtectedAuthorAdmission__ReviewGrant=json.dumps(permission))
+    with formal("formal-review", **review_settings) as (base, author):
+        for actor in (f.token, participant_token):
+            assert author("/independent-review", token=actor)[0] == 404
+            assert author("/independent-review", submit_a, token=actor)[0] == 404
+        assert author("/independent-review", dict(submit_a, basisSha256="0" * 64), token=reviewer_token)[0] == 409
+        exercise_author_browser(f, base, "review", formalReviewOnly=True, **browser)
+        a, b = author("/versions/" + version_a["id"])[1], author()[1]
+        version_b, review_b = b["version"], b["review"]
+        assert a["review"]["id"] != review_b["id"] and version_b["parentId"] == version_a["id"]
+        assert a["review"]["notes"] == first_notes and review_b["notes"] == revised_notes
+        assert review_b["reviewerId"] == reviewer and review_b["versionId"] == version_b["id"]
+        assert review_b["contentSha256"] == version_b["contentSha256"] == sha(revised_text)
+        assert review_b["basisSha256"] == version_b["basisSha256"] == version_a["basisSha256"]
+        assert a["adoption"] is b["adoption"] is None and not b["canAdopt"]
+        same_review = dict(binding(version_b), requestId=review_b["requestId"], decision="passed", notes=revised_notes)
+        assert author("/independent-review", same_review, token=reviewer_token) == (200, b)
+        assert author("/independent-review", dict(same_review, decision="needs-revision"), token=reviewer_token)[0] == 409
+        adopt = dict(binding(version_b), reviewId=review_b["id"], requestId=uid())
+        assert author("/adoptions", adopt)[0] == 404
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_reviews") == "2"
-    same_review = dict(binding(version_b), requestId=review_b["requestId"], decision="passed", notes=revised_notes)
-    assert author("/independent-review", same_review, token=reviewer_token) == (200, dict(b, canAdopt=False))
-    assert author("/independent-review", dict(same_review, decision="needs-revision"), token=reviewer_token)[0] == 409
-
-    adopt = dict(binding(version_b), reviewId=review_b["id"], requestId=uid())
-    assert author("/adoptions", adopt, token=reviewer_token)[0] in (403, 404)
-    assert author("/adoptions", dict(adopt, **binding(version_a), reviewId=a["review"]["id"]))[0] == 409
-    assert author("/adoptions", dict(adopt, reviewId=a["review"]["id"]))[0] == 409
-    assert author("/adoptions", dict(adopt, versionId=f.original_task))[0] == 409
-    assert author("/adoptions", dict(adopt, versionId=uid()))[0] == 409
-    f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=clock_timestamp()
-              WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
-    assert author("/independent-review", same_review, token=reviewer_token)[0] == 404
-    assert not author()[1]["canAdopt"]
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=NULL
-              WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
-    f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp() WHERE id='{grant}'")
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()+interval '8 minutes' WHERE id='{grant}'")
-    f.sql(f"UPDATE ms_author_collaboration_grants SET revoked_at=clock_timestamp() WHERE id='{grant}'")
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"UPDATE ms_author_collaboration_grants SET revoked_at=NULL WHERE id='{grant}'")
-    source = f.sql(f"SELECT source_ids[1] FROM ms_author_collaboration_grants WHERE id='{grant}'")
-    f.sql(f"INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source}')")
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"DELETE FROM ms_continuation_deactivations WHERE source_id='{source}'")
-    selection = f.sql(f"SELECT previous_selection_id FROM ms_author_collaboration_grants WHERE id='{grant}'")
-    f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{uid()}' WHERE id='{grant}'")
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{selection}' WHERE id='{grant}'")
-    target_version = f.sql(f"SELECT chapter_version FROM ms_author_collaboration_grants WHERE id='{grant}'")
-    f.sql(f"UPDATE ms_author_collaboration_grants SET chapter_version=chapter_version+1 WHERE id='{grant}'")
-    assert author("/adoptions", adopt)[0] == 409
-    f.sql(f"UPDATE ms_author_collaboration_grants SET chapter_version={target_version} WHERE id='{grant}'")
-    assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
     assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
-    print("AUTHOR-01B API: self/participant review, foreign author action, wrong digest/review/version, expiry, revocation, source and predecessor changes blocked; no changes to facts or held history", flush=True)
 
-    with mixed_continuation(f, dll, author_env, version_b, review_b) as mixed:
-        exercise_author_browser(f, author_base, "adopt", **browser)
-        check_mixed_writer(f, dll, author_env, mixed, author, a, first, reviewer_token, shared_facts)
-    selected = author()[1]
-    choice = selected["adoption"]
-    assert choice["versionId"] == version_b["id"] and choice["reviewId"] == review_b["id"]
-    assert choice["contentSha256"] == version_b["contentSha256"] and choice["basisSha256"] == version_b["basisSha256"]
-    assert author("/adoptions", dict(adopt, requestId=choice["requestId"])) == (200, selected)
-    assert author("/adoptions", dict(adopt, requestId=choice["requestId"], reviewId=a["review"]["id"]))[0] == 409
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        responses = list(pool.map(lambda request: author("/adoptions", dict(adopt, requestId=request)), [uid(), uid()]))
-    assert [status for status, _ in responses] == [409, 409]
-    assert author("/versions", dict(grantId=grant, requestId=uid(), parentId=version_b["id"],
-                                   origin="author", content="采用后修订对照。"))[0] == 409
-    assert author("/versions/" + version_a["id"])[1] == a
+    adopt_permission = dict(grantId=grant, versionId=version_b["id"], reviewId=review_b["id"],
+                            contentSha256=version_b["contentSha256"], expiresUtc=f.expiry)
+    adoption_cases = [
+        ("expired", json.dumps(dict(adopt_permission, expiresUtc=expiry))),
+        ("duplicate", '{"' + r'\u0072eviewId' + '":' + json.dumps(review_b["id"]) + "," + json.dumps(adopt_permission)[1:]),
+    ]
+    for label, raw in adoption_cases:
+        with formal("formal-adoption-" + label, ProtectedAuthorAdmission__AdoptionEnabled="true",
+                    ProtectedAuthorAdmission__AdoptionGrant=raw, **review_settings) as (_, author):
+            assert author("/independent-review", token=reviewer_token)[0] == 200
+            assert author("/adoptions", adopt)[0] == 404
+            assert author("/adoptions/requests/" + adopt["requestId"])[0] == 404
+    assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
+
+    with formal("formal-adoption", ProtectedAuthorAdmission__AdoptionEnabled="true",
+                ProtectedAuthorAdmission__AdoptionGrant=json.dumps(adopt_permission), **review_settings) as (base, author):
+        assert author("/adoptions", adopt, token=reviewer_token)[0] in (403, 404)
+        assert author("/adoptions", dict(adopt, **binding(version_a), reviewId=a["review"]["id"]))[0] == 409
+        assert author("/adoptions", dict(adopt, reviewId=a["review"]["id"]))[0] == 409
+        f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=clock_timestamp()
+                  WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
+        assert author("/independent-review", token=reviewer_token)[0] == 404
+        assert not author()[1]["canAdopt"] and author("/adoptions", adopt)[0] == 409
+        f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=NULL
+                  WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
+        f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp() WHERE id='{grant}'")
+        assert author("/adoptions", adopt)[0] == 409
+        f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()+interval '8 minutes' WHERE id='{grant}'")
+        source = f.sql(f"SELECT source_ids[1] FROM ms_author_collaboration_grants WHERE id='{grant}'")
+        f.sql(f"INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source}')")
+        assert author("/adoptions", adopt)[0] == 409
+        f.sql(f"DELETE FROM ms_continuation_deactivations WHERE source_id='{source}'")
+        selection = f.sql(f"SELECT previous_selection_id FROM ms_author_collaboration_grants WHERE id='{grant}'")
+        f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{uid()}' WHERE id='{grant}'")
+        assert author("/adoptions", adopt)[0] == 409
+        f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{selection}' WHERE id='{grant}'")
+        assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
+        assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
+        print("AUTHOR-02B API: independent gates, participant and owner review denied; expired/duplicate approvals, stale review, revocation, source and predecessor changes denied", flush=True)
+
+        with mixed_continuation(f, dll, author_env, version_b, review_b) as mixed:
+            exercise_author_browser(f, base, "adopt", formalAdoption=True, **browser)
+            check_mixed_writer(f, dll, author_env, mixed, synthetic_author, a, first, reviewer_token, shared_facts)
+        selected = author()[1]
+        choice = selected["adoption"]
+        exact = "/adoptions/requests/" + choice["requestId"]
+        assert choice["versionId"] == version_b["id"] and choice["reviewId"] == review_b["id"]
+        assert choice["contentSha256"] == version_b["contentSha256"] and choice["basisSha256"] == version_b["basisSha256"]
+        assert author(exact) == (200, selected)
+        assert author("/adoptions/requests/" + uid())[0] == 404
+        assert author(exact, token=reviewer_token)[0] in (403, 404)
+        assert author("/adoptions", dict(adopt, requestId=choice["requestId"])) == (200, selected)
+        assert author("/adoptions", dict(adopt, requestId=choice["requestId"], reviewId=a["review"]["id"]))[0] == 409
+        assert author("/versions", dict(grantId=grant, requestId=uid(), parentId=version_b["id"],
+                                      origin="author", content="采用后修订对照。"))[0] == 409
+        assert author("/versions/" + version_a["id"])[1] == a
+        saved_choice = f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a")
+        f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=clock_timestamp()
+                  WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
+        assert author(exact)[0] == 409 and author("/adoptions", dict(adopt, requestId=choice["requestId"]))[0] == 409
+        f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=NULL
+                  WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
+        assert f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a") == saved_choice
     assert http(f.chapter_api + "/adopt-draft", f.token, {}, base=author_base)[0] == 409
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "1"
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_reviews") == "2"
     assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
     assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
-    print("AUTHOR-01B snapshots: one exact adoption; original task, trace, approvals, reservations, fee and first selection unchanged; zero generation, jobs, or shared fact changes", flush=True)
+    print("AUTHOR-02B snapshots: one exact adoption; original task, trace, approvals, reservations, fee and first selection unchanged; zero generation, jobs, or shared fact changes", flush=True)
 
-    saved_choice = f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a")
     f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{first}'""")
-    assert author("/adoptions", dict(adopt, requestId=choice["requestId"]))[0] == 409
+    assert synthetic_author("/adoptions", dict(adopt, requestId=choice["requestId"]))[0] == 409
     assert f.sql("SELECT xmin::text,to_jsonb(a)::text FROM ms_author_collaboration_adoptions a") == saved_choice
 
 

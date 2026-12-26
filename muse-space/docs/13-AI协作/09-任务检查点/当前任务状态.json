@@ -1,12 +1,12 @@
 {
   "id": "GEN-P2-P0-2",
-  "stage": "模式 A · 作品优先 · 《亲领》已采用 1/8，第二章原任务 HOLD，AUTHOR-02A 正式准入配置 P1 返工",
+  "stage": "模式 A · 作品优先 · 《亲领》已采用 1/8，第二章原任务 HOLD，AUTHOR-02B 正式审读与明确采用合成实施",
   "goal": "在 MuseSpace 中由 LeoNiu 与 Agent 协作完成、修订、通读并保存《往生门》首案八章。作者终验并决定真实发表，依据市场反馈和持续创作体验再决定平台投入。工程、协作成稿、自动化能力、发表及市场结论分开记录。",
   "branch": "codex-staging",
-  "base": "be131d631ec1ffec48879cd540afadcbc0af4269",
+  "base": "9c27daf2d0dc6f83d1e5270db4b7594ce43dc232",
   "updated": "2026-12-26",
   "record": "muse-space/docs/06-开发记录/进行中/AUTHOR-02-正式第二章协作准入.md",
-  "verification": "基线 be131d6 原 PM 唯一 P1 NO-GO，数据库 21/21、准入组件 9/15。修复代码 547e38e 的同版 CI #206 三项通过，PM 解析探针复跑 15/15，歧义配置 36 次真实 HTTP 全拒绝，合法保存回读通过，旧单与费用证据一致。",
-  "next": "原 PM 按新候选 SHA 独立专项复验唯一 P1。正式第二章 HOLD，作品 1/8。",
+  "verification": "原 PM 独立复验 9c27daf，CI #207 三项通过，AUTHOR-02A P1 关闭、工程 GO，批准 AUTHOR-02B 合成实施。",
+  "next": "同版核验正式独立审读、修订重审、作者采用、断线按号回查与重登，保留原 HOLD、首章、费用和凭据证据。交原 PM 独立复验，作品 1/8。",
   "exceptions": {}
 }

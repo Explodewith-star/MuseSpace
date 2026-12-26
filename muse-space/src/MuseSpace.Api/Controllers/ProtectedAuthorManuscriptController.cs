@@ -30,41 +30,47 @@ public sealed partial class ProtectedAuthorManuscriptController(
         string Origin, string Content, string ContentSha256, string BasisSha256, DateTime CreatedAt);
 
     public sealed record Manuscript(Guid GrantId, Version? Version, Review? Review, Adoption? Adoption, bool CanAdopt = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SaveOnly = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SaveOnly = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ReviewEnabled = null);
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private enum FormalAccess { None, Owner, Review, Adoption }
 
     [HttpGet, ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Read(Guid projectId, Guid chapterId, CancellationToken ct) =>
-        Run(projectId, chapterId, false, scope => ReadManuscript(scope), ct, allowFormal: true);
+        Run(projectId, chapterId, false, scope => ReadManuscript(scope), ct, FormalAccess.Owner);
 
     [HttpGet("versions/{versionId:guid}"), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> ReadExact(
         Guid projectId, Guid chapterId, Guid versionId, CancellationToken ct) =>
-        Run(projectId, chapterId, false, scope => ReadManuscript(scope, versionId: versionId), ct, allowFormal: true);
+        Run(projectId, chapterId, false, scope => ReadManuscript(scope, versionId: versionId), ct, FormalAccess.Owner);
 
     [HttpGet("requests/{requestId:guid}"), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> ReadRequest(Guid projectId, Guid chapterId, Guid requestId,
         CancellationToken ct) =>
-        Run(projectId, chapterId, false, scope => ReadManuscript(scope, requestId: requestId), ct, allowFormal: true);
+        Run(projectId, chapterId, false, scope => ReadManuscript(scope, requestId: requestId), ct, FormalAccess.Owner);
 
     [HttpPost("versions"), RequestSizeLimit(400_000), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Save(
         Guid projectId, Guid chapterId, SaveVersion input, CancellationToken ct) =>
-        Run(projectId, chapterId, false, scope => SaveVersionAsync(scope, input), ct, allowFormal: true);
+        Run(projectId, chapterId, false, scope => SaveVersionAsync(scope, input), ct, FormalAccess.Owner);
 
     private async Task<ActionResult<ApiResponse<T>>> Run<T>(
         Guid project, Guid chapter, bool reviewerAccess,
-        Func<Scope, Task<ActionResult<ApiResponse<T>>>> action, CancellationToken ct, bool allowFormal = false)
+        Func<Scope, Task<ActionResult<ApiResponse<T>>>> action, CancellationToken ct, FormalAccess accessMode = FormalAccess.None)
     {
         Response.Headers.CacheControl = "no-store";
-        var formal = allowFormal ? ProtectedAuthorAdmission.Read(configuration, host.EnvironmentName) : null;
+        var formal = accessMode != FormalAccess.None ? ProtectedAuthorAdmission.Read(configuration, host.EnvironmentName) : null;
         if (formal is null && !ProtectedAuthorFixture.IsEnabled(configuration, host.EnvironmentName))
             return NotFound(ApiResponse<T>.Fail("协作稿入口未开放。"));
         if (!ProjectRequesterIdentity.TryRead(User, out var person) || person is not Guid actor)
             return Unauthorized(ApiResponse<T>.Fail("需要已授权的个人账号。"));
-        if (formal is not null && (formal.OwnerId != actor || formal.ProjectId != project || formal.ChapterId != chapter))
-            return NotFound(ApiResponse<T>.Fail("未找到获准保存的协作稿。"));
+        var formalReview = formal is null ? null : ProtectedAuthorAdmission.ReadReview(configuration, formal);
+        var formalAdoption = formal is null ? null : ProtectedAuthorAdmission.ReadAdoption(configuration, formal);
+        if (formal is not null && (formal.ProjectId != project || formal.ChapterId != chapter ||
+            (reviewerAccess ? formalReview?.ReviewerId != actor : formal.OwnerId != actor) ||
+            accessMode == FormalAccess.Adoption && (formalReview is null || formalAdoption is null)))
+            return NotFound(ApiResponse<T>.Fail("未找到当前操作获准的协作稿。"));
 
         try
         {
@@ -102,13 +108,13 @@ public sealed partial class ProtectedAuthorManuscriptController(
                 """, ct);
             var grant = await ReadGrant(project, chapter, target.OutlineId, owner, transaction, ct);
             if (grant is null ||
-                formal is not null && (formal.OutlineId != target.OutlineId || formal.GrantId != grant.Id ||
+                formal is not null && (formal.OwnerId != owner || formal.OutlineId != target.OutlineId || formal.GrantId != grant.Id ||
                     formal.BasisSha256 != grant.BasisSha256 || formal.ExpiresUtc <= DateTimeOffset.UtcNow) ||
                 await StagedDerivedPublication.ReadRoleSelectionIdAsync(db, owner, project, target.OutlineId,
                     grant.PreviousChapter, ct) != grant.Selection)
                 return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
-            var scope = new Scope(chapter, owner, actor, grant, transaction, ct, formal);
-            if (reviewerAccess && !await ActiveReviewer(scope, actor))
+            var scope = new Scope(chapter, owner, actor, grant, transaction, ct, formal, formalReview, formalAdoption);
+            if (reviewerAccess && (formalReview?.ExpiresUtc <= DateTimeOffset.UtcNow || !await ActiveReviewer(scope, actor)))
                 return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
             return await action(scope);
         }
@@ -122,7 +128,11 @@ public sealed partial class ProtectedAuthorManuscriptController(
     private sealed record Grant(Guid Id, Guid PreviousChapter, Guid Selection, string BasisSha256);
 
     private sealed record Scope(Guid Chapter, Guid Owner, Guid Actor, Grant Grant,
-        IDbContextTransaction Transaction, CancellationToken Ct, ProtectedAuthorAdmission.Grant? Formal);
+        IDbContextTransaction Transaction, CancellationToken Ct, ProtectedAuthorAdmission.Grant? Formal,
+        ProtectedAuthorAdmission.ReviewGrant? FormalReview, ProtectedAuthorAdmission.AdoptionGrant? FormalAdoption)
+    {
+        public bool? ReviewEnabled => Formal is null ? null : FormalReview is not null;
+    }
 
     private async Task<ActionResult<ApiResponse<Manuscript>>> ReadManuscript(
         Scope scope, Guid? versionId = null, Guid? requestId = null)
@@ -151,7 +161,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
 
         var latest = await ReadVersion(scope);
         if (latest?.Id != input.ParentId || latest is not null && latest.BasisSha256 != grant.BasisSha256 ||
-            scope.Formal is null && await ReadAdoption(scope) is not null)
+            await ReadAdoption(scope) is not null)
             return Held();
 
         var id = Guid.NewGuid();
@@ -173,7 +183,8 @@ public sealed partial class ProtectedAuthorManuscriptController(
         await scope.Transaction.CommitAsync(scope.Ct);
         return Ok(ApiResponse<Manuscript>.Ok(new(grant.Id,
             new(id, grant.Id, input.RequestId, revision, input.ParentId, input.Origin!, input.Content!, sha,
-                grant.BasisSha256, created), null, null, SaveOnly: scope.Formal is not null)));
+                grant.BasisSha256, created), null, null, SaveOnly: scope.ReviewEnabled == false,
+            ReviewEnabled: scope.ReviewEnabled)));
     }
 
     private async Task<Grant?> ReadGrant(Guid project, Guid chapter, Guid outline, Guid owner,

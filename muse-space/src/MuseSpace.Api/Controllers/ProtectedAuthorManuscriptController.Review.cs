@@ -31,17 +31,22 @@ public sealed partial class ProtectedAuthorManuscriptController
     [HttpGet("independent-review"), SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> ReadForReview(
         Guid projectId, Guid chapterId, CancellationToken ct) =>
-        Run(projectId, chapterId, true, scope => ReadManuscript(scope), ct);
+        Run(projectId, chapterId, true, scope => ReadManuscript(scope), ct, FormalAccess.Review);
 
     [HttpPost("independent-review"), RequestSizeLimit(180_000), SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> RecordReview(
         Guid projectId, Guid chapterId, SubmitReview input, CancellationToken ct) =>
-        Run(projectId, chapterId, true, scope => ReviewAsync(scope, input), ct);
+        Run(projectId, chapterId, true, scope => ReviewAsync(scope, input), ct, FormalAccess.Review);
 
     [HttpPost("adoptions"), RequestSizeLimit(4096), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Adopt(
         Guid projectId, Guid chapterId, ChooseVersion input, CancellationToken ct) =>
-        Run(projectId, chapterId, false, scope => AdoptAsync(scope, input), ct);
+        Run(projectId, chapterId, false, scope => AdoptAsync(scope, input), ct, FormalAccess.Adoption);
+
+    [HttpGet("adoptions/requests/{requestId:guid}"), ProjectAccess, SkipLlmPreference]
+    public Task<ActionResult<ApiResponse<Manuscript>>> ReadAdoptionRequest(
+        Guid projectId, Guid chapterId, Guid requestId, CancellationToken ct) =>
+        Run(projectId, chapterId, false, scope => RecoverAdoptionAsync(scope, requestId), ct, FormalAccess.Adoption);
 
     private async Task<ActionResult<ApiResponse<Manuscript>>> ReviewAsync(Scope scope, SubmitReview input)
     {
@@ -72,17 +77,19 @@ public sealed partial class ProtectedAuthorManuscriptController
             WHERE g.id=@grant AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
                 AND m.role='reviewer' AND m.user_id<>g.owner_id
                 AND m.revoked_at IS NULL AND m.expires_at>clock_timestamp()
+                AND @permissionExpiry>clock_timestamp()
             RETURNING created_at
             """, ("id", id), ("grant", scope.Grant.Id), ("version", version.Id), ("request", input.RequestId),
             ("actor", scope.Actor), ("content", version.ContentSha256), ("basis", version.BasisSha256),
-            ("decision", input.Decision), ("notes", JsonSerializer.Serialize(input.Notes, JsonSerializerOptions.Web)));
+            ("decision", input.Decision), ("notes", JsonSerializer.Serialize(input.Notes, JsonSerializerOptions.Web)),
+            ("permissionExpiry", OperationExpiry(scope)));
         if (await insert.ExecuteScalarAsync(scope.Ct) is not DateTime created)
             return Held();
 
         await scope.Transaction.CommitAsync(scope.Ct);
         return Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version,
             new(id, version.Id, input.RequestId, scope.Actor, version.ContentSha256, version.BasisSha256,
-                input.Decision!, input.Notes!, created), null)));
+                input.Decision!, input.Notes!, created), null, ReviewEnabled: scope.ReviewEnabled)));
     }
 
     private async Task<ActionResult<ApiResponse<Manuscript>>> AdoptAsync(Scope scope, ChooseVersion input)
@@ -93,15 +100,14 @@ public sealed partial class ProtectedAuthorManuscriptController
         if (version is null || !Matches(scope, version, input.GrantId, input.VersionId, input.ContentSha256, input.BasisSha256))
             return Held();
         var review = await ReadReview(scope, version.Id);
-        if (review is not { Decision: "passed" } || review.Id != input.ReviewId ||
-            !await ActiveReviewer(scope, review.ReviewerId))
+        if (review is null || review.Id != input.ReviewId || !await CanChoose(scope, version, review))
             return Held();
 
         var prior = await ReadAdoption(scope);
         if (prior is not null)
             return prior.RequestId == input.RequestId && prior.GrantId == scope.Grant.Id &&
                 prior.VersionId == version.Id && prior.ReviewId == review.Id
-                ? Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review, prior)))
+                ? Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review, prior, ReviewEnabled: scope.ReviewEnabled)))
                 : Held();
 
         var id = Guid.NewGuid();
@@ -114,31 +120,73 @@ public sealed partial class ProtectedAuthorManuscriptController
             WHERE g.id=@grant AND g.owner_id=@actor AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
                 AND m.role='reviewer' AND m.user_id<>g.owner_id
                 AND m.revoked_at IS NULL AND m.expires_at>clock_timestamp()
+                AND @permissionExpiry>clock_timestamp()
             RETURNING created_at
             """, ("id", id), ("grant", scope.Grant.Id), ("version", version.Id), ("review", review.Id),
             ("request", input.RequestId), ("actor", scope.Actor), ("reviewer", review.ReviewerId),
-            ("content", version.ContentSha256), ("basis", version.BasisSha256));
+            ("content", version.ContentSha256), ("basis", version.BasisSha256),
+            ("permissionExpiry", OperationExpiry(scope, adopting: true)));
         if (await insert.ExecuteScalarAsync(scope.Ct) is not DateTime created)
             return Held();
 
         await scope.Transaction.CommitAsync(scope.Ct);
         return Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review,
             new(id, scope.Grant.Id, version.Id, review.Id, input.RequestId,
-                version.ContentSha256, version.BasisSha256, created))));
+                version.ContentSha256, version.BasisSha256, created), ReviewEnabled: scope.ReviewEnabled)));
+    }
+
+    private async Task<ActionResult<ApiResponse<Manuscript>>> RecoverAdoptionAsync(Scope scope, Guid requestId)
+    {
+        var adoption = await ReadAdoption(scope);
+        if (adoption is null || adoption.RequestId != requestId || adoption.GrantId != scope.Grant.Id)
+            return NotFound(ApiResponse<Manuscript>.Fail("未找到当前授权下的采用请求。"));
+        var version = await ReadVersion(scope);
+        if (version is null ||
+            !Matches(scope, version, adoption.GrantId, adoption.VersionId, adoption.ContentSha256, adoption.BasisSha256))
+            return Held();
+        var review = await ReadReview(scope, version.Id);
+        if (review is null || review.Id != adoption.ReviewId || !await CanChoose(scope, version, review))
+            return Held();
+        return Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review, adoption,
+            ReviewEnabled: scope.ReviewEnabled)));
     }
 
     private async Task<Manuscript> Describe(Scope scope, Version? version)
     {
-        if (scope.Formal is not null)
-            return new(scope.Grant.Id, version, null, null, SaveOnly: true);
         if (version is null)
-            return new(scope.Grant.Id, null, null, null);
+            return new(scope.Grant.Id, null, null, null, SaveOnly: scope.ReviewEnabled == false,
+                ReviewEnabled: scope.ReviewEnabled);
 
         var review = await ReadReview(scope, version.Id);
         var adoption = await ReadAdoption(scope);
-        var canAdopt = adoption is null && scope.Actor == scope.Owner && review is { Decision: "passed" } &&
-            (await ReadVersion(scope))?.Id == version.Id && await ActiveReviewer(scope, review.ReviewerId);
-        return new(scope.Grant.Id, version, review, adoption?.VersionId == version.Id ? adoption : null, canAdopt);
+        var canAdopt = adoption is null && scope.Actor == scope.Owner && review is not null &&
+            (await ReadVersion(scope))?.Id == version.Id && await CanChoose(scope, version, review);
+        return new(scope.Grant.Id, version, review, adoption?.VersionId == version.Id ? adoption : null, canAdopt,
+            SaveOnly: scope.ReviewEnabled == false && review is null && adoption is null,
+            ReviewEnabled: scope.ReviewEnabled);
+    }
+
+    private async Task<bool> CanChoose(Scope scope, Version version, Review review)
+    {
+        if (review.Decision != "passed" || review.ContentSha256 != version.ContentSha256 ||
+            review.BasisSha256 != version.BasisSha256 || version.BasisSha256 != scope.Grant.BasisSha256)
+            return false;
+        if (scope.Formal is not null && (scope.FormalAdoption is not { } authorization ||
+            authorization.VersionId != version.Id || authorization.ReviewId != review.Id ||
+            authorization.ContentSha256 != version.ContentSha256 || scope.FormalReview?.ReviewerId != review.ReviewerId ||
+            OperationExpiry(scope, adopting: true) <= DateTimeOffset.UtcNow))
+            return false;
+        return await ActiveReviewer(scope, review.ReviewerId);
+    }
+
+    private static DateTimeOffset OperationExpiry(Scope scope, bool adopting = false)
+    {
+        var expiry = scope.Formal?.ExpiresUtc ?? DateTimeOffset.MaxValue;
+        if (scope.FormalReview is { } review && review.ExpiresUtc < expiry)
+            expiry = review.ExpiresUtc;
+        if (adopting && scope.FormalAdoption is { } adoption && adoption.ExpiresUtc < expiry)
+            expiry = adoption.ExpiresUtc;
+        return expiry;
     }
 
     private async Task<bool> ActiveReviewer(Scope scope, Guid reviewer)

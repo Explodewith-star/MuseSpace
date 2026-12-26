@@ -199,11 +199,19 @@ try
             if (request.Method is not ("GET" or "HEAD"))
             {
                 var grant = ProtectedAuthorAdmission.Read(app.Configuration, app.Environment.EnvironmentName);
-                var savePath = grant is null ? null :
-                    $"/api/projects/{grant.ProjectId:D}/chapters/{grant.ChapterId:D}/protected-author-manuscript-v1/versions";
+                var manuscriptPath = grant is null ? null :
+                    $"/api/projects/{grant.ProjectId:D}/chapters/{grant.ChapterId:D}/protected-author-manuscript-v1";
+                var review = grant is null ? null : ProtectedAuthorAdmission.ReadReview(app.Configuration, grant);
+                var adoption = grant is null ? null : ProtectedAuthorAdmission.ReadAdoption(app.Configuration, grant);
+                var path = request.Path.Value;
+                var allowed = string.Equals(path, "/api/auth/login", StringComparison.OrdinalIgnoreCase) ||
+                    manuscriptPath is not null &&
+                    (string.Equals(path, manuscriptPath + "/versions", StringComparison.OrdinalIgnoreCase) ||
+                     review is not null && string.Equals(path, manuscriptPath + "/independent-review", StringComparison.OrdinalIgnoreCase) ||
+                     review is not null && adoption is not null &&
+                        string.Equals(path, manuscriptPath + "/adoptions", StringComparison.OrdinalIgnoreCase));
                 if (!HttpMethods.IsPost(request.Method) || request.QueryString.HasValue ||
-                    (!string.Equals(request.Path.Value, "/api/auth/login", StringComparison.OrdinalIgnoreCase) &&
-                     !string.Equals(request.Path.Value, savePath, StringComparison.OrdinalIgnoreCase)))
+                    !allowed)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
