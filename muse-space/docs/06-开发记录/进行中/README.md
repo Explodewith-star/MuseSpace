@@ -8,6 +8,7 @@
 
 - [GEN-P2-P0-1](GEN-P2-P0-1.md)
 - [GEN-P2-P0-2](GEN-P2-P0-2.md)
+- [RETRY-03C：正式第二章原请求只读核验](RETRY-03C-正式第二章原请求只读核验.md)
 - [INFRA-001：统一模型调用服务方案](INFRA-001.md)
 
 - [INFRA-002：隔离验收环境](INFRA-002.md)
