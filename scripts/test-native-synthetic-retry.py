@@ -6,7 +6,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import hmac
-import http.server
+import http.server as http_server
 import importlib.util
 import json
 import os
@@ -664,7 +664,7 @@ def fork_v5_fixture(f, execute, case, copy_mailbox=False):
 def author_model_counter():
     calls = []
 
-    class Count(http.server.BaseHTTPRequestHandler):
+    class Count(http_server.BaseHTTPRequestHandler):
         def do_POST(self):
             calls.append(self.command)
             self.send_response(503)
@@ -675,7 +675,7 @@ def author_model_counter():
         def log_message(self, *_):
             pass
 
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Count) as server:
+    with http_server.ThreadingHTTPServer(("127.0.0.1", 0), Count) as server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
