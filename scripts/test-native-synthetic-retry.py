@@ -858,19 +858,28 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
         f.retry, f.request, f.grant_sha = f.chapter, f.original, original_sha
         native_env = {k: v for k, v in f.env.items() if not k.startswith("MUSESPACE_NATIVE_SYNTHETIC_RETRY_")}
         author_base = f"http://127.0.0.1:{port()}"
-        author_env = support_env(f, ROLE, ASPNETCORE_ENVIRONMENT="SyntheticAuthorCollaboration",
-            DOTNET_ENVIRONMENT="SyntheticAuthorCollaboration", ASPNETCORE_URLS=author_base,
-            ProtectedAuthorManuscript__SyntheticEnabled="true")
-        path = f.chapter_api + "/protected-author-manuscript-v1"
         try:
-            with f.host(dll, environment=native_env, label="author-original-writer"), \
-                 f.host(dll, environment=author_env, label="author-collaboration"):
+            with contextlib.ExitStack() as hosts:
+                upstream, model_calls = hosts.enter_context(author_model_counter())
+                provider_pins = {f"{name}__BaseUrl": upstream for name in ("Llm", "OpenRouter", "DeepSeek", "Venice", "Embedding")}
+                author_env = support_env(f, ROLE, ASPNETCORE_ENVIRONMENT="SyntheticAuthorCollaboration",
+                    DOTNET_ENVIRONMENT="SyntheticAuthorCollaboration", ASPNETCORE_URLS=author_base,
+                    ProtectedAuthorManuscript__SyntheticEnabled="true", **provider_pins)
+                hosts.enter_context(f.host(dll, environment=native_env, label="author-original-writer"))
+                hosts.enter_context(f.host(dll, environment=author_env, label="author-collaboration"))
+                path = f.chapter_api + "/protected-author-manuscript-v1"
                 assert http(native_path, f.token, original_body)[0] == 202
                 wait(lambda: f.offer("LlmGenerate").exists())
                 f.sql(f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{pins[0]["sourceId"]}')""")
                 approved = pins[1:]
                 grant = create_collaboration_grant(f, first, selected, approved)
                 before = f.blocked_snapshot(), v5_retained(f, first)
+                original_proofs = [
+                    *f.old_files, f.files / "native-phase-7.slot",
+                    f.files / f"{f.chapter}.LlmGenerate.native-reserved.json",
+                    *f.approval.iterdir(),
+                ]
+                proof_bytes = {path: path.read_bytes() for path in original_proofs}
                 jobs = f.sql("SELECT count(*) FROM hangfire.job")
                 def shared_facts():
                     return tuple(f.sql(f"""SELECT xmin::text,to_jsonb(t)::text FROM {table} t
@@ -894,8 +903,12 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                               parentId=second["parentId"], origin=second["origin"], content=revised_text)
                 assert author("/versions", replay) == (200, latest)
                 assert author("/versions", dict(replay, content="同键异参合成对照。"))[0] == 409
-                assert author(token=jwt(uid(), author_env["Auth__JwtSecret"]))[0] in (401, 403, 404)
-                assert http(path.replace(f.project, uid(), 1), f.token, base=author_base)[0] in (403, 404)
+                foreign_token = jwt(uid(), author_env["Auth__JwtSecret"])
+                foreign_project = path.replace(f.project, uid(), 1)
+                assert author(token=foreign_token)[0] in (401, 403, 404)
+                assert author("/versions", replay, token=foreign_token)[0] in (401, 403, 404)
+                assert http(foreign_project, f.token, base=author_base)[0] in (403, 404)
+                assert http(foreign_project + "/versions", f.token, replay, base=author_base)[0] in (403, 404)
                 forks = [dict(replay, requestId=uid(), parentId=second["id"], content=word)
                          for word in ("并发修订甲。", "并发修订乙。")]
                 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -906,7 +919,8 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                 assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "3"
                 assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
                 assert (f.blocked_snapshot(), v5_retained(f, first)) == before and shared_facts() == shared
-                print("AUTHOR-01A API: exact revision read, same-key replay, conflicting key and concurrent overwrite blocked; zero new jobs, generation and shared facts unchanged", flush=True)
+                assert not model_calls
+                print("AUTHOR-01A API: exact revision read, same-key replay, conflicting key, foreign owner/project and concurrent overwrite blocked; model, queue and shared facts delta 0", flush=True)
 
                 versions = f.sql("SELECT xmin::text,to_jsonb(v)::text FROM ms_author_collaboration_versions v ORDER BY revision")
                 f.answer("LlmGenerate", role_reply(SECOND_LINE))
@@ -917,16 +931,24 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                 assert not (f.files / (f.chapter + ".LlmGenerate.consumed")).exists()
                 assert not f.sql(f"""SELECT "Payload"::jsonb->>'originalWriterReply' FROM chapter_draft_traces
                                      WHERE "TaskId"='{f.chapter}'""")
+                terminal = f.blocked_snapshot()
                 assert http(native_path, f.token, original_body)[0] == 409
+                assert f.blocked_snapshot() == terminal
+                assert {path: path.read_bytes() for path in original_proofs} == proof_bytes
+                assert v5_retained(f, first)[:3] == before[1][:3]
                 assert f.sql("SELECT xmin::text,to_jsonb(v)::text FROM ms_author_collaboration_versions v ORDER BY revision") == versions
                 assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
                 assert f.count_new() == 0
-                print("AUTHOR-01A original writer: late reply held, zero consumption or saved reply; collaboration versions byte-stable", flush=True)
+                print("AUTHOR-01A original writer: late reply held, zero consumption or saved reply; original approval, reservation, fee proof and collaboration versions byte-stable", flush=True)
 
                 pending = dict(replay, requestId=uid(), parentId=version["id"])
                 f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()-interval '1 second' WHERE id='{grant}'")
                 assert author()[0] == 409 and author("/versions", pending)[0] == 409
                 f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()+interval '8 minutes' WHERE id='{grant}'")
+                f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{uid()}' WHERE id='{grant}'")
+                assert author()[0] == 409 and author("/versions", pending)[0] == 409
+                f.sql(f"""UPDATE ms_author_collaboration_grants SET previous_selection_id='{selected["roleSelectionId"]}'
+                          WHERE id='{grant}'""")
                 expired_source, replacement = approved[0], uid()
                 approved_text = "新批准的合成来源。"
                 f.sql(f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{expired_source["sourceId"]}');
@@ -943,15 +965,16 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                 current = dict(replay, grantId=fresh, requestId=uid(), parentId=None, content="新授权下的合成版本。")
                 assert author("/versions", current)[0] == 200
                 assert author("/versions/" + version["id"])[0] == 404
-                assert http(f.chapter_api, f.token, base=author_base)[1]["draftText"] is None
+                chapter_page = data_of(f.chapter_api, f.token, base=author_base)
+                assert chapter_page["draftText"] is None and chapter_page["finalText"] is None
                 assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "4"
                 f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{f.chapter}'""")
                 assert author()[0] == 409 and author("/versions", current)[0] == 409
                 assert f.sql("SELECT count(*) FROM ms_author_collaboration_versions") == "4"
                 assert f.sql("SELECT count(*) FROM hangfire.job") == jobs
                 assert f.count_new() == 0
-                assert shared_facts() == shared
-                print("AUTHOR-01A grants: expired, replaced-source, revoked-grant and stale-target blocked; new pinned source authorized", flush=True)
+                assert shared_facts() == shared and not model_calls
+                print("AUTHOR-01A grants: expired, wrong selected parent, replaced-source, revoked-grant and stale-target blocked; new pinned source authorized", flush=True)
         finally:
             f.retry, f.request, f.grant_sha = old_attempt
 

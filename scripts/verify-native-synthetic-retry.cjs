@@ -96,11 +96,14 @@ async function verifyAuthor(browser, origin) {
     const page = await context.newPage()
     page.setDefaultTimeout(20000)
     await page.goto(origin + '/login')
+    await page.getByRole('button', { name: '知道了', exact: true }).click()
     await page.getByLabel('手机号', { exact: true }).fill(fixture.phone)
-    await Promise.all([
-      page.waitForURL(origin + '/projects'),
+    const [login] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login'),
       page.getByRole('button', { name: '登录', exact: true }).click(),
     ])
+    assert.equal(login.status(), 200, 'ordinary author login')
+    await page.waitForURL(origin + '/projects')
     await page.goto(origin + fixture.path)
     const guide = page.getByRole('button', { name: '知道了', exact: true })
     if (await guide.isVisible()) await guide.click()
