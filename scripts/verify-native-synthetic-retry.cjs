@@ -15,6 +15,7 @@ const proxy = http.createServer((req, res) => {
       res.writeHead(response.statusCode, response.headers)
       response.pipe(res)
     })
+    upstream.setTimeout(10000, () => upstream.destroy())
     upstream.on('error', () => res.writeHead(502).end())
     req.pipe(upstream)
     return
@@ -84,8 +85,9 @@ async function verify() {
     assert.ok(lookups.length && new Set(lookups).size === 1)
     console.log('browser: two tabs, one POST, exact request refresh and synthetic draft reread')
   } finally {
-    await browser.close()
     proxy.close()
+    proxy.closeAllConnections()
+    await browser.close()
   }
 }
 
@@ -95,6 +97,7 @@ async function verifyAuthor(browser, origin) {
     await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
     const page = await context.newPage()
     page.setDefaultTimeout(20000)
+    page.setDefaultNavigationTimeout(20000)
     await page.goto(origin + '/login')
     await page.getByRole('button', { name: '知道了', exact: true }).click()
     await page.getByLabel('手机号', { exact: true }).fill(fixture.phone)
@@ -103,10 +106,15 @@ async function verifyAuthor(browser, origin) {
       page.getByRole('button', { name: '登录', exact: true }).click(),
     ])
     assert.equal(login.status(), 200, 'ordinary author login')
+    console.log('AUTHOR-01A browser: ordinary login returned 200')
     await page.waitForURL(origin + '/projects')
-    await page.goto(origin + fixture.path)
-    const guide = page.getByRole('button', { name: '知道了', exact: true })
-    if (await guide.isVisible()) await guide.click()
+    const panelPath = '/api' + fixture.path + '/protected-author-manuscript-v1'
+    const [scope] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === panelPath),
+      page.goto(origin + fixture.path),
+    ])
+    assert.equal(scope.status(), 200, 'authorized author panel lookup')
+    console.log('AUTHOR-01A browser: author panel lookup returned 200')
     return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
   }
   const first = await signIn()
@@ -114,10 +122,12 @@ async function verifyAuthor(browser, origin) {
   await editor.fill(fixture.firstText)
   await first.panel.getByRole('button', { name: '保存协作稿' }).click()
   await first.panel.getByText('第 1 版', { exact: true }).waitFor()
+  console.log('AUTHOR-01A browser: initial revision displayed')
   await editor.fill(fixture.revisionText)
   await first.panel.getByLabel('创作来源').selectOption('agent-assisted')
   await first.panel.getByRole('button', { name: '保存修订' }).click()
   await first.panel.getByText('第 2 版', { exact: true }).waitFor()
+  console.log('AUTHOR-01A browser: second revision displayed')
   await first.page.reload()
   await first.panel.getByText('第 2 版', { exact: true }).waitFor()
   assert.equal(await editor.inputValue(), fixture.revisionText)
@@ -130,4 +140,4 @@ async function verifyAuthor(browser, origin) {
   await reopened.context.close()
   console.log('AUTHOR-01A browser: two real logins, initial save, author-confirmed revision, refresh and exact reread')
 }
-verify().catch(error => { console.error(error); proxy.close(); process.exitCode = 1 })
+verify().catch(error => { console.error(error); proxy.close(); proxy.closeAllConnections(); process.exitCode = 1 })

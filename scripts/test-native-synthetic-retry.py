@@ -829,8 +829,14 @@ def exercise_author_browser(f, author_base):
     profile = f.root / "author-browser.json"
     phase.write(profile, dict(api=author_base, path=f.page, authorManuscript=True, phone=phone,
                               firstText=first_text, revisionText=revised_text))
-    result = subprocess.run(["node", "scripts/verify-native-synthetic-retry.cjs", str(profile)], env=ENV,
-                            capture_output=True, timeout=85)
+    try:
+        result = subprocess.run(["node", "scripts/verify-native-synthetic-retry.cjs", str(profile)], env=ENV,
+                                capture_output=True, timeout=85)
+    except subprocess.TimeoutExpired as failure:
+        for output in (failure.stdout, failure.stderr):
+            if output:
+                print(output.decode(errors="replace")[-3500:], file=sys.stderr, flush=True)
+        raise
     print(result.stdout.decode(errors="replace"), end="", flush=True)
     if result.returncode:
         print(result.stderr.decode(errors="replace")[-3500:], file=sys.stderr)
@@ -886,6 +892,8 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                         WHERE "StoryProjectId"='{f.project}' ORDER BY "Id" """)
                         for table in ("chapter_events", "canon_facts", "plot_threads"))
                 shared = shared_facts()
+                assert http(path, f.token, base=author_base) == (200, dict(grantId=grant, version=None))
+                print("AUTHOR-01A API: independent author grant found with no saved versions", flush=True)
                 first_text, revised_text = exercise_author_browser(f, author_base)
 
                 def author(path_suffix="", body=None, token=f.token):
