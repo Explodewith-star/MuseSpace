@@ -40,6 +40,7 @@ async function verify() {
       if (fixture.authorStage === 'review') await verifyAuthorReview(browser, origin)
       else if (fixture.authorStage === 'adopt') await verifyAuthorAdoption(browser, origin)
       else if (fixture.authorStage === 'mixed') await verifyMixedPreflight(browser, origin)
+      else if (fixture.authorStage === 'formal') await verifyFormalSave(browser, origin)
       else await verifyAuthor(browser, origin)
       return
     }
@@ -149,6 +150,44 @@ async function verifyMixedPreflight(browser, origin) {
   await section.getByText('第二章 · 作者已采用的协作稿', { exact: true }).waitFor()
   await context.close()
   console.log('AUTHOR-01C browser: real third chapter preflight and exact Native/collaboration selection IDs')
+}
+
+async function verifyFormalSave(browser, origin) {
+  const first = await authorPage(browser, origin)
+  const editor = first.panel.getByLabel('协作稿正文')
+  let postCount = 0
+  let lostRequest
+  await first.page.route(origin + authorApi + '/versions', async route => {
+    postCount++
+    lostRequest = route.request().postDataJSON().requestId
+    const committed = await route.fetch()
+    await route.abort('connectionreset')
+    assert.equal(committed.status(), 200)
+  })
+  await editor.fill(fixture.firstText)
+  await first.panel.getByRole('button', { name: '保存协作稿' }).click()
+  await first.panel.getByText('保存尚未确认，可按原请求查询或重试同一次提交。', { exact: true }).waitFor()
+  const recovered = first.page.waitForResponse(response =>
+    new URL(response.url()).pathname === authorApi + '/requests/' + lostRequest && response.request().method() === 'GET')
+  await first.page.reload()
+  assert.equal((await recovered).status(), 200)
+  await first.panel.getByText('按原请求找回第 1 版。', { exact: true }).waitFor()
+  assert.equal(postCount, 1)
+  assert.equal(await editor.inputValue(), fixture.firstText)
+  await first.page.unroute(origin + authorApi + '/versions')
+  await editor.fill(fixture.revisionText)
+  await first.panel.getByLabel('创作来源').selectOption('agent-assisted')
+  await first.panel.getByRole('button', { name: '保存修订' }).click()
+  await first.panel.getByText('第 2 版', { exact: true }).waitFor()
+  assert.equal(await first.panel.getByRole('link', { name: '独立审读入口' }).count(), 0)
+  await first.context.close()
+
+  const reopened = await authorPage(browser, origin)
+  await reopened.panel.getByText('第 2 版', { exact: true }).waitFor()
+  assert.equal(await reopened.panel.getByLabel('协作稿正文').inputValue(), fixture.revisionText)
+  assert.equal(await reopened.panel.getByLabel('创作来源').inputValue(), 'agent-assisted')
+  await reopened.context.close()
+  console.log('AUTHOR-02A browser: commit acknowledgement dropped, original request recovered by GET after reload, revision reread after new owner login')
 }
 
 async function verifyAuthor(browser, origin) {

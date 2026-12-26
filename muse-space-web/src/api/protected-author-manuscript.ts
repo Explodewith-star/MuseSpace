@@ -58,6 +58,7 @@ export type AuthorManuscript = {
   review: AuthorReview | null
   adoption: AuthorAdoption | null
   canAdopt: boolean
+  saveOnly?: boolean
 }
 
 export type SaveAuthorManuscript = {
@@ -85,6 +86,12 @@ export function bindAuthorVersion(version: NonNullable<AuthorManuscript['version
 
 export async function readAuthorManuscript(projectId: string, chapterId: string, signal: AbortSignal) {
   return request.get<AuthorManuscript>(pathFor(projectId, chapterId), {
+    readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' },
+  })
+}
+
+export async function readAuthorSaveRequest(projectId: string, chapterId: string, requestId: string, signal: AbortSignal) {
+  return request.get<AuthorManuscript>(`${pathFor(projectId, chapterId)}/requests/${encodeURIComponent(requestId)}`, {
     readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' },
   })
 }

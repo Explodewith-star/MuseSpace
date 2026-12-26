@@ -315,7 +315,7 @@ const validationLabels: Record<string, string> = {
       <ProtectedAuthorManuscriptPanel
         v-if="firstCaseNative && statusAuth.user?.id && chapter.number === 2"
         :key="`${statusAuth.user.id}/${chapter.storyProjectId}/${chapter.id}`"
-        :project-id="chapter.storyProjectId" :chapter-id="chapter.id"
+        :owner-id="statusAuth.user.id" :project-id="chapter.storyProjectId" :chapter-id="chapter.id"
       />
       <MixedContinuationPreviewPanel
         v-if="firstCaseNative && statusAuth.user?.id && chapter.number === 3"

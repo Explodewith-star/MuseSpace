@@ -7,6 +7,6 @@
   "updated": "2026-12-26",
   "record": "muse-space/docs/06-开发记录/进行中/AUTHOR-02-正式第二章协作准入.md",
   "verification": "AUTHOR-01A/B/C 均获 PM GO。AUTHOR-02 准入方案 5ad1db8 的 CI #202 三项通过且获原 PM GO。AUTHOR-02A 获准仅在隔离环境实施合成存稿首切片。",
-  "next": "继续普通作者页、断线按号只读回查和临时库正反例，核实原批准、费用、HOLD 和首章前后相同。待同版 CI 与独立 PM 复验。正式第二章 HOLD，作品 1/8。",
+  "next": "从同版 CI 核对普通作者页、断线按号只读回查及临时库正反例，确认原批准、费用、HOLD 和首章前后相同，再交独立 PM。正式第二章 HOLD，作品 1/8。",
   "exceptions": {}
 }

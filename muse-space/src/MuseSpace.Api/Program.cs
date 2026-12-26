@@ -191,6 +191,27 @@ try
     app.UseHttpsRedirection();
     app.UseAuthentication();
     app.UseAuthorization();
+    if (ProtectedAuthorAdmission.IsHost(app.Environment.EnvironmentName))
+    {
+        app.Use(async (context, next) =>
+        {
+            var request = context.Request;
+            if (request.Method is not ("GET" or "HEAD"))
+            {
+                var grant = ProtectedAuthorAdmission.Read(app.Configuration, app.Environment.EnvironmentName);
+                var savePath = grant is null ? null :
+                    $"/api/projects/{grant.ProjectId:D}/chapters/{grant.ChapterId:D}/protected-author-manuscript-v1/versions";
+                if (!HttpMethods.IsPost(request.Method) || request.QueryString.HasValue ||
+                    (!string.Equals(request.Path.Value, "/api/auth/login", StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(request.Path.Value, savePath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+            }
+            await next();
+        });
+    }
     // 按当前用户加载 LLM 偏好（必须在 UseAuthentication 之后）
     app.UseMiddleware<LlmPreferenceMiddleware>();
     if (local is not null || adopter || placement is not null)

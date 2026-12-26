@@ -5,12 +5,15 @@ import AppButton from '@/components/base/AppButton.vue'
 import AppCard from '@/components/base/AppCard.vue'
 import AppConfirm from '@/components/base/AppConfirm.vue'
 import {
-  adoptAuthorManuscript, bindAuthorVersion, readAuthorManuscript, reviewCriteria, saveAuthorManuscript,
+  adoptAuthorManuscript, bindAuthorVersion, readAuthorManuscript, readAuthorSaveRequest, reviewCriteria, saveAuthorManuscript,
   type AdoptAuthorManuscript, type AuthorManuscript, type ManuscriptOrigin, type SaveAuthorManuscript,
 } from '@/api/protected-author-manuscript'
 
-const props = defineProps<{ projectId: string; chapterId: string }>()
+const props = defineProps<{ ownerId: string; projectId: string; chapterId: string }>()
 const scope = { projectId: props.projectId, chapterId: props.chapterId }
+const storageKey = `author-save/${props.ownerId}/${props.projectId}/${props.chapterId}`
+type RequestMarker = Pick<SaveAuthorManuscript, 'grantId' | 'requestId'>
+const lookup = ref<RequestMarker>()
 const lifetime = new AbortController()
 const manuscript = ref<AuthorManuscript | null>(null)
 const content = ref('')
@@ -30,13 +33,49 @@ function setVersion(value: AuthorManuscript) {
   origin.value = value.version?.origin ?? 'author'
 }
 
+function remember(marker?: RequestMarker) {
+  lookup.value = marker
+  try {
+    if (marker) sessionStorage.setItem(storageKey, JSON.stringify(marker))
+    else sessionStorage.removeItem(storageKey)
+  } catch { /* The current page still retains the request ID. */ }
+}
+
 onMounted(async () => {
   try {
     const value = await readAuthorManuscript(scope.projectId, scope.chapterId, lifetime.signal)
-    if (!lifetime.signal.aborted) setVersion(value)
+    if (lifetime.signal.aborted) return
+    setVersion(value)
+    const stored = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as RequestMarker | null
+    if (stored?.grantId === value.grantId && typeof stored.requestId === 'string') {
+      lookup.value = stored
+      await recoverSave()
+    }
   } catch { /* The existing chapter page remains usable when this scoped panel is unavailable. */ }
 })
 onUnmounted(() => lifetime.abort())
+
+async function recoverSave() {
+  const marker = lookup.value
+  if (!marker || busy.value || marker.grantId !== manuscript.value?.grantId) return
+  busy.value = true
+  try {
+    const found = await readAuthorSaveRequest(scope.projectId, scope.chapterId, marker.requestId, lifetime.signal)
+    if (lifetime.signal.aborted) return
+    if (found.grantId !== marker.grantId || found.version?.requestId !== marker.requestId)
+      throw Error('Author request lookup mismatch')
+    if (pending.value || !editing.value) {
+      if (found.version.revision >= (manuscript.value?.version?.revision ?? 0)) setVersion(found)
+    }
+    pending.value = undefined
+    remember()
+    message.value = `按原请求找回第 ${found.version.revision} 版。`
+  } catch {
+    if (!lifetime.signal.aborted) message.value = '尚未读回原保存请求。'
+  } finally {
+    busy.value = false
+  }
+}
 
 async function save() {
   if (busy.value || !manuscript.value || !content.value.trim() ||
@@ -49,6 +88,7 @@ async function save() {
     content: content.value,
   }
   pending.value = body
+  remember({ grantId: body.grantId, requestId: body.requestId })
   busy.value = true
   message.value = ''
   try {
@@ -58,15 +98,17 @@ async function save() {
       throw Error('Author manuscript acknowledgement mismatch')
     setVersion(value)
     pending.value = undefined
+    remember()
     message.value = '协作稿已保存'
   } catch (error) {
     if (lifetime.signal.aborted) return
     const status = isAxiosError(error) ? error.response?.status : undefined
-    if (status && status >= 400 && status < 500) {
+    if (status && [400, 401, 403, 404, 409, 413].includes(status)) {
       pending.value = undefined
+      remember()
       message.value = '保存被拒绝，请刷新核对当前授权或修订版本。'
     } else {
-      message.value = '保存尚未确认，可重试同一次提交。'
+      message.value = '保存尚未确认，可按原请求查询或重试同一次提交。'
     }
   } finally {
     busy.value = false
@@ -146,17 +188,20 @@ async function adopt() {
         {{ pending ? '重试保存' : manuscript.version ? '保存修订' : '保存协作稿' }}
       </AppButton>
       <AppButton
-        v-if="manuscript.version && !manuscript.adoption"
+        v-if="lookup" variant="secondary" :disabled="busy" @click="recoverSave"
+      >查找原保存请求</AppButton>
+      <AppButton
+        v-if="manuscript.version && !manuscript.adoption && !manuscript.saveOnly"
         variant="secondary"
         :disabled="busy || editing || !!pending || !!pendingAdoption"
         @click="refreshReview"
       >刷新审读</AppButton>
       <RouterLink
-        v-if="manuscript.version && !manuscript.adoption"
+        v-if="manuscript.version && !manuscript.adoption && !manuscript.saveOnly"
         :to="{ name: 'ProtectedAuthorIndependentReview', params: scope }"
       >独立审读入口</RouterLink>
     </div>
-    <template v-if="manuscript.version">
+    <template v-if="manuscript.version && !manuscript.saveOnly">
       <p v-if="manuscript.adoption">已采用第 {{ manuscript.version.revision }} 版</p>
       <p v-if="!manuscript.review">等待独立审读</p>
       <template v-else>
