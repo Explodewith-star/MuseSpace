@@ -29,7 +29,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
     public sealed record Version(Guid Id, Guid GrantId, Guid RequestId, int Revision, Guid? ParentId,
         string Origin, string Content, string ContentSha256, string BasisSha256, DateTime CreatedAt);
 
-    public sealed record Manuscript(Guid GrantId, Version? Version, Review? Review, Adoption? Adoption);
+    public sealed record Manuscript(Guid GrantId, Version? Version, Review? Review, Adoption? Adoption, bool CanAdopt = false);
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
 

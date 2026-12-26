@@ -57,6 +57,7 @@ export type AuthorManuscript = {
   } | null
   review: AuthorReview | null
   adoption: AuthorAdoption | null
+  canAdopt: boolean
 }
 
 export type SaveAuthorManuscript = {

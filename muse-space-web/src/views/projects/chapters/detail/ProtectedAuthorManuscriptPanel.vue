@@ -93,7 +93,7 @@ async function refreshReview() {
 async function adopt() {
   const version = manuscript.value?.version
   const review = manuscript.value?.review
-  if (busy.value || editing.value || !version || review?.decision !== 'passed' || manuscript.value?.adoption) return
+  if (busy.value || editing.value || !version || !review || !manuscript.value?.canAdopt) return
   const body = pendingAdoption.value ?? {
     ...bindAuthorVersion(version), reviewId: review.id, requestId: crypto.randomUUID(),
   }
@@ -167,8 +167,11 @@ async function adopt() {
             <dd>{{ manuscript.review.notes[field] }}</dd>
           </template>
         </dl>
+        <p v-if="manuscript.review.decision === 'passed' && !manuscript.canAdopt && !manuscript.adoption">
+          当前审读不可用于采用
+        </p>
         <AppButton
-          v-if="manuscript.review.decision === 'passed' && !manuscript.adoption"
+          v-if="manuscript.canAdopt"
           :disabled="busy || editing || !!pending"
           @click="confirmingAdoption = true"
         >{{ pendingAdoption ? '重试采用' : '采用此版本' }}</AppButton>

@@ -6,7 +6,7 @@
   "base": "465317332a8a29efefd5df7bcc5cdd39d303186c",
   "updated": "2026-12-26",
   "record": "muse-space/docs/06-开发记录/进行中/AUTHOR-01-受保护项目协作稿设计.md",
-  "verification": "AUTHOR-01A 最终版 4653173 的 CI #196 三项通过，原 PM 独立复验 23/23 并裁定 GO，批准 AUTHOR-01B。保留 CI #193 和 #194 失败证据。",
+  "verification": "AUTHOR-01A 最终版 4653173 的 CI #196 三项通过，原 PM 独立复验 23/23 并裁定 GO，批准 AUTHOR-01B。AUTHOR-01B 的 API、Web 构建和本机临时库建表通过。6296f2c 的 CI #197 从实际审读页复现下拉框标签超时，修复后本机替身 Chromium 复验通过，保留远端首败，真实合成链待同版复验。",
   "next": "实现并验证合成独立审读和作者明确采用，交原 PM 独立复验。正式第二章 HOLD，作品 1/8。AUTHOR-01C 及发布待各自验收。",
   "exceptions": {}
 }

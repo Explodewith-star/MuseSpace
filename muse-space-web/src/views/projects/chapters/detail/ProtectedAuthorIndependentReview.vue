@@ -100,13 +100,11 @@ async function submit() {
             {{ label }}
             <textarea v-model="notes[field]" required maxlength="1000" rows="2" :disabled="busy || !!pending"></textarea>
           </label>
-          <label>
-            审读结论
-            <select v-model="decision" :disabled="busy || !!pending">
-              <option value="needs-revision">建议修订</option>
-              <option value="passed">通过</option>
-            </select>
-          </label>
+          <label for="independent-review-decision">审读结论</label>
+          <select id="independent-review-decision" v-model="decision" :disabled="busy || !!pending">
+            <option value="needs-revision">建议修订</option>
+            <option value="passed">通过</option>
+          </select>
           <AppButton type="submit" :loading="busy">{{ pending ? '重试审读' : '提交独立审读' }}</AppButton>
         </form>
       </template>

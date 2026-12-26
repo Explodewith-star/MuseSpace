@@ -134,7 +134,9 @@ public sealed partial class ProtectedAuthorManuscriptController
 
         var review = await ReadReview(scope, version.Id);
         var adoption = await ReadAdoption(scope);
-        return new(scope.Grant.Id, version, review, adoption?.VersionId == version.Id ? adoption : null);
+        var canAdopt = adoption is null && scope.Actor == scope.Owner && review is { Decision: "passed" } &&
+            (await ReadVersion(scope))?.Id == version.Id && await ActiveReviewer(scope, review.ReviewerId);
+        return new(scope.Grant.Id, version, review, adoption?.VersionId == version.Id ? adoption : null, canAdopt);
     }
 
     private async Task<bool> ActiveReviewer(Scope scope, Guid reviewer)
@@ -159,7 +161,8 @@ public sealed partial class ProtectedAuthorManuscriptController
             """, ("grant", scope.Grant.Id), ("version", version));
         await using var reader = await command.ExecuteReaderAsync(scope.Ct);
         if (!await reader.ReadAsync(scope.Ct) ||
-            JsonSerializer.Deserialize<ReviewNotes>(reader.GetString(6), JsonSerializerOptions.Web) is not { } notes)
+            JsonSerializer.Deserialize<ReviewNotes>(reader.GetString(6), JsonSerializerOptions.Web) is not { } notes ||
+            !ValidNotes(notes))
             return null;
 
         return new(reader.GetGuid(0), version, reader.GetGuid(1), reader.GetGuid(2), reader.GetString(3),

@@ -895,12 +895,12 @@ def check_author_review(f, author_base, author_env, author, grant, first, shared
     assert review_b["reviewerId"] == reviewer and review_b["versionId"] == version_b["id"]
     assert review_b["contentSha256"] == version_b["contentSha256"] == sha(revised_text)
     assert review_b["basisSha256"] == version_b["basisSha256"] == version_a["basisSha256"]
-    assert a["adoption"] is b["adoption"] is None
+    assert a["adoption"] is b["adoption"] is None and not a["canAdopt"] and b["canAdopt"]
     assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_reviews") == "2"
     same_review = dict(binding(version_b), requestId=review_b["requestId"], decision="passed", notes=revised_notes)
-    assert author("/independent-review", same_review, token=reviewer_token) == (200, b)
+    assert author("/independent-review", same_review, token=reviewer_token) == (200, dict(b, canAdopt=False))
     assert author("/independent-review", dict(same_review, decision="needs-revision"), token=reviewer_token)[0] == 409
 
     adopt = dict(binding(version_b), reviewId=review_b["id"], requestId=uid())
@@ -912,12 +912,16 @@ def check_author_review(f, author_base, author_env, author, grant, first, shared
     f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=clock_timestamp()
               WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
     assert author("/independent-review", same_review, token=reviewer_token)[0] == 404
+    assert not author()[1]["canAdopt"]
     assert author("/adoptions", adopt)[0] == 409
     f.sql(f"""UPDATE ms_author_collaboration_members SET revoked_at=NULL
               WHERE grant_id='{grant}' AND user_id='{reviewer}'""")
     f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp() WHERE id='{grant}'")
     assert author("/adoptions", adopt)[0] == 409
     f.sql(f"UPDATE ms_author_collaboration_grants SET expires_at=clock_timestamp()+interval '8 minutes' WHERE id='{grant}'")
+    f.sql(f"UPDATE ms_author_collaboration_grants SET revoked_at=clock_timestamp() WHERE id='{grant}'")
+    assert author("/adoptions", adopt)[0] == 409
+    f.sql(f"UPDATE ms_author_collaboration_grants SET revoked_at=NULL WHERE id='{grant}'")
     source = f.sql(f"SELECT source_ids[1] FROM ms_author_collaboration_grants WHERE id='{grant}'")
     f.sql(f"INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source}')")
     assert author("/adoptions", adopt)[0] == 409
@@ -926,6 +930,10 @@ def check_author_review(f, author_base, author_env, author, grant, first, shared
     f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{uid()}' WHERE id='{grant}'")
     assert author("/adoptions", adopt)[0] == 409
     f.sql(f"UPDATE ms_author_collaboration_grants SET previous_selection_id='{selection}' WHERE id='{grant}'")
+    target_version = f.sql(f"SELECT chapter_version FROM ms_author_collaboration_grants WHERE id='{grant}'")
+    f.sql(f"UPDATE ms_author_collaboration_grants SET chapter_version=chapter_version+1 WHERE id='{grant}'")
+    assert author("/adoptions", adopt)[0] == 409
+    f.sql(f"UPDATE ms_author_collaboration_grants SET chapter_version={target_version} WHERE id='{grant}'")
     assert f.sql("SELECT count(*) FROM ms_author_collaboration_adoptions") == "0"
     assert (f.blocked_snapshot(), v5_retained(f, first), shared_facts()) == original
     print("AUTHOR-01B API: self/participant review, foreign author action, wrong digest/review/version, expiry, revocation, source and predecessor changes blocked; no changes to facts or held history", flush=True)
@@ -1006,7 +1014,8 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                         WHERE "StoryProjectId"='{f.project}' ORDER BY "Id" """)
                         for table in ("chapter_events", "canon_facts", "plot_threads"))
                 shared = shared_facts()
-                assert http(path, f.token, base=author_base) == (200, dict(grantId=grant, version=None, review=None, adoption=None))
+                assert http(path, f.token, base=author_base) == (
+                    200, dict(grantId=grant, version=None, review=None, adoption=None, canAdopt=False))
                 print("AUTHOR-01A API: independent author grant found with no saved versions", flush=True)
                 first_text, revised_text = "合成作者写下第一版。", "合成作者确认修订版。"
                 exercise_author_browser(f, author_base, firstText=first_text, revisionText=revised_text)
