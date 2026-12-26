@@ -6,7 +6,7 @@
   "base": "be131d631ec1ffec48879cd540afadcbc0af4269",
   "updated": "2026-12-26",
   "record": "muse-space/docs/06-开发记录/进行中/AUTHOR-02-正式第二章协作准入.md",
-  "verification": "AUTHOR-02A 基线 be131d6 的 CI #205 通过。原 PM 独立复验数据库 21/21，准入组件 9/15，唯一 P1 NO-GO。保留正式配置重复属性首败证据。",
-  "next": "定向核验解码属性名唯一性、非法配置下三个实际 HTTP 入口及旧记录零副作用，提交同版 CI 后交原 PM 专项复验。正式第二章 HOLD，作品 1/8。",
+  "verification": "基线 be131d6 原 PM 唯一 P1 NO-GO，数据库 21/21、准入组件 9/15。修复代码 547e38e 的同版 CI #206 三项通过，PM 解析探针复跑 15/15，歧义配置 36 次真实 HTTP 全拒绝，合法保存回读通过，旧单与费用证据一致。",
+  "next": "原 PM 按新候选 SHA 独立专项复验唯一 P1。正式第二章 HOLD，作品 1/8。",
   "exceptions": {}
 }
