@@ -148,7 +148,6 @@ def private_db(sandbox):
 class Fixture:
     def __init__(self, root, execute, connection, mode, role_policy=None):
         self.sql = execute
-        self.connection = connection
         self.root = root / mode
         self.root.mkdir(mode=0o700)
         self.files = self.root / "proof"
@@ -474,7 +473,8 @@ def data_of(path, token, body=None, expected=200, method=None):
 
 def support_env(f, role, **settings):
     env = {k: v for k, v in f.env.items() if not k.startswith("MUSESPACE_")}
-    env["ConnectionStrings__DefaultConnection"] = f.connection.replace("Username=" + ROLE, "Username=" + role)
+    env["ConnectionStrings__DefaultConnection"] = env["ConnectionStrings__DefaultConnection"].replace(
+        "Username=" + ROLE, "Username=" + role)
     return dict(env, MUSESPACE_LOCAL_DOT_PUBLICATION_PROOFS=str(f.files), **settings)
 
 
@@ -688,6 +688,7 @@ def author_model_counter():
 def check_author_existing_boundary(f, dll, first):
     # The running fixture has already recorded a rejected synthetic writer reply.
     # Keep that record and the prior selected chapter while testing the ordinary entry in this disposable database.
+    assert f.env["DotCloud__WriterDatabaseName"] == f.sql("SELECT current_database()") != DB
     project, branch, outline, chapter, foreign = [uid() for _ in range(5)]
     phone = str(secrets.randbelow(10**11)).zfill(11)
     f.sql(f"""INSERT INTO users ("Id","PhoneNumber","Role","CreatedAt") VALUES ('{foreign}','{phone}','User',now());
