@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,7 @@ public sealed partial class NativeFirstCaseApproval
     private const string RetryManifestSha = "MUSESPACE_NATIVE_SYNTHETIC_RETRY_SHA256";
     private const string RetryFeePath = "MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE";
     private const string RetryFeeSha = "MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE_SHA256";
+    private static readonly ConcurrentDictionary<Guid, byte> ActiveSyntheticWorkers = new();
 
     public static bool SyntheticRetryConfigured =>
         Environment.GetEnvironmentVariable(RetryManifestPath) is not null ||
@@ -40,6 +42,17 @@ public sealed partial class NativeFirstCaseApproval
     private string? _feeSha;
     public bool IsSyntheticRetry => _retry is not null;
     internal DateTimeOffset ActiveExpiry => _retry?.ExpiresUtc ?? Value.ExpiresUtc;
+    public static bool IsActiveSyntheticWorker(Guid task) => ActiveSyntheticWorkers.ContainsKey(task);
+
+    internal IDisposable? ObserveSyntheticWorker() =>
+        IsSyntheticRetry && ActiveSyntheticWorkers.TryAdd(ActiveBinding.TaskId, 0)
+            ? new SyntheticWorkerObservation(ActiveBinding.TaskId)
+            : null;
+
+    private sealed class SyntheticWorkerObservation(Guid task) : IDisposable
+    {
+        public void Dispose() => ActiveSyntheticWorkers.TryRemove(task, out _);
+    }
     public Admission ActiveBinding => _retry is null ? Binding : Binding with
     {
         TaskId = _retry.TaskId, RequestId = _retry.RequestId, ApprovalSha256 = _retrySha!,

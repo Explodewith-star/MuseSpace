@@ -27,12 +27,13 @@ public sealed partial class FirstCaseNativeDraftController
     private Status DescribeSyntheticRetry(Guid owner, Guid project, NativeFirstCaseScope.Target target,
         NativeFirstCaseApproval approval, BackgroundTaskRecord? task)
     {
-        var state = task is null || !approval.MatchesTask(task) ? "held" : task.Status switch
+        if (task is null || !approval.MatchesTask(task))
+            return Describe(owner, project, target, "held", approval.ActiveBinding);
+        var saved = target.Chapter.LastDraftTaskId == task.Id && !string.IsNullOrWhiteSpace(target.Chapter.DraftText);
+        var state = saved ? "draftSaved" : task.Status switch
         {
             BackgroundTaskStatus.Pending when task.HangfireJobId is not null => "pending",
-            BackgroundTaskStatus.Running => "running",
-            BackgroundTaskStatus.Completed when target.Chapter.LastDraftTaskId == task.Id &&
-                !string.IsNullOrWhiteSpace(target.Chapter.DraftText) => "draftSaved",
+            BackgroundTaskStatus.Running when NativeFirstCaseApproval.IsActiveSyntheticWorker(task.Id) => "running",
             _ => "held"
         };
         return Describe(owner, project, target, state, approval.ActiveBinding);

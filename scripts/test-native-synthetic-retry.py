@@ -244,7 +244,7 @@ class Fixture:
                         raise RuntimeError("private host exited before listen")
                     return http("/api/version", self.token)[0] == 200
                 wait(ready)
-                yield
+                yield process
             except BaseException:
                 print(self.sql(f"""SELECT "Status","FailureCode","Stage" FROM background_tasks WHERE "Id"='{self.retry}'"""),
                       file=sys.stderr)
@@ -254,7 +254,8 @@ class Fixture:
                     print("\n".join(l[:500] for l in lines[-55:] if "Password=" not in l), file=sys.stderr)
                 raise
             finally:
-                process.terminate()
+                if process.poll() is None:
+                    process.terminate()
                 try:
                     process.wait(timeout=8)
                 except subprocess.TimeoutExpired:
@@ -412,6 +413,18 @@ def run_cases(root, dll, execute, connection):
                 assert f.get()[1]["state"] == "held" and f.post()[0] == 202 and f.count_new() == 1
                 f.evidence(0)
                 print("restart after uncertain dispatch: retained exact task, no new offer", flush=True)
+    crashed = Fixture(root, execute, connection, "workerCrash")
+    with crashed.host(dll) as host:
+        assert crashed.post()[0] == 202
+        wait(lambda: crashed.offer("LlmGenerate").exists())
+        assert crashed.get()[1]["state"] == "running"
+        host.kill()
+        host.wait(timeout=8)
+    with crashed.host(dll):
+        assert crashed.get()[1]["state"] == "held" and crashed.post()[1]["state"] == "held"
+        assert crashed.count_new() == 1
+        crashed.evidence(0)
+        print("worker crash after offer: exact HOLD after restart, one writer reservation", flush=True)
 
 
 def main():

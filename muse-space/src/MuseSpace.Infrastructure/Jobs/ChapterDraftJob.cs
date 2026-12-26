@@ -80,14 +80,17 @@ public sealed class ChapterDraftJob(
     {
         var task=await tasks.FindAsync(projectId,chapterId,taskId,ct);
         if(task is not {TaskType:BackgroundTaskType.ChapterDraftGeneration,Status:BackgroundTaskStatus.Pending}) return;
+        NativeFirstCaseApproval a;
         try
         {
-            var a=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
+            a=NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
             if (a.IsSyntheticRetry && taskId != a.ActiveBinding.TaskId) return;
             if(a.Value.RunId!=runId||a.ActiveBinding.ApprovalSha256!=approvalSha||!a.MatchesTask(task)) throw new LocalDotHoldException();
         }
         catch(LocalDotHoldException)
         {await tasks.FinishAsync(task,BackgroundTaskStatus.Pending,"LOCAL_DOT_HOLD","正式首案授权缺失或不匹配；原任务停止。",ct);return;}
+        using var observation = a.ObserveSyntheticWorker();
+        if (a.IsSyntheticRetry && observation is null) return;
         await RunAsync(task,null,false,ct,formalRequired:true);
     }
 
