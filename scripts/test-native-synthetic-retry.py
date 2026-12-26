@@ -117,9 +117,9 @@ def private_db(sandbox):
             return p.returncode == 0
         wait(pg_ready, 35)
         # psql uses the port of the host-network database's Unix socket.
-        def execute(text):
+        def execute(text, database=DB):
             return run("docker", "exec", "-i", container, "psql", "-p", str(pg_port), "-U", "postgres",
-                       "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", DB, data=text.encode()).decode().strip()
+                       "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", database, data=text.encode()).decode().strip()
         dump = ("docker", "exec", sandbox, "pg_dump", "-U", "postgres", "-d", "muse_sandbox",
                 "--no-owner", "--no-privileges")
         execute(run(*dump, "--schema-only").decode())
@@ -491,7 +491,7 @@ def adopt_first(f, dll):
     request = dict(expectedTaskId=f.chapter, expectedChapterVersion=ready["adoptionVersion"],
                    expectedDraftHash=ready["draftTextHash"])
     adopt = support_env(f, ADOPTER, DotCloud__AdoptionOnly="true", DotCloud__AdoptionDatabaseRole=ADOPTER,
-                        DotCloud__AdoptProject=f.project, DotCloud__AdoptChapter=f.chapter,
+                        DotCloud__AdoptionProject=f.project, DotCloud__AdoptionChapter=f.chapter,
                         DotCloud__AdoptionOwner=f.owner, DotCloud__AdoptionTask=f.chapter,
                         DotCloud__AdoptionOutline=f.outline, DotCloud__AdoptionReadyVersion=str(ready["adoptionVersion"]),
                         DotCloud__AdoptionDraftSha256=ready["draftTextHash"])
@@ -618,15 +618,115 @@ def prepare_second(f, dll, selected):
     return first, pins, preflight["offerPayloadSha256"]
 
 
+def v5_retained(f, first):
+    parent = f.sql(f"""
+        SELECT c.xmin::text,to_jsonb(c),t.xmin::text,to_jsonb(t),q.xmin::text,encode(convert_to(q."Payload",'UTF8'),'hex')
+        FROM chapters c JOIN background_tasks t ON t."Id"=c."LastDraftTaskId"
+        JOIN chapter_draft_traces q ON q."TaskId"=t."Id" WHERE c."Id"='{first}'""")
+    prior_versions = f.sql(f"""SELECT to_jsonb(v) FROM ms_manual_versions v WHERE chapter_id='{first}' ORDER BY id""")
+    grant = f.sql(f"""SELECT to_jsonb(g) FROM ms_continuation_grants g WHERE chapter_id='{f.chapter}'""")
+    media = {p.relative_to(f.root): p.read_bytes() for folder in (f.files, f.mail, f.approval)
+             for p in folder.iterdir()
+             if not p.name.startswith(f.retry + ".") and p.name != f.chapter + ".synthetic-retry.slot"}
+    return parent, prior_versions, grant, f.old_snapshot(), media
+
+
+@contextlib.contextmanager
+def fork_v5_fixture(f, execute, case, copy_mailbox=False):
+    # Use a physical copy of this disposable database so fault injection never changes the selected parent in the control.
+    database = "muse_retry03b_v5_" + case
+    execute(f"CREATE DATABASE {database} TEMPLATE {DB}")
+    old_sql, env = f.sql, f.env
+    f.sql = lambda query: execute(query, database)
+    f.env = dict(env, ConnectionStrings__DefaultConnection=env["ConnectionStrings__DefaultConnection"].replace(
+        f"Database={DB};", f"Database={database};"), DotCloud__WriterDatabaseName=database)
+    backups = []
+    try:
+        if copy_mailbox:
+            for folder in (f.files, f.mail):
+                backup = folder.with_name(f"{folder.name}-{case}-baseline")
+                folder.rename(backup)
+                backups.append((folder, backup))
+                shutil.copytree(backup, folder)
+        yield
+    finally:
+        for folder, backup in reversed(backups):
+            if folder.exists():
+                folder.rename(folder.with_name(f"{folder.name}-{case}-result"))
+            backup.rename(folder)
+        f.sql, f.env = old_sql, env
+        execute(f"DROP DATABASE {database} WITH (FORCE)")
+
+
+def check_v5_refusals(f, dll, execute, first, source_id):
+    replacement = "被替换的前章，不允许承接。"
+    for case, change in (
+        ("parent", f"""UPDATE chapters SET "FinalText"='{replacement}',"DraftText"='{replacement}' WHERE "Id"='{first}'"""),
+        ("source", f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source_id}')"""),
+        ("version", f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{f.chapter}'"""),
+    ):
+        with fork_v5_fixture(f, execute, case):
+            f.sql(change)
+            before = f.blocked_snapshot(), v5_retained(f, first)
+            with f.host(dll, label="v5-" + case):
+                assert data_of(f.path, f.token)["state"] == "held", case
+                assert f.post()[0] == 409 and f.count_new() == 0, case
+            assert (f.blocked_snapshot(), v5_retained(f, first)) == before, case
+        print(f"v5 {case}: HOLD and 409, zero retry task/reservation/dispatch/fee/consumption, preserved history", flush=True)
+
+    with fork_v5_fixture(f, execute, "budget"):
+        original_grant, original_fee = f.grant_path.read_bytes(), f.fee_path.read_bytes()
+        try:
+            grant = json.loads(original_grant)
+            grant["cumulativePhaseLimit"] = 9  # Six spent by the selected first chapter, four required by V5.
+            altered_grant = phase.raw_json(grant)
+            f.grant_path.write_bytes(altered_grant)
+            altered_fee = phase.raw_json(dict(json.loads(original_fee), retryApprovalSha256=sha(altered_grant)))
+            f.fee_path.write_bytes(altered_fee)
+            f.env.update(MUSESPACE_NATIVE_SYNTHETIC_RETRY_SHA256=sha(altered_grant),
+                         MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE_SHA256=sha(altered_fee))
+            before = f.blocked_snapshot(), v5_retained(f, first)
+            with f.host(dll, label="v5-budget"):
+                assert data_of(f.path, f.token)["state"] == "held"
+                assert f.post(dict(f.body, approvalSha256=sha(altered_grant)))[0] == 409
+            assert f.count_new() == 0 and (f.blocked_snapshot(), v5_retained(f, first)) == before
+        finally:
+            f.grant_path.write_bytes(original_grant)
+            f.fee_path.write_bytes(original_fee)
+    print("v5 budget: pinned cumulative allowance 9 below 6+4, HOLD and 409, zero retry side effects", flush=True)
+
+    with fork_v5_fixture(f, execute, "late", copy_mailbox=True):
+        before = v5_retained(f, first)
+        with f.host(dll, label="v5-late"):
+            assert f.post()[0] == 202
+            wait(lambda: f.offer("LlmGenerate").exists())
+            f.sql(f"""INSERT INTO ms_continuation_deactivations(source_id) VALUES ('{source_id}')""")
+            f.answer("LlmGenerate", role_reply(SECOND_LINE))
+            wait(lambda: f.get()[1] and f.get()[1]["state"] == "held")
+            assert data_of(f.chapter_api, f.token)["draftText"] is None
+            assert f.get()[1]["requestId"] == f.request and f.count_new() == 1
+            assert not f.sql(f"""SELECT "Payload"::jsonb->>'originalWriterReply' FROM chapter_draft_traces
+                                 WHERE "TaskId"='{f.retry}'""")
+            f.evidence(0)
+        assert v5_retained(f, first) == before
+    print("v5 late writer reply: valid original ticket after revocation, HOLD, one reservation, zero consumption or saved reply", flush=True)
+
+
 def run_v5(root, dll, execute, connection):
     canonical = json.dumps(role_policy(), ensure_ascii=False, separators=(",", ":"))
     f = Fixture(root, execute, connection, "continuation-v5", role_policy=canonical)
     selected = adopt_first(f, dll)
-    first, _, expected_offer = prepare_second(f, dll, selected)
+    first, pins, expected_offer = prepare_second(f, dll, selected)
+    before = v5_retained(f, first)
+    check_v5_refusals(f, dll, execute, first, pins[0]["sourceId"])
+    assert v5_retained(f, first) == before
     with f.host(dll, label="v5-writer"):
         status, state = http(f.path, f.token)
         assert status == 200 and state["state"] == "ready", ("v5 retry readiness", status, state)
+        before_bad_sha = f.blocked_snapshot()
         assert f.post({**f.body, "approvalSha256": "d" * 64})[0] == 409
+        assert f.count_new() == 0 and f.blocked_snapshot() == before_bad_sha
+        print("v5 incorrect approval digest: 409, zero retry side effects", flush=True)
         fixture = f.root / "v5-browser.json"
         expected = ROLE_NAME + SECOND_LINE
         phase.write(fixture, dict(api=BASE, path=f.page, user={"id": f.owner, "role": "User"}, token=f.token,
@@ -663,6 +763,7 @@ def run_v5(root, dll, execute, connection):
                 f.evidence(1)
                 assert len(list(f.files.glob(f.retry + ".*.synthetic-retry-reserved.json"))) == 4
                 assert len(list(f.files.glob("native-phase-*.slot"))) == 6
+                assert v5_retained(f, first) == before
                 print("v5 browser/private HTTP/PG: one new task, one writer reservation and consumption, four retry phases, exact refresh", flush=True)
             finally:
                 if browser.poll() is None:
