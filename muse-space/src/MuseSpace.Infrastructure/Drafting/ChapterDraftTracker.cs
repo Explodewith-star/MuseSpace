@@ -16,10 +16,34 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     internal const string ProtectedPhysicalHoldMessage = "模型结果或回执未能确认。只核查原任务，不要重新提交或改用普通生成。";
 
     private static readonly JsonSerializerOptions TraceJson = new(JsonSerializerDefaults.Web);
-    private static readonly JsonSerializerOptions ReceiptTraceJson = new(TraceJson)
+    private static readonly JsonSerializerOptions ReceiptTraceJson = CreateReceiptTraceJson();
+    private static readonly Dictionary<string, string> TracePropertyNames = ReceiptPropertyNames<ChapterDraftTraceResponse>();
+    private static readonly Dictionary<string, string> WriterReceiptPropertyNames = ReceiptPropertyNames<ChapterWriterReceipt>();
+
+    private static JsonSerializerOptions CreateReceiptTraceJson()
     {
-        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
-    };
+        var options = new JsonSerializerOptions(TraceJson)
+        {
+            PropertyNameCaseInsensitive = false,
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
+        };
+        options.MakeReadOnly(populateMissingResolver: true);
+        return options;
+    }
+
+    private static Dictionary<string, string> ReceiptPropertyNames<T>() =>
+        ReceiptTraceJson.GetTypeInfo(typeof(T)).Properties
+            .ToDictionary(p => p.Name, p => p.Name, StringComparer.OrdinalIgnoreCase);
+
+    private static void RequireCanonicalNames(JsonElement value, Dictionary<string, string> names)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return;
+        foreach (var property in value.EnumerateObject())
+        {
+            if (names.TryGetValue(property.Name, out var canonical) && property.Name != canonical)
+                throw new JsonException("Noncanonical property name in dispatch evidence.");
+        }
+    }
 
     public static readonly TimeSpan QueueTimeout = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(15);
@@ -68,7 +92,18 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             var row = await db.ChapterDraftTraces.AsNoTracking().Where(t => t.TaskId == taskId)
                 .Select(t => new { t.Payload }).SingleOrDefaultAsync(ct);
             if (row is null) return new(null);
-            var trace = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(row.Payload, ReceiptTraceJson);
+            using var document = JsonDocument.Parse(row.Payload);
+            var payload = document.RootElement;
+            PersistedEvidenceJson.RequireUniqueProperties(payload);
+            RequireCanonicalNames(payload, TracePropertyNames);
+            if (payload.ValueKind == JsonValueKind.Object)
+            {
+                if (payload.TryGetProperty("writerReceipt"u8, out var writer))
+                    RequireCanonicalNames(writer, WriterReceiptPropertyNames);
+                if (payload.TryGetProperty("openingWriterReceipt"u8, out var opening))
+                    RequireCanonicalNames(opening, WriterReceiptPropertyNames);
+            }
+            var trace = payload.Deserialize<ChapterDraftTraceResponse>(ReceiptTraceJson);
             return trace is null || string.IsNullOrWhiteSpace(trace.BuildVersion) ||
                 trace.WriterInputTokens < 0 || trace.WriterOutputTokens < 0
                 ? new(null, Unreadable: true)

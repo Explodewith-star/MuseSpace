@@ -17,6 +17,11 @@ public sealed partial class NativeFirstCaseApproval
     private const string RetryFeePath = "MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE";
     private const string RetryFeeSha = "MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE_SHA256";
     private static readonly ConcurrentDictionary<Guid, byte> ActiveSyntheticWorkers = new();
+    private static readonly JsonSerializerOptions RetryWire = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
 
     public static bool SyntheticRetryConfigured =>
         Environment.GetEnvironmentVariable(RetryManifestPath) is not null ||
@@ -76,7 +81,9 @@ public sealed partial class NativeFirstCaseApproval
         LocalDotPhases.VerifyPrivateDirectory(Path.GetDirectoryName(path)!);
         var raw = LocalDotPhases.ReadExactBytes(path, 8192);
         Need(Hash(raw) == sha);
-        return (JsonSerializer.Deserialize<T>(raw, Wire) ?? throw new LocalDotHoldException(), sha!);
+        using var document = JsonDocument.Parse(raw);
+        PersistedEvidenceJson.RequireUniqueProperties(document.RootElement);
+        return (document.RootElement.Deserialize<T>(RetryWire) ?? throw new LocalDotHoldException(), sha!);
     }
 
     private void LoadSyntheticRetry()

@@ -115,6 +115,13 @@ public sealed class DraftOutputPostgresTests
             ("numeric string token count", """{"buildVersion":"fixture","writerInputTokens":"0","modelDispatchStarted":false}""", "unconfirmed", "unknown"),
             ("missing build version", """{"writerRequested":true,"writerInputTokens":48,"modelDispatchStarted":true}""", "unconfirmed", "unknown"),
             ("conflicting dispatch facts", """{"buildVersion":"fixture","writerInputTokens":48,"modelDispatchStarted":false}""", "unconfirmed", "unknown"),
+            ("duplicate requested true then false", """{"buildVersion":"fixture","writerRequested":true,"writerRequested":false}""", "unconfirmed", "unknown"),
+            ("duplicate requested false then true", """{"buildVersion":"fixture","writerRequested":false,"writerRequested":true}""", "unconfirmed", "unknown"),
+            ("identical duplicated value", """{"buildVersion":"fixture","writerRequested":false,"writerRequested":false}""", "unconfirmed", "unknown"),
+            ("case alias dispatch true then false", """{"buildVersion":"fixture","modelDispatchStarted":true,"ModelDispatchStarted":false}""", "unconfirmed", "unknown"),
+            ("case alias dispatch false then true", """{"buildVersion":"fixture","MODELDispatchStarted":false,"modelDispatchStarted":true}""", "unconfirmed", "unknown"),
+            ("single case alias", """{"buildVersion":"fixture","WriterRequested":false}""", "unconfirmed", "unknown"),
+            ("nested duplicate", """{"buildVersion":"fixture","contract":{"nested":[{"value":1,"VALUE":1}]},"modelDispatchStarted":false}""", "unconfirmed", "unknown"),
         };
         var outcomes = new List<(string Name, string Receipt, string Cost)>();
         foreach (var item in cases)

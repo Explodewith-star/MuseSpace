@@ -183,7 +183,7 @@ class Fixture:
         run_pin = dict(run=self.batch, owner=self.owner, project=project, branch=branch, outline=outline,
                        max=6, root=str(self.files))
         phase.write(self.files / "native-run.json", run_pin)
-        grant_path = self.approval / "retry"
+        grant_path = self.grant_path = self.approval / "retry"
         phase.write(grant_path, dict(taskId=self.retry, requestId=self.request, originalTaskId=chapter,
                     originalRequestId=self.original, originalApprovalSha256=original_sha, chapterVersion=self.version,
                     expiresUtc=expiry, phaseLimit=3, cumulativePhaseLimit=6))
@@ -224,6 +224,12 @@ class Fixture:
                 self.sql(f"""SELECT "Payload" FROM chapter_draft_traces WHERE "TaskId"='{self.chapter}'"""),
                 [p.read_bytes() for p in self.old_files])
 
+    def blocked_snapshot(self):
+        return (self.old_snapshot(), self.count_new(),
+                self.sql(f"""SELECT to_jsonb(c)::text FROM chapters c WHERE "Id"='{self.chapter}'"""),
+                {p.relative_to(self.root): p.read_bytes() for folder in (self.approval, self.files, self.mail)
+                 for p in folder.iterdir()})
+
     def count_new(self):
         return int(self.sql(f"""SELECT count(*) FROM background_tasks WHERE "ChapterId"='{self.chapter}' AND "Id"<>'{self.chapter}'"""))
 
@@ -231,7 +237,7 @@ class Fixture:
         return http(self.path + "?requestId=" + self.request, self.token)
 
     @contextlib.contextmanager
-    def host(self, dll):
+    def host(self, dll, expect_startup_hold=False):
         inspect = ROOT / "muse-space/src/MuseSpace.Api/Extensions/PrivateWriterSchema.cs"
         catalog = inspect.read_text().split('CatalogSql = """')[1].split('""";')[0]
         self.env["DotCloud__InstalledSchemaSha256"] = self.sql("SET search_path TO pg_catalog,public;" + catalog)
@@ -240,10 +246,17 @@ class Fixture:
             process = subprocess.Popen(["dotnet", str(dll)], cwd=dll.parent, env=self.env, stdout=stream, stderr=stream)
             try:
                 def ready():
-                    if process.poll() is not None:
+                    code = process.poll()
+                    if code is not None:
+                        if expect_startup_hold:
+                            return True
                         raise RuntimeError("private host exited before listen")
                     return http("/api/version", self.token)[0] == 200
                 wait(ready)
+                if expect_startup_hold:
+                    assert process.returncode == 2, "ambiguous approval let the private API start"
+                    output = log.read_text(errors="replace")
+                    assert "LocalDotHoldException" in output and "NativeFirstCaseApproval.ReadConfigured" in output
                 yield process
             except BaseException:
                 print(self.sql(f"""SELECT "Status","FailureCode","Stage" FROM background_tasks WHERE "Id"='{self.retry}'"""),
@@ -321,6 +334,71 @@ class Fixture:
             self.sql(f"DROP TRIGGER synthetic_retry_fault ON {table}; DROP FUNCTION synthetic_retry_fault()")
 
 
+def check_duplicate_dispatch(root, dll, execute, connection):
+    f = Fixture(root, execute, connection, "duplicateDispatch")
+    with f.host(dll):
+        original = f.path.removesuffix("/retry") + "/requests/" + f.original
+        def read_original():
+            status, old = http(original, f.token)
+            assert status == 200 and old["taskId"] == f.original_task and old["requestId"] == f.original
+            return tuple(old[k] for k in ("outcome", "feeState", "qualification", "receiptState"))
+
+        before = f.blocked_snapshot()
+        # Original status has no new admission; the separately approved retry is ready.
+        assert read_original() == ("notSent", "noCharge", "blocked", "missing")
+        assert http(f.path, f.token)[1]["state"] == "ready"
+        assert f.blocked_snapshot() == before
+        for fields in (
+            '"writerRequested":true,"modelDispatchStarted":true',
+            '"writerRequested":true,"writerRequested":false',
+            '"writerRequested":false,"writerRequested":true',
+            '"writerRequested":false,"writerRequested":false',
+            '"modelDispatchStarted":true,"ModelDispatchStarted":false',
+            '"ModelDispatchStarted":false,"modelDispatchStarted":true',
+            '"WriterRequested":false',
+        ):
+            payload = '{"buildVersion":"fixture",' + fields + '}'
+            execute(f"""INSERT INTO chapter_draft_traces ("TaskId","Payload") VALUES ('{f.chapter}','{payload}')
+              ON CONFLICT ("TaskId") DO UPDATE SET "Payload"=EXCLUDED."Payload";""")
+            before = f.blocked_snapshot()
+            assert read_original() == ("unconfirmed", "unknown", "blocked", "unconfirmed"), fields
+            assert http(f.path, f.token)[1]["state"] == "held", fields
+            assert f.post()[0] == 409 and f.count_new() == 0, fields
+            assert f.blocked_snapshot() == before, fields
+    print("protected duplicate dispatch: exact original HOLD/unknown, retry 409, no task/reservation/dispatch/fee/consumption, snapshots unchanged", flush=True)
+
+
+def check_duplicate_approvals(root, dll, execute, connection):
+    for name, field, value, replacement in (
+        ("grantConflict", "phaseLimit", 3, '"phaseLimit":4,"phaseLimit":3'),
+        ("grantAliasReverse", "phaseLimit", 3, '"PhaseLimit":3,"phaseLimit":4'),
+        ("grantAliasOnly", "phaseLimit", 3, '"PhaseLimit":3'),
+        ("feeWriterConflict", "writerUnits", 1, '"writerUnits":2,"writerUnits":1'),
+        ("feeWriterAliasReverse", "writerUnits", 1, '"WriterUnits":1,"writerUnits":2'),
+        ("feeTotalAlias", "totalUnits", 2, '"totalUnits":0,"TotalUnits":2'),
+        ("feeTotalIdentical", "totalUnits", 2, '"totalUnits":2,"totalUnits":2'),
+        ("feeAliasOnly", "writerUnits", 1, '"WriterUnits":1'),
+    ):
+        f = Fixture(root, execute, connection, name)
+        grant = name.startswith("grant")
+        path = f.grant_path if grant else f.fee_path
+        raw = path.read_bytes()
+        original = f'"{field}":{value}'.encode()
+        assert raw.count(original) == 1
+        changed = raw.replace(original, replacement.encode())
+        path.write_bytes(changed)
+        if grant:
+            f.env["MUSESPACE_NATIVE_SYNTHETIC_RETRY_SHA256"] = sha(changed)
+            fee = json.loads(f.fee_path.read_bytes())
+            fee["retryApprovalSha256"] = sha(changed)
+            f.fee_path.write_bytes(phase.raw_json(fee))
+        f.env["MUSESPACE_NATIVE_SYNTHETIC_RETRY_FEE_SHA256"] = sha(f.fee_path.read_bytes())
+        before = f.blocked_snapshot()
+        with f.host(dll, expect_startup_hold=True):
+            assert f.count_new() == 0 and f.blocked_snapshot() == before
+        print(f"protected approval {name}: matching digests, startup HOLD, no task/reservation/dispatch/fee/consumption, snapshots unchanged", flush=True)
+
+
 def run_cases(root, dll, execute, connection):
     good = Fixture(root, execute, connection, "browser")
     with good.host(dll):
@@ -356,6 +434,8 @@ def run_cases(root, dll, execute, connection):
                     browser.terminate()
                     browser.wait(timeout=8)
                 print((good.root / "browser.log").read_text()[-2500:])
+    check_duplicate_dispatch(root, dll, execute, connection)
+    check_duplicate_approvals(root, dll, execute, connection)
     for case in ("sealInterrupted", "taskInterrupted", "ackInterrupted", "receiptInterrupted", "consumeInterrupted",
                  "wrongReply", "feeRevoked", "conflictingOriginal", "versionChanged", "retainedDraft", "ownerRevoked"):
         f = Fixture(root, execute, connection, case)
