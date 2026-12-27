@@ -47,6 +47,40 @@ public class ChaptersController : ControllerBase
     private Task<bool> IsStagedChapter(Guid projectId, Guid chapterId, CancellationToken ct = default)
         => StagedDerivedPublication.IsManagedChapterAsync(PublicationDb, projectId, chapterId, ct);
 
+    private async Task ProjectManagedPublicationAsync(ChapterResponse chapter, CancellationToken ct)
+    {
+        chapter.ManagedPublication = await IsStagedChapter(chapter.StoryProjectId, chapter.Id, ct);
+        var protectedDraft = await StagedDerivedPublication.UsesManagedDraftEvidenceAsync(PublicationDb, chapter, ct);
+        if (!protectedDraft)
+            return;
+
+        chapter.ManagedPublication = true;
+        Response.Headers.CacheControl = "no-store";
+        var owner = CurrentUserId;
+        chapter.ManagedPublicationState = owner.HasValue
+            ? await StagedDerivedPublication.ReadStateAsync(PublicationDb, owner.Value, chapter, ct)
+            : "held";
+        chapter.ManagedPublicationCanAdopt = chapter.ManagedPublicationState == "ready" &&
+            (chapter.IdentityPolicy?.Version != 2 || RoleScope(chapter.StoryProjectId, chapter.StoryOutlineId) ||
+                (chapter.FirstCaseNativeRoleEvidence && owner is Guid nativeOwner &&
+                    NativeFirstCaseApproval.IsRoleAdmission(nativeOwner, chapter.StoryProjectId,
+                        chapter.StoryOutlineId, chapter.Id, chapter.Number))) &&
+            PrivatePublicationHost &&
+            HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("DotCloud:AdoptionOnly");
+
+        var published = chapter.ManagedPublicationState == "published";
+        if (chapter.ManagedPublicationState == "ready" || (published && chapter.DraftText == chapter.FinalText))
+            return;
+
+        chapter.ProtectedDraftWithheld = true;
+        chapter.DraftText = null;
+        chapter.DraftSummary = null;
+        chapter.DraftTextHash = null;
+        chapter.DraftContinuation = null;
+        if (!published)
+            chapter.FinalText = null;
+    }
+
     private async Task<bool> IsRolePrototypeChapter(Guid project,Guid chapter,CancellationToken ct=default)
         => ChapterIdentityPolicy.Read((await _draftTasks.ReadChapterAsync(project,chapter,ct))?.IdentityPolicyJson) is {Version:2};
 
@@ -197,6 +231,7 @@ public class ChaptersController : ControllerBase
             c.FirstCaseNativeDraft = await IsNativeFirstCase(projectId, c.Id, cancellationToken);
             c.RolePrototypeConfigurable = await CanConfigureRolePrototype(projectId,c.Id,cancellationToken);
             await ReadRoleControlsAsync(c,cancellationToken);
+            await ProjectManagedPublicationAsync(c, cancellationToken);
         }
         return Ok(ApiResponse<List<ChapterResponse>>.Ok(result));
     }
@@ -239,18 +274,8 @@ public class ChaptersController : ControllerBase
         }
         result.FirstCaseNativeDraft = await IsNativeFirstCase(projectId, chapterId, cancellationToken);
         result.RolePrototypeConfigurable = await CanConfigureRolePrototype(projectId,chapterId,cancellationToken);
-        result.FirstCaseNativeRoleEvidence=await NativeRolePageAsync(result,cancellationToken);
-        result.ManagedPublication = await IsStagedChapter(projectId, chapterId, cancellationToken);
-        if (result.ManagedPublication && CurrentUserId is Guid owner)
-        {
-            result.ManagedPublicationState = await StagedDerivedPublication.ReadStateAsync(
-                PublicationDb, owner, result, cancellationToken);
-            result.ManagedPublicationCanAdopt = (result.IdentityPolicy?.Version!=2||RoleScope(projectId,result.StoryOutlineId)||
-                  result.FirstCaseNativeRoleEvidence&&CurrentUserId is Guid nativeOwner&&NativeFirstCaseApproval.IsRoleAdmission(nativeOwner,projectId,result.StoryOutlineId,result.Id,result.Number)) && result.ManagedPublicationState == "ready"
-                && PrivatePublicationHost
-                && HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("DotCloud:AdoptionOnly");
-        }
         await ReadRoleControlsAsync(result,cancellationToken);
+        await ProjectManagedPublicationAsync(result, cancellationToken);
         return Ok(ApiResponse<ChapterResponse>.Ok(result));
     }
 

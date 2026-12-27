@@ -18,6 +18,8 @@ public sealed class ChapterResponse
     public bool ManagedPublication { get; set; }
     public bool ManagedPublicationCanAdopt { get; set; }
     public string? ManagedPublicationState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProtectedDraftWithheld { get; set; }
     public uint AdoptionVersion { get; set; }
     public Guid Id { get; init; }
     public Guid StoryProjectId { get; init; }
@@ -25,7 +27,7 @@ public sealed class ChapterResponse
     public int Number { get; init; }
     public string? Title { get; init; }
     public string? Summary { get; init; }
-    public string? DraftSummary { get; init; }
+    public string? DraftSummary { get; set; }
     public ChapterDraftContinuationResponse? DraftContinuation { get; set; }
     public string? Goal { get; init; }
     public ChapterIdentityPolicy? IdentityPolicy { get; set; }
@@ -43,8 +45,8 @@ public sealed class ChapterResponse
     public Guid? RoleContinuationNextChapterId { get; set; }
     public int Status { get; set; }
     public int? AllowedRevealLevel { get; init; }
-    public string? DraftText { get; init; }
-    public string? FinalText { get; init; }
+    public string? DraftText { get; set; }
+    public string? FinalText { get; set; }
     public string? Conflict { get; init; }
     public string? EmotionCurve { get; init; }
     public List<Guid> KeyCharacterIds { get; init; } = new();

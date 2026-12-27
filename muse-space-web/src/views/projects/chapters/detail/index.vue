@@ -565,14 +565,15 @@ const validationLabels: Record<string, string> = {
               <i class="i-lucide-check-check" /> 采用为定稿
             </AppButton>
             <span v-if="(chapter.privateSingleSubmit || rolePrototype) && privateSubmitLatched && !draftTask" role="status">提交回执待核，只能查询原任务。</span>
-            <span v-if="chapter.managedPublication && !rolePrototype" role="status">
+            <span v-if="chapter.managedPublicationState && !rolePrototype" role="status">
               {{ chapter.managedPublicationState === 'ready' ? '草稿与记忆候选待选，尚未发布'
                 : chapter.managedPublicationState === 'published' ? '已采用，共享记忆已发布'
                 : chapter.managedPublicationState === 'held' ? '发布状态待核，请查看原任务'
                 : '后处理尚未完成，不可采用' }}
             </span>
             <AppButton
-              v-if="!firstCaseNative && !rolePrototype && editingSection !== 'draft'"
+              v-if="!firstCaseNative && !rolePrototype && !chapter.protectedDraftWithheld &&
+                chapter.managedPublicationState !== 'published' && editingSection !== 'draft'"
               variant="ghost"
               size="sm"
               @click="startEdit('draft')"
@@ -757,7 +758,13 @@ const validationLabels: Record<string, string> = {
         </div>
         -->
 
-        <template v-if="editingSection !== 'draft'">
+        <div v-if="chapter.managedPublicationState === 'published' && chapter.finalText" class="empty-hint">
+          已采用定稿见下方。
+        </div>
+        <div v-else-if="chapter.protectedDraftWithheld" class="empty-hint" role="status">
+          候选草稿待核，正文暂不可读取。请查看原任务。
+        </div>
+        <template v-else-if="editingSection !== 'draft'">
           <div v-if="chapter.draftText && chapter.draftSummary" class="field-block">
             <span class="field-label">草稿摘要</span>
             <p class="field-value">{{ chapter.draftSummary }}</p>
@@ -855,12 +862,16 @@ const validationLabels: Record<string, string> = {
           <h2 class="section-title">
             <i class="i-lucide-book-open" /> 定稿
           </h2>
-          <AppButton v-if="!firstCaseNative && !rolePrototype && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
+          <AppButton v-if="!firstCaseNative && !rolePrototype && !chapter.protectedDraftWithheld &&
+              chapter.managedPublicationState !== 'published' && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
             <i class="i-lucide-pencil" /> 编辑
           </AppButton>
         </div>
 
         <template v-if="editingSection !== 'final'">
+          <p v-if="chapter.managedPublicationState === 'published' && chapter.finalText" class="field-label">
+            已采用定稿。原请求状态见上方。
+          </p>
           <div v-if="chapter.finalText" :class="['text-content', 'final-text', { 'text-content--collapsed': !finalExpanded }]">{{ chapter.finalText }}</div>
           <button v-if="chapter.finalText" class="expand-toggle" @click="finalExpanded = !finalExpanded">
             <i :class="finalExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />

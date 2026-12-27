@@ -77,10 +77,55 @@ public static class StagedDerivedPublication
         => await db.BackgroundTasks.AsNoTracking().AnyAsync(t => t.StoryProjectId == project && t.ChapterId == chapter
             && t.TaskType == BackgroundTaskType.ChapterDraftGeneration && t.Provider == Provider, ct);
 
+    public static async Task<bool> UsesManagedDraftEvidenceAsync(MuseSpaceDbContext db, ChapterResponse chapter,
+        CancellationToken ct)
+    {
+        if (chapter.LastDraftTaskId is null && chapter.DraftText is null && chapter.DraftSummary is null &&
+            chapter.FinalText is null)
+            return false;
+
+        var origin = await db.Chapters.AsNoTracking()
+            .Where(c => c.Id == chapter.Id && c.StoryProjectId == chapter.StoryProjectId)
+            .Select(c => new
+            {
+                c.Version,
+                c.ContractSnapshot,
+                Provider = db.BackgroundTasks.Where(t => t.Id == c.LastDraftTaskId)
+                    .Select(t => t.Provider).FirstOrDefault(),
+                HasChapterTask = db.BackgroundTasks.Any(t => t.Id == c.LastDraftTaskId &&
+                    t.StoryProjectId == c.StoryProjectId && t.ChapterId == c.Id &&
+                    t.TaskType == BackgroundTaskType.ChapterDraftGeneration)
+            }).SingleOrDefaultAsync(ct);
+
+        if (origin is null || origin.Version != chapter.AdoptionVersion)
+            return chapter.ManagedPublication || chapter.FirstCaseNativeDraft;
+        if (origin.Provider == Provider)
+            return true;
+        // An ordinary manual save clears both the task and contract. A native contract outlives a bad task pointer.
+        if (origin.ContractSnapshot is null)
+            return chapter.ManagedPublication && !origin.HasChapterTask && chapter.DraftSummary is not null;
+
+        try
+        {
+            using var contract = JsonDocument.Parse(origin.ContractSnapshot);
+            if (contract.RootElement.ValueKind == JsonValueKind.Object &&
+                contract.RootElement.TryGetProperty("continuitySourcePolicy", out var policy) &&
+                policy.ValueKind == JsonValueKind.String && policy.GetString() == NativeFirstCaseApproval.Policy)
+                return true;
+        }
+        catch (JsonException)
+        {
+            return chapter.ManagedPublication || chapter.FirstCaseNativeDraft;
+        }
+
+        return chapter.ManagedPublication && !origin.HasChapterTask;
+    }
+
     public static async Task<string> ReadStateAsync(MuseSpaceDbContext db, Guid owner, ChapterResponse chapter, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(chapter.FinalText))
-            return await IsSelectedAsync(db, owner, chapter.StoryProjectId, chapter.StoryOutlineId, chapter.Id, ct)
+            return await IsSelectedAsync(db, owner, chapter.StoryProjectId, chapter.StoryOutlineId, chapter.Id, ct,
+                expectedVersion: chapter.AdoptionVersion)
                 ? "published" : "held";
         if (chapter.LastDraftTaskId is not Guid taskId || chapter.DraftTextHash is not string hash) return "pending";
         var current = await (from t in db.BackgroundTasks.AsNoTracking()
@@ -98,7 +143,8 @@ public static class StagedDerivedPublication
                 chapter.Number, hash);
             var stored = JsonSerializer.Deserialize<ChapterDraftTraceResponse>(current.Payload, Json);
             var snapshot = await db.Chapters.AsNoTracking().Where(c => c.Id == chapter.Id
-                && c.StoryProjectId == chapter.StoryProjectId).Select(c => c.ContractSnapshot).SingleOrDefaultAsync(ct);
+                && c.StoryProjectId == chapter.StoryProjectId && c.Version == chapter.AdoptionVersion)
+                .Select(c => c.ContractSnapshot).SingleOrDefaultAsync(ct);
             var roleLane=(chapter.IdentityPolicy?.Version==2&&LocalIdentityPolicyPin.RoleLifecycleRequested)||stored?.SummaryEvidence is not null||stored?.RoleSemanticReply is not null;
             return GenerationVersion(current.ChapterVersion) is uint gen &&
                 (!roleLane||(chapter.IdentityPolicy?.Version==2&&ValidRoleTrace(stored,snapshot,ChapterIdentityPolicy.Serialize(chapter.IdentityPolicy!),chapter.DraftText,chapter.DraftSummary,owner,origin.ProjectId,origin.OutlineId,origin.Number)))&&
@@ -304,7 +350,7 @@ public static class StagedDerivedPublication
     }
 
     public static async Task<bool> IsSelectedAsync(MuseSpaceDbContext db, Guid owner, Guid project, Guid outline,
-        Guid chapterId, CancellationToken ct = default)
+        Guid chapterId, CancellationToken ct = default, uint? expectedVersion = null)
     {
         var current = await (from c in db.Chapters.AsNoTracking()
             join p in db.StoryProjects.AsNoTracking() on c.StoryProjectId equals p.Id
@@ -317,7 +363,8 @@ public static class StagedDerivedPublication
                 && !t.PostProcessingPending && t.FailureCode == null && t.PostProcessingWarning == null && t.TraceWarning == null
             select new { c.Number, c.Version, c.FinalText, c.DraftSummary, c.IdentityPolicyJson, c.ContractSnapshot, t.ChapterVersion, t.RequestId, Task = t.Id, q.Payload })
             .SingleOrDefaultAsync(ct);
-        if (current is null || current.Version == 0 || string.IsNullOrWhiteSpace(current.FinalText)) return false;
+        if (current is null || current.Version == 0 || string.IsNullOrWhiteSpace(current.FinalText) ||
+            (expectedVersion.HasValue && current.Version != expectedVersion.Value)) return false;
         try
         {
             var origin = new DraftOrigin(project, chapterId, current.Task, outline, current.Number,

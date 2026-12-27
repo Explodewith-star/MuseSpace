@@ -62,6 +62,7 @@ export interface ChapterResponse {
   managedPublication?: boolean
   managedPublicationCanAdopt?: boolean
   managedPublicationState?: "pending" | "ready" | "held" | "published"
+  protectedDraftWithheld?: boolean
   adoptionVersion?: number
   identityPolicy?: ChapterIdentityPolicy | null
   identityPolicySha256?: string | null

@@ -330,9 +330,15 @@ export function initChapterDetailState() {
     strength: 'Medium',
   })
 
+  function clearBodyEditors() {
+    if (editingSection.value === 'draft' || editingSection.value === 'final') editingSection.value = null
+    draftForm.draftText = ''
+    finalForm.finalText = ''
+  }
+
   async function load() {
     const version = ++loadVersion
-    // A soft reload can keep the ordinary editor visible, but never its earlier read-only proof.
+    // Keep the current view during a soft refresh, and revoke its adoption proof until readback.
     chapterReadFresh.value = false
     const pid = projectId.value
     const cid = chapterId.value
@@ -346,6 +352,10 @@ export function initChapterDetailState() {
     } catch {
       if (version !== loadVersion) return
       loading.value = false
+      if (chapter.value?.firstCaseNativeDraft || chapter.value?.managedPublication) {
+        chapter.value = null
+        clearBodyEditors()
+      }
       if (!chapter.value) chapterLoadError.value = true
       return
     }
@@ -359,6 +369,7 @@ export function initChapterDetailState() {
     }
     const firstLoad = !chapter.value
     chapter.value = chapterData
+    if (chapterData.protectedDraftWithheld) clearBodyEditors()
     loading.value = false
     if (firstLoad && route.hash === '#chapter-plan')
       void nextTick(() => document.getElementById('chapter-plan')?.scrollIntoView({ block: 'start' }))
@@ -398,7 +409,8 @@ export function initChapterDetailState() {
 
   function startEdit(section: EditableSection) {
     if (!chapter.value || saving.value) return
-    if (chapter.value.firstCaseNativeDraft && (section === 'draft' || section === 'final')) return
+    if ((chapter.value.firstCaseNativeDraft || chapter.value.protectedDraftWithheld ||
+        chapter.value.managedPublicationState === 'published') && (section === 'draft' || section === 'final')) return
     if (nativeRoleEvidenceEnabled(chapter.value)) return
     if (rolePrototype.value && (section !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value) {
@@ -459,7 +471,9 @@ export function initChapterDetailState() {
 
   async function saveEdit() {
     if (!chapter.value || !editingSection.value || saving.value) return
-    if (chapter.value.firstCaseNativeDraft && (editingSection.value === 'draft' || editingSection.value === 'final')) return
+    if ((chapter.value.firstCaseNativeDraft || chapter.value.protectedDraftWithheld ||
+        chapter.value.managedPublicationState === 'published') &&
+        (editingSection.value === 'draft' || editingSection.value === 'final')) return
     if (rolePrototype.value && (editingSection.value !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value === 'plan' && !addPlanPoint()) return
     const pid = projectId.value
@@ -886,6 +900,7 @@ export function initChapterDetailState() {
     checks.value = []
     chapter.value = null
     editingSection.value = null
+    clearBodyEditors()
     loading.value = true
     void load()
     void refreshDraftTask()
