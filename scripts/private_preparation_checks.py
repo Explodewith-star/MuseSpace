@@ -14,6 +14,7 @@ DENIED = {"code": "PREPARATION_SCOPE_DENIED"}
 
 def login(page, origin, phone, owner):
     page.goto(origin + "/login")
+    page.get_by_role("button", name="知道了", exact=True).click()
     page.get_by_placeholder("请输入手机号").fill(phone)
     with page.expect_response("**/api/auth/login") as login_response:
         page.get_by_role("button", name="登录", exact=True).click()
