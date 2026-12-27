@@ -83,13 +83,14 @@ def verify_snapshot(actual, expected, proof):
 def metadata(box, profile, proof, revision):
     facts = snapshot(box, profile)
     facts["_proof"] = proof_manifest(proof)
-    return dict(schema="muse-a201-synthetic-v1", build=revision, profile=profile, facts=facts,
+    return dict(schema="muse-a201-synthetic-v1", build=revision, profile=profile, facts=facts, sourceVolume=box.data_volume,
                 approvedMode="read-only", fence=dict(source=box.name, sourceWritesStopped=True),
                 capturedUtc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
 
 def read_bundle(bundle, witness, revision, docker_status):
-    if witness.get("schema") != "muse-a201-synthetic-v1" or witness.get("build") != revision:
+    if (witness.get("schema") != "muse-a201-synthetic-v1" or witness.get("build") != revision or
+        not witness.get("sourceVolume") or not witness.get("backupCut", {}).get("walRanges")):
         raise Held("N1: 恢复版本或见证范围不符")
     if not bundle.is_file() or bundle.stat().st_size == 0 or not witness.get("facts", {}).get("_proof"):
         raise Held("N2: 缺独立 PostgreSQL 载荷或必要文件")

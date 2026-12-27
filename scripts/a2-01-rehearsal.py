@@ -20,7 +20,7 @@ restore_spec = importlib.util.spec_from_file_location("a2_restoration", ROOT / "
 restoration = importlib.util.module_from_spec(restore_spec)
 restore_spec.loader.exec_module(restoration)
 native = fixture.native
-IMAGE = "pgvector/pgvector:pg17"
+IMAGE = "pgvector/pgvector@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d"
 DB = "muse_a201_synthetic"
 ROLE = "muse_a201_author"
 PROOF = "/a2/proof"
@@ -87,6 +87,10 @@ class Sandbox:
                 ["docker", "exec", self.name, "pg_isready", "-q", "-h", "127.0.0.1", "-d", DB],
                 capture_output=True).returncode == 0, 40)
             self.pg_port = text("port", self.name, "5432/tcp").split(":")[-1]
+            self.data_volume = text("inspect", "--format",
+                '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', self.name)
+            if not self.data_volume:
+                raise RuntimeError("dedicated synthetic PostgreSQL volume is required")
             port = text("port", self.name, "5181/tcp").split(":")[-1]
             self.origin = f"http://127.0.0.1:{port}"
             if self.runtime is None:
@@ -137,8 +141,8 @@ class Sandbox:
 
     def install_proof_directory(self, folder):
         docker("cp", str(folder) + "/.", self.name + ":" + PROOF)
-        docker("exec", self.name, "chmod", "700", PROOF)
-        docker("exec", self.name, "sh", "-c", "chmod 600 /a2/proof/*")
+        docker("exec", self.name, "sh", "-ec",
+               'chown -R "$(id -u):$(id -g)" /a2/proof; chmod 700 /a2/proof; chmod 600 /a2/proof/*')
 
     def host(self, profile, adoption=None, protection=None, read_only=False):
         keys = dict(ownerId=profile["owner"], projectId=profile["project"], outlineId=profile["outline"],
@@ -177,6 +181,10 @@ class Sandbox:
 
     def api(self, path, token="", data=None):
         code, out = native.http(path, token, data, base=self.origin)
+        if code != 200:
+            print(text("exec", self.name, "/a2/runtime/dotnet", "--list-runtimes"), flush=True)
+            print(self.sql("SELECT version()"), flush=True)
+            print(text("exec", self.name, "stat", "-c", "%u %g %a", PROOF, PROOF + "/native-run.json"), flush=True)
         assert code == 200, (path.rsplit("/", 1)[-1], code)
         return out
 
@@ -187,6 +195,8 @@ class Sandbox:
         with archive.open("wb") as output:
             subprocess.run(["docker", "exec", self.name, "tar", "-C", "/tmp/a201-physical", "-cf", "-", "."],
                            stdout=output, check=True, timeout=60)
+        manifest = json.loads(text("exec", self.name, "cat", "/tmp/a201-physical/backup_manifest"))
+        return dict(walRanges=manifest["WAL-Ranges"], manifestChecksum=manifest["Manifest-Checksum"])
 
     def initialize_recovery_role(self):
         # Startup installs only an isolated login role, with no chapter/business update rights.
@@ -415,7 +425,7 @@ def main():
             box.stop_host()
             witness = restoration.metadata(box, profile, source / "proof", version_probe())
             cluster = source / "cluster.tar"
-            box.backup(cluster)
+            witness["backupCut"] = box.backup(cluster)
             assert restoration.snapshot(box, profile) == {
                 key: value for key, value in witness["facts"].items() if key != "_proof"
             }
