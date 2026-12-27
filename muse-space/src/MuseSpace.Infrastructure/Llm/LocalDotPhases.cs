@@ -285,7 +285,7 @@ public static class LocalDotPhases
     }
     internal static T? Read<T>(string path, int limit) => JsonSerializer.Deserialize<T>(ReadExactBytes(path, limit), Wire);
 
-    public enum NativeReceiptDisposition { Unconfirmed, Held, Consumed }
+    public enum NativeReceiptDisposition { Unconfirmed, AwaitingWriter, Held, Consumed }
 
     internal static NativeReceiptDisposition ReadNativeWriterDisposition(
         NativeFirstCaseApproval.Admission admission, string replySha256, int replyBytes)

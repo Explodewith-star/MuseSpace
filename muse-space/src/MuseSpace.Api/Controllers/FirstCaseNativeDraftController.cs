@@ -82,7 +82,8 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
                 if (original is null || original.Id != pin.TaskId || original.RequestId != pin.RequestId ||
                     original.UserId != owner || original.ChapterVersion != pin.ChapterVersion)
                     return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, "held", pin)));
-                var receipt = await tasks.DescribeReceiptAsync(original, ct);
+                var (receipt, disposition) = await tasks.DescribeNativeReceiptAsync(original,
+                    target.Chapter.Version == pin.ChapterVersion ? pin : null, ct);
                 var state = original.Status switch {
                     BackgroundTaskStatus.Pending => "pending",
                     BackgroundTaskStatus.Running => "running",
@@ -94,13 +95,18 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
                 var receiptState = receipt.ReceiptState;
                 if (receiptState == "received")
                 {
-                    var disposition = await ReadWriterDisposition(original, target.Chapter, pin, ct);
                     if (disposition != LocalDotPhases.NativeReceiptDisposition.Consumed)
                     {
                         state = "held";
                         receiptState = disposition == LocalDotPhases.NativeReceiptDisposition.Held
                             ? "consumptionPending" : "unconfirmed";
                     }
+                }
+                else if (disposition == LocalDotPhases.NativeReceiptDisposition.Unconfirmed &&
+                         state is "pending" or "running")
+                {
+                    state = "held";
+                    receiptState = "unconfirmed";
                 }
                 return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, state, pin) with
                     { ReceiptState = receiptState, CostState = receipt.CostState }));
@@ -139,8 +145,6 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
         if (target is null || await FindNativeRequest(owner, projectId, chapterId, requestId, ct) is not { } task)
             return NotFound(ApiResponse<RequestStatus>.Fail("未找到本章对应的原请求。"));
 
-        var receipt = await tasks.DescribeReceiptAsync(task, ct);
-        var receiptState = receipt.ReceiptState ?? "unconfirmed";
         var outcome = "unconfirmed";
         var fee = "unknown";
         var qualification = "blocked";
@@ -148,19 +152,18 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
         var pin = NativeFirstCaseApproval.ReadRetainedAdmission(task.Id);
         var bound = pin is not null && MatchesTarget(pin, owner, projectId, target) &&
             pin.RequestId == requestId && pin.TaskId == task.Id && pin.ChapterVersion == task.ChapterVersion;
-        if (receiptState == "received")
+        var (receipt, disposition) = await tasks.DescribeNativeReceiptAsync(task,
+            bound && chapter.Version == pin!.ChapterVersion ? pin : null, ct);
+        var receiptState = receipt.ReceiptState ?? "unconfirmed";
+        if (disposition == LocalDotPhases.NativeReceiptDisposition.Held)
+            outcome = "consumptionPending";
+        else if (task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
         {
-            var disposition = await ReadWriterDisposition(task, chapter, bound ? pin : null, ct);
-            if (disposition == LocalDotPhases.NativeReceiptDisposition.Held)
-                outcome = "consumptionPending";
-            else if (disposition == LocalDotPhases.NativeReceiptDisposition.Consumed &&
-                     task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
+            if (disposition is LocalDotPhases.NativeReceiptDisposition.AwaitingWriter or LocalDotPhases.NativeReceiptDisposition.Consumed)
                 outcome = "inFlight";
             else
                 receiptState = "unconfirmed";
         }
-        else if (bound && task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
-            outcome = "inFlight";
         else if (bound && chapter.LastDraftTaskId == task.Id && task.Status == BackgroundTaskStatus.Completed &&
                  receiptState == "saved")
         {
@@ -185,15 +188,11 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
                 await VerifyOriginalApprovalAsync(pin!, ct))
                 qualification = "approvalRequired";
         }
+        else if (receiptState == "received" && disposition == LocalDotPhases.NativeReceiptDisposition.Unconfirmed)
+            receiptState = "unconfirmed";
 
         return Ok(ApiResponse<RequestStatus>.Ok(new(requestId, task.Id, outcome, fee, qualification, receiptState)));
     }
-
-    private Task<LocalDotPhases.NativeReceiptDisposition> ReadWriterDisposition(BackgroundTaskRecord task,
-        Chapter chapter, NativeFirstCaseApproval.Admission? pin, CancellationToken ct) =>
-        pin is not null && chapter.Version == pin.ChapterVersion
-            ? tasks.ReadNativeWriterDispositionAsync(task, pin, ct)
-            : Task.FromResult(LocalDotPhases.NativeReceiptDisposition.Unconfirmed);
 
     private async Task<bool> VerifyOriginalApprovalAsync(NativeFirstCaseApproval.Admission pin, CancellationToken ct)
     {

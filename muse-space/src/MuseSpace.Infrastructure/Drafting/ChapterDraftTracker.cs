@@ -115,11 +115,14 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         { return new(null, Unreadable: true); }
     }
 
-    public async Task<ChapterDraftTaskResponse> DescribeReceiptAsync(BackgroundTaskRecord task, CancellationToken ct)
+    public async Task<ChapterDraftTaskResponse> DescribeReceiptAsync(BackgroundTaskRecord task, CancellationToken ct) =>
+        await DescribeReceiptAsync(task, await ReadReceiptTraceAsync(task.Id, ct), ct);
+
+    private async Task<ChapterDraftTaskResponse> DescribeReceiptAsync(BackgroundTaskRecord task,
+        ReceiptTraceRead read, CancellationToken ct)
     {
         var response = ToResponse(task);
         var chapter = await ReadChapterAsync(task.StoryProjectId!.Value, task.ChapterId!.Value, ct);
-        var read = await ReadReceiptTraceAsync(task.Id, ct);
         var trace = read.Value;
         var ordinary = task.TaskType == BackgroundTaskType.ChapterDraftGeneration && task.Provider != "DotCloud";
         if (read.Unreadable || ConflictingDispatchEvidence(task, trace))
@@ -146,19 +149,24 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         trace is { WriterResponded: true, OriginalWriterReply: { } raw } &&
         trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
 
-    public async Task<LocalDotPhases.NativeReceiptDisposition> ReadNativeWriterDispositionAsync(
-        BackgroundTaskRecord task, NativeFirstCaseApproval.Admission admission, CancellationToken ct)
+    public async Task<(ChapterDraftTaskResponse Receipt, LocalDotPhases.NativeReceiptDisposition Disposition)>
+        DescribeNativeReceiptAsync(BackgroundTaskRecord task, NativeFirstCaseApproval.Admission? admission, CancellationToken ct)
     {
-        if (task.Id != admission.TaskId || task.RequestId != admission.RequestId ||
-            task.Provider != LocalDotPhases.Provider || task.ChapterVersion != admission.ChapterVersion)
-            return LocalDotPhases.NativeReceiptDisposition.Unconfirmed;
+        var read = await ReadReceiptTraceAsync(task.Id, ct);
+        var receipt = await DescribeReceiptAsync(task, read, ct);
+        if (admission is null || task.Id != admission.TaskId || task.RequestId != admission.RequestId ||
+            task.Provider != LocalDotPhases.Provider || task.ChapterVersion != admission.ChapterVersion ||
+            read.Unreadable || ConflictingDispatchEvidence(task, read.Value))
+            return (receipt, LocalDotPhases.NativeReceiptDisposition.Unconfirmed);
 
-        var trace = (await ReadReceiptTraceAsync(task.Id, ct)).Value;
-        if (!ValidRawWriterReply(trace) || ConflictingDispatchEvidence(task, trace))
-            return LocalDotPhases.NativeReceiptDisposition.Unconfirmed;
+        var trace = read.Value;
+        if (trace is not ({ WriterResponded: true } or { OriginalWriterReply: not null } or { OriginalWriterReplySha256: not null }))
+            return (receipt, LocalDotPhases.NativeReceiptDisposition.AwaitingWriter);
+        if (receipt.ReceiptState != "received" || !ValidRawWriterReply(trace))
+            return (receipt, LocalDotPhases.NativeReceiptDisposition.Unconfirmed);
 
-        return LocalDotPhases.ReadNativeWriterDisposition(admission, trace!.OriginalWriterReplySha256!,
-            Encoding.UTF8.GetByteCount(trace.OriginalWriterReply!));
+        return (receipt, LocalDotPhases.ReadNativeWriterDisposition(admission, trace!.OriginalWriterReplySha256!,
+            Encoding.UTF8.GetByteCount(trace.OriginalWriterReply!)));
     }
 
     private static bool UsageRecorded(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace)
