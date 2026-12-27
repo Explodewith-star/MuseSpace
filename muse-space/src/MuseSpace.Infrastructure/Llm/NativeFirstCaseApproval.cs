@@ -161,6 +161,18 @@ public sealed partial class NativeFirstCaseApproval
     private static string AdmissionFile(string root, Guid task) => Path.Combine(root, task.ToString("D") + ".native-admission.json");
     private static string PhaseFile(string root, Guid task, string phase) =>
         Path.Combine(root, task.ToString("D") + "." + phase + ".native-reserved.json");
+
+    internal bool MatchesOriginalPhaseReservation(string phase, Guid ticket, string promptSha)
+    {
+        var index = Array.IndexOf(LocalDotPhases.SequenceFor(Value.ChapterNumber), phase);
+        if (index < 0 || ticket == Guid.Empty || !Sha(promptSha)) return false;
+        var root = ProofRoot();
+        var position = (Value.ChapterNumber == 1 ? 0 : 6 + 7 * (Value.ChapterNumber - 2)) + index + 1;
+        var expected = new Reservation(Value.RunId, Value.TaskId, phase, ticket, Sha256, promptSha);
+        return LocalDotPhases.ReadEvidence<Reservation>(PhaseFile(root, Value.TaskId, phase)) == expected &&
+            LocalDotPhases.ReadEvidence<Reservation>(Path.Combine(root, $"native-phase-{position}.slot")) == expected;
+    }
+
     public Admission Binding => new(Value.RunId, Value.RequestId, Value.TaskId, Value.OwnerId,
         Value.ProjectId, Value.BranchId, Value.OutlineId, Value.ChapterId, Value.ChapterNumber,
         Value.ChapterVersion, Sha256, Value.PhaseBudget, Value.MaxRunPhaseCalls,RoleProtocol,Value.ContinuationLinkSha256);

@@ -1,9 +1,11 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MuseSpace.Contracts.Chapters;
 using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
+using MuseSpace.Infrastructure.Llm;
 using MuseSpace.Infrastructure.Persistence;
 using Npgsql;
 
@@ -123,8 +125,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         if (read.Unreadable || ConflictingDispatchEvidence(task, trace))
             return response with { ReceiptState = "unconfirmed", CostState = "unknown",
                 CanSubmitNewRequest = ordinary ? false : null };
-        var received = trace is { WriterResponded: true, OriginalWriterReply: { } raw }
-            && trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
+        var received = ValidRawWriterReply(trace);
         var saved = chapter?.LastDraftTaskId == task.Id && !string.IsNullOrWhiteSpace(chapter.DraftText);
         var notSent = ProvedNotSent(task, trace);
         var receipt = saved ? "saved"
@@ -139,6 +140,25 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
               await FindAdmissionBlockerAsync(task.StoryProjectId.Value, task.ChapterId.Value, null, ct) is null
             : null;
         return response with { ReceiptState = receipt, CostState = cost, CanSubmitNewRequest = canSubmit };
+    }
+
+    private static bool ValidRawWriterReply(ChapterDraftTraceResponse? trace) =>
+        trace is { WriterResponded: true, OriginalWriterReply: { } raw } &&
+        trace.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw);
+
+    public async Task<LocalDotPhases.NativeReceiptDisposition> ReadNativeWriterDispositionAsync(
+        BackgroundTaskRecord task, NativeFirstCaseApproval.Admission admission, CancellationToken ct)
+    {
+        if (task.Id != admission.TaskId || task.RequestId != admission.RequestId ||
+            task.Provider != LocalDotPhases.Provider || task.ChapterVersion != admission.ChapterVersion)
+            return LocalDotPhases.NativeReceiptDisposition.Unconfirmed;
+
+        var trace = (await ReadReceiptTraceAsync(task.Id, ct)).Value;
+        if (!ValidRawWriterReply(trace) || ConflictingDispatchEvidence(task, trace))
+            return LocalDotPhases.NativeReceiptDisposition.Unconfirmed;
+
+        return LocalDotPhases.ReadNativeWriterDisposition(admission, trace!.OriginalWriterReplySha256!,
+            Encoding.UTF8.GetByteCount(trace.OriginalWriterReply!));
     }
 
     private static bool UsageRecorded(BackgroundTaskRecord task, ChapterDraftTraceResponse? trace)

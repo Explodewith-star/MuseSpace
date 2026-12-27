@@ -17,7 +17,7 @@ export function readFirstCaseNativeDraft(page: NativePage, requestId?: string, s
 export type NativeRequestStatus = {
   requestId: string
   taskId: string
-  outcome: 'inFlight' | 'recoverable' | 'published' | 'notSent' | 'unconfirmed'
+  outcome: 'inFlight' | 'consumptionPending' | 'recoverable' | 'published' | 'notSent' | 'unconfirmed'
   feeState: 'noCharge' | 'unknown'
   qualification: 'approvalRequired' | 'blocked'
   receiptState: string
@@ -29,7 +29,7 @@ export async function readFirstCaseNativeRequest(page: NativePage, requestId: st
   const value = await request.get<NativeRequestStatus>(pathFor(page) + '/requests/' + requestId,
     { readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' } })
   if (!value || value.requestId !== requestId || !validNativeUuid(value.taskId) ||
-      !['inFlight', 'recoverable', 'published', 'notSent', 'unconfirmed'].includes(value.outcome) ||
+      !['inFlight', 'consumptionPending', 'recoverable', 'published', 'notSent', 'unconfirmed'].includes(value.outcome) ||
       !['noCharge', 'unknown'].includes(value.feeState) ||
       !['approvalRequired', 'blocked'].includes(value.qualification))
     throw Error('Native historical request mismatch')

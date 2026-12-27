@@ -45,6 +45,8 @@ public static class DotLocalProofLedger
     private static string Name(string root, Guid task, string suffix) =>
         Path.Combine(root, task.ToString("D") + "." + suffix);
 
+    internal static string ConsumptionPath(Guid task, string phase) => Name(Root(), task, phase + ".consumed");
+
     private static string Hash(object value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Json)));
     private static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);

@@ -8,6 +8,7 @@ using Microsoft.Win32.SafeHandles;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Abstractions.Agents;
 using MuseSpace.Application.Services.Agents;
+using MuseSpace.Infrastructure.Drafting;
 using MuseSpace.Infrastructure.Jobs;
 using MuseSpace.Domain.Entities;
 
@@ -21,6 +22,12 @@ public static class LocalDotPhases
     private static readonly AsyncLocal<string?> Phase = new();
     private static readonly AsyncLocal<Func<string, CancellationToken, Task>?> PersistWriterReply = new();
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions EvidenceWire = new(Wire)
+    {
+        PropertyNameCaseInsensitive = false,
+        NumberHandling = JsonNumberHandling.Strict,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
     internal static readonly string[] Sequence =
         ["LlmGenerate", "SemanticJudge", "SummaryGround", "PostEvents", "PostCanon", "PostThreads"];
     internal const string SelectedEvidencePhase = "SelectedSourceEvidence";
@@ -278,6 +285,66 @@ public static class LocalDotPhases
     }
     internal static T? Read<T>(string path, int limit) => JsonSerializer.Deserialize<T>(ReadExactBytes(path, limit), Wire);
 
+    public enum NativeReceiptDisposition { Unconfirmed, Held, Consumed }
+
+    internal static NativeReceiptDisposition ReadNativeWriterDisposition(
+        NativeFirstCaseApproval.Admission admission, string replySha256, int replyBytes)
+    {
+        const string phase = "LlmGenerate";
+        try
+        {
+            var scope = ReadScope() ?? throw new LocalDotHoldException();
+            var approval = NativeFirstCaseApproval.ReadConfigured(scope);
+            if (approval.IsSyntheticRetry || approval.Binding != admission || !approval.MatchesSealedAdmission())
+                return NativeReceiptDisposition.Unconfirmed;
+
+            var prefix = Path.Combine(scope.Mailbox, $"{admission.TaskId:D}.{phase}");
+            var attempt = ReadEvidence<Binding>(prefix + ".attempt");
+            if (attempt is not { Protocol: 2, Sequence: 1 } || attempt.Task != admission.TaskId ||
+                attempt.Request != admission.RequestId || attempt.ManifestSha256 != admission.ApprovalSha256 ||
+                attempt.Owner != admission.OwnerId || attempt.Project != admission.ProjectId ||
+                attempt.Outline != admission.OutlineId || attempt.Chapter != admission.ChapterId ||
+                attempt.Number != admission.ChapterNumber || attempt.Version != admission.ChapterVersion ||
+                attempt.Phase != phase || attempt.ExpiresUtc == default || attempt.ExpiresUtc > scope.Expires ||
+                !approval.MatchesOriginalPhaseReservation(phase, attempt.Ticket, attempt.PromptSha256))
+                return NativeReceiptDisposition.Unconfirmed;
+
+            var actor = ReadEvidence<ActorReceipt>(prefix + ".actor-receipt.json");
+            var settled = ReadEvidence<ReplyAttempt>(prefix + ".reply-attempt");
+            if (actor is null || actor.Binding != attempt || actor.ClaimId == Guid.Empty ||
+                actor.ReplySha256 != replySha256 || actor.Bytes != replyBytes ||
+                settled is null || settled.Binding != attempt || settled.ResultSha256 != replySha256)
+                return NativeReceiptDisposition.Unconfirmed;
+
+            var hold = ExistsForReadback(prefix + ".hold");
+            var mailbox = ExistsForReadback(prefix + ".consumed");
+            var ledgerPath = DotLocalProofLedger.ConsumptionPath(admission.TaskId, phase);
+            var ledger = ExistsForReadback(ledgerPath);
+            if (hold && !mailbox && !ledger && ReadEvidence<Binding>(prefix + ".hold") == attempt)
+                return NativeReceiptDisposition.Held;
+            var consumed = new ConsumedReceipt(attempt, replySha256);
+            if (!hold && mailbox && ledger && ReadEvidence<ConsumedReceipt>(prefix + ".consumed") == consumed &&
+                ReadEvidence<ConsumedReceipt>(ledgerPath) == consumed)
+                return NativeReceiptDisposition.Consumed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or LocalDotHoldException)
+        { /* A missing, unreadable or conflicting proof cannot resolve the original task. */ }
+        return NativeReceiptDisposition.Unconfirmed;
+    }
+
+    internal static T? ReadEvidence<T>(string path)
+    {
+        using var doc = JsonDocument.Parse(ReadExactBytes(path, 8192));
+        PersistedEvidenceJson.RequireUniqueProperties(doc.RootElement);
+        return doc.RootElement.Deserialize<T>(EvidenceWire);
+    }
+
+    private static bool ExistsForReadback(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+    }
+
     private static void WriteOnce(string path, byte[] bytes)
     {
         if (!OperatingSystem.IsLinux()) throw new LocalDotHoldException();
@@ -355,6 +422,7 @@ public static class LocalDotPhases
     private sealed record ActorReceipt(Binding Binding, Guid ClaimId, string ProjectionSha256, string ReplySha256, int Bytes);
     private sealed record SettleOrder(Binding Binding, string Decision, DateTimeOffset ExpiresUtc, string ProjectionSha256, string ReplySha256);
     private sealed record ReplyAttempt(Binding Binding, string ResultSha256);
+    private sealed record ConsumedReceipt(Binding Binding, string ResultSha256);
     private sealed record Reply(Binding Binding, Guid ClaimId, string ResultSha256, string Text);
     private sealed class Lease(Action close) : IDisposable { public void Dispose() => close(); }
 }
