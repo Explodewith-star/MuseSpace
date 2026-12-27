@@ -49,7 +49,8 @@ public static class ServiceCollectionExtensions
         var placementOnly = configuration.GetValue<bool>("DotCloud:PlacementOnly");
         if (placementOnly && (!privateDotCloud || adoptionOnly || installedWriter))
             throw new InvalidOperationException("PlacementOnly requires an exclusive DotCloudPrivate host.");
-        var noJobs = adoptionOnly || placementOnly || ProtectedAuthorAdmission.IsHost(runtimeEnvironment) ||
+        var preparing = runtimeEnvironment == PrivatePreparationHost.EnvironmentName;
+        var noJobs = preparing || adoptionOnly || placementOnly || ProtectedAuthorAdmission.IsHost(runtimeEnvironment) ||
             ProtectedAuthorFixture.IsEnabled(configuration, runtimeEnvironment);
         if (configuration.GetValue<bool>("DotCloud:AdoptionOnly") && !privateDotCloud)
             throw new InvalidOperationException("AdoptionOnly requires DotCloudPrivate");
@@ -177,7 +178,8 @@ public static class ServiceCollectionExtensions
         if (!noJobs) services.AddHangfireServer(options => options.WorkerCount = 4);
         services.AddScoped<ProjectDeletionService>();
         services.AddScoped<ChapterDraftTracker>();
-        services.AddOriginalDraftTrial(configuration); // Trial only; complete configuration and an exact meter row are required.
+        if (!preparing)
+            services.AddOriginalDraftTrial(configuration); // Trial only; complete configuration and an exact meter row are required.
 
         // 生成日志（不再写入 JSON 文件，仅 Serilog 结构化日志）
         services.AddSingleton<IGenerationLogService, GenerationLogService>();

@@ -19,7 +19,9 @@ if (args.Contains("--provision-original-draft", StringComparer.Ordinal))
     try
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        ok = args.Length == 1 && await MuseSpace.Infrastructure.Drafting.OriginalDraftProvisionCommand.RunAsync(limit.Token);
+        ok = args.Length == 1 &&
+            !PrivatePreparationHost.Requested(new ConfigurationBuilder().AddEnvironmentVariables().Build(), "") &&
+            await MuseSpace.Infrastructure.Drafting.OriginalDraftProvisionCommand.RunAsync(limit.Token);
     }
     catch { /* No DSNs, material, IDs or exception text in operator output. */ }
     Console.WriteLine(ok ? "original-draft-task: provisioned" : "original-draft-task: held");
@@ -33,9 +35,12 @@ Log.Logger = new LoggerConfiguration()
     .CreateBootstrapLogger();
 
 bool placementRequested = false;
+bool preparationRequested = false;
 try
 {
     var builder = WebApplication.CreateBuilder(args);
+    preparationRequested = PrivatePreparationHost.Requested(builder.Configuration, builder.Environment.EnvironmentName);
+    var preparation = preparationRequested ? await PrivatePreparationHost.ConfigureAsync(builder) : null;
     placementRequested = builder.Configuration.GetValue<bool>("DotCloud:PlacementOnly");
     var local = MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadScope();
     var recovery = MuseSpace.Infrastructure.Llm.LocalDotPhases.ReadRecovery(local);
@@ -190,6 +195,8 @@ try
     app.UseSerilogRequestLogging();
     app.UseHttpsRedirection();
     app.UseAuthentication();
+    if (preparation is not null)
+        app.Use(preparation.InvokeAsync);
     app.UseAuthorization();
     if (ProtectedAuthorAdmission.IsHost(app.Environment.EnvironmentName))
     {
@@ -221,7 +228,8 @@ try
         });
     }
     // 按当前用户加载 LLM 偏好（必须在 UseAuthentication 之后）
-    app.UseMiddleware<LlmPreferenceMiddleware>();
+    if (preparation is null)
+        app.UseMiddleware<LlmPreferenceMiddleware>();
     if (local is not null || adopter || placement is not null)
     {
         // Ordinary generation is the only authoring entry point in the private trial.
@@ -288,7 +296,7 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Application startup failed");
-    if (placementRequested || MuseSpace.Infrastructure.Llm.LocalDotPhases.Enabled) Environment.ExitCode = 2;
+    if (preparationRequested || placementRequested || MuseSpace.Infrastructure.Llm.LocalDotPhases.Enabled) Environment.ExitCode = 2;
 }
 finally
 {
