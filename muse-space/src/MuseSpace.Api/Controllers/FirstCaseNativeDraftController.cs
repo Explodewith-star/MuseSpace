@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -47,6 +50,10 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
             pin.BranchId == t.BranchId && pin.OutlineId == t.OutlineId && pin.ChapterId == t.Chapter.Id &&
             pin.TaskId == t.Chapter.Id && pin.ChapterNumber == t.Chapter.Number;
 
+    private static bool MatchesOriginal(NativeFirstCaseApproval.Admission pin, BackgroundTaskRecord task) =>
+        task.Id == pin.TaskId && task.RequestId == pin.RequestId && task.UserId == pin.OwnerId &&
+        task.StoryProjectId == pin.ProjectId && task.ChapterId == pin.ChapterId && task.ChapterVersion == pin.ChapterVersion;
+
     private Task<BackgroundTaskRecord?> FindNativeRequest(Guid owner, Guid project, Guid chapter, Guid request,
         CancellationToken ct) => db.BackgroundTasks.AsNoTracking().SingleOrDefaultAsync(t =>
             t.UserId == owner && t.StoryProjectId == project && t.ChapterId == chapter &&
@@ -71,48 +78,20 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
         }
         try
         {
-            var original = request is Guid exact
-                ? await FindNativeRequest(owner, projectId, chapterId, exact, ct)
-                : await tasks.FindLocalOriginalAsync(projectId, chapterId, ct);
             var pin = NativeFirstCaseApproval.ReadRetainedAdmission(chapterId);
             if (pin is not null)
             {
                 if (!MatchesTarget(pin, owner, projectId, target) || (request is not null && request != pin.RequestId))
                     return Conflict(ApiResponse<Status>.Fail("原首案绑定不匹配，仅核查原请求。"));
-                if (original is null || original.Id != pin.TaskId || original.RequestId != pin.RequestId ||
-                    original.UserId != owner || original.ChapterVersion != pin.ChapterVersion)
+                var original = await FindNativeRequest(owner, projectId, chapterId, pin.RequestId, ct);
+                if (original is null || !MatchesOriginal(pin, original))
                     return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, "held", pin)));
-                var (receipt, disposition) = await tasks.DescribeNativeReceiptAsync(original,
-                    target.Chapter.Version == pin.ChapterVersion ? pin : null, ct);
-                var state = original.Status switch {
-                    BackgroundTaskStatus.Pending => "pending",
-                    BackgroundTaskStatus.Running => "running",
-                    BackgroundTaskStatus.Completed when target.Chapter.LastDraftTaskId == original.Id &&
-                        receipt.ReceiptState == "saved" =>
-                        await PublicationStatus(owner, target.Chapter, ct),
-                    _ => "held"
-                };
-                var receiptState = receipt.ReceiptState;
-                if (receiptState == "received")
-                {
-                    if (disposition != LocalDotPhases.NativeReceiptDisposition.Consumed)
-                    {
-                        state = "held";
-                        receiptState = disposition == LocalDotPhases.NativeReceiptDisposition.Held
-                            ? "consumptionPending" : "unconfirmed";
-                    }
-                }
-                else if (disposition == LocalDotPhases.NativeReceiptDisposition.Unconfirmed &&
-                         state is "pending" or "running")
-                {
-                    state = "held";
-                    receiptState = "unconfirmed";
-                }
-                return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, state, pin) with
-                    { ReceiptState = receiptState, CostState = receipt.CostState }));
+                var readback = await ReadOriginalStatusAsync(original, target.Chapter, pin, ct);
+                return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, readback.State, pin) with
+                    { ReceiptState = readback.Receipt, CostState = readback.Cost }));
             }
             // A previous task without admissible independent proof is never a new opportunity.
-            if (original is not null || request is not null || await db.BackgroundTasks.AsNoTracking().AnyAsync(
+            if (request is not null || await db.BackgroundTasks.AsNoTracking().AnyAsync(
                 t => t.StoryProjectId == projectId && t.ChapterId == chapterId, ct))
                 return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, "held")));
             if (!NativeFirstCaseApproval.IsConfigured)
@@ -132,6 +111,86 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
     public sealed record RequestStatus(Guid RequestId, Guid TaskId, string Outcome, string FeeState,
         string Qualification, string ReceiptState);
 
+    private sealed record OriginalStatus(string State, string Receipt, string Cost);
+
+    private async Task<OriginalStatus> ReadOriginalStatusAsync(BackgroundTaskRecord task, Chapter chapter,
+        NativeFirstCaseApproval.Admission? pin, CancellationToken ct)
+    {
+        if (pin is null) return new("held", "unconfirmed", "unknown");
+
+        var (receipt, disposition) = await tasks.DescribeNativeReceiptAsync(task,
+            chapter.Version == pin.ChapterVersion ? pin : null, ct);
+        if (disposition == LocalDotPhases.NativeReceiptDisposition.Held)
+            return new("held", "consumptionPending", "unknown");
+
+        if (task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
+        {
+            if (disposition is not (LocalDotPhases.NativeReceiptDisposition.AwaitingWriter or LocalDotPhases.NativeReceiptDisposition.Consumed) ||
+                !await HasOriginalQueueActivityAsync(task, pin, ct))
+                return new("held", "unconfirmed", "unknown");
+            return new(task.Status == BackgroundTaskStatus.Pending ? "pending" : "running",
+                receipt.ReceiptState ?? "unconfirmed", receipt.CostState ?? "unknown");
+        }
+
+        var state = task.Status == BackgroundTaskStatus.Completed && chapter.LastDraftTaskId == task.Id &&
+                    receipt.ReceiptState == "saved"
+            ? await PublicationStatus(pin.OwnerId, chapter, ct)
+            : "held";
+        return new(state, receipt.ReceiptState is null or "received" ? "unconfirmed" : receipt.ReceiptState,
+            receipt.CostState ?? "unknown");
+    }
+
+    private static readonly TimeSpan WorkerHeartbeatWindow = new BackgroundJobServerOptions().ServerTimeout;
+
+    private async Task<bool> HasOriginalQueueActivityAsync(BackgroundTaskRecord task,
+        NativeFirstCaseApproval.Admission pin, CancellationToken ct)
+    {
+        // Do not search storage by project, method text or request when the original id was never persisted.
+        if (!long.TryParse(task.HangfireJobId, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+            return false;
+        var now = DateTime.UtcNow;
+        var started = task.Status == BackgroundTaskStatus.Running ? task.StartedAt : task.CreatedAt;
+        var timeout = task.Status == BackgroundTaskStatus.Running ? ChapterDraftTracker.RunTimeout : ChapterDraftTracker.QueueTimeout;
+        if (started is null || started > now || now - started >= timeout)
+            return false;
+
+        try
+        {
+            var approval = NativeFirstCaseApproval.ReadConfigured(LocalDotPhases.ReadScope());
+            if (approval.IsSyntheticRetry || approval.Binding != pin || !approval.MatchesSealedAdmission() ||
+                HttpContext.RequestServices.GetService<JobStorage>() is not { } storage)
+                return false;
+
+            using var connection = storage.GetConnection();
+            var jobData = connection.GetJobData(task.HangfireJobId!);
+            if (jobData?.Job is not { } job || job.Type != typeof(ChapterDraftJob) ||
+                job.Method.Name != nameof(ChapterDraftJob.ExecuteNativeFirstCaseAsync) || job.Args.Count != 6 ||
+                !Equals(job.Args[0], pin.TaskId) || !Equals(job.Args[1], pin.ProjectId) ||
+                !Equals(job.Args[2], pin.ChapterId) || !Equals(job.Args[3], pin.RunId) ||
+                !Equals(job.Args[4], pin.ApprovalSha256))
+                return false;
+
+            var state = connection.GetStateData(task.HangfireJobId!);
+            if (state is null || state.Name != jobData.State) return false;
+            if (state.Name == EnqueuedState.StateName && task.Status == BackgroundTaskStatus.Pending)
+                return await approval.VerifyAsync(db, false, ct) is not null;
+            if (state.Name != ProcessingState.StateName ||
+                !state.Data.TryGetValue("ServerId", out var server) || string.IsNullOrWhiteSpace(server))
+                return false;
+
+            var heartbeatSince = now - WorkerHeartbeatWindow;
+            var activeServer = await db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (SELECT 1 FROM hangfire.server
+                    WHERE id = {server} AND lastheartbeat > {heartbeatSince} AND lastheartbeat <= clock_timestamp()) AS "Value"
+                """).SingleAsync(ct);
+            return activeServer && await approval.VerifyAsync(db, false, ct) is not null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is
+            LocalDotHoldException or JobLoadException or JsonException or IOException or UnauthorizedAccessException
+            or System.Data.Common.DbException or InvalidOperationException or FormatException)
+        { return false; }
+    }
+
     [HttpGet("requests/{requestId:guid}")]
     [SkipLlmPreference]
     public async Task<ActionResult<ApiResponse<RequestStatus>>> ReadRequest(Guid projectId, Guid chapterId,
@@ -145,51 +204,34 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
         if (target is null || await FindNativeRequest(owner, projectId, chapterId, requestId, ct) is not { } task)
             return NotFound(ApiResponse<RequestStatus>.Fail("未找到本章对应的原请求。"));
 
-        var outcome = "unconfirmed";
         var fee = "unknown";
         var qualification = "blocked";
         var chapter = target.Chapter;
         var pin = NativeFirstCaseApproval.ReadRetainedAdmission(task.Id);
-        var bound = pin is not null && MatchesTarget(pin, owner, projectId, target) &&
-            pin.RequestId == requestId && pin.TaskId == task.Id && pin.ChapterVersion == task.ChapterVersion;
-        var (receipt, disposition) = await tasks.DescribeNativeReceiptAsync(task,
-            bound && chapter.Version == pin!.ChapterVersion ? pin : null, ct);
-        var receiptState = receipt.ReceiptState ?? "unconfirmed";
-        if (disposition == LocalDotPhases.NativeReceiptDisposition.Held)
-            outcome = "consumptionPending";
-        else if (task.Status is BackgroundTaskStatus.Pending or BackgroundTaskStatus.Running)
+        var bound = pin is not null && MatchesTarget(pin, owner, projectId, target) && MatchesOriginal(pin, task);
+        var readback = await ReadOriginalStatusAsync(task, chapter, bound ? pin : null, ct);
+        var receiptState = readback.Receipt == "consumptionPending" ? "received" : readback.Receipt;
+        var outcome = readback.State switch
         {
-            if (disposition is LocalDotPhases.NativeReceiptDisposition.AwaitingWriter or LocalDotPhases.NativeReceiptDisposition.Consumed)
-                outcome = "inFlight";
-            else
-                receiptState = "unconfirmed";
-        }
-        else if (bound && chapter.LastDraftTaskId == task.Id && task.Status == BackgroundTaskStatus.Completed &&
-                 receiptState == "saved")
-        {
-            outcome = await PublicationStatus(owner, chapter, ct) switch
-            {
-                "candidateReady" => "recoverable",
-                "published" => "published",
-                "running" => "inFlight",
-                _ => "unconfirmed"
-            };
-        }
-        else if (task is { Status: BackgroundTaskStatus.Failed, StartedAt: null, FinishedAt: not null,
+            "pending" or "running" => "inFlight",
+            "candidateReady" => "recoverable",
+            "published" => "published",
+            _ when readback.Receipt == "consumptionPending" => "consumptionPending",
+            _ => "unconfirmed"
+        };
+        if (bound && task is { Status: BackgroundTaskStatus.Failed, StartedAt: null, FinishedAt: not null,
                     FailureCode: "QUEUE_TIMEOUT" or "ENQUEUE_INTERRUPTED" } &&
-                 receipt.CostState == "notStarted" && receiptState == "missing")
+                 readback.Cost == "notStarted" && receiptState == "missing")
         {
             outcome = "notSent";
             fee = "noCharge";
-            if (bound && task.ChapterVersion == chapter.Version && chapter.LastDraftTaskId is null &&
+            if (task.ChapterVersion == chapter.Version && chapter.LastDraftTaskId is null &&
                 chapter.DraftText is null && chapter.FinalText is null &&
                 !await db.BackgroundTasks.AsNoTracking().AnyAsync(t => t.StoryProjectId == projectId &&
                     t.ChapterId == chapterId && t.Id != task.Id, ct) &&
                 await VerifyOriginalApprovalAsync(pin!, ct))
                 qualification = "approvalRequired";
         }
-        else if (receiptState == "received" && disposition == LocalDotPhases.NativeReceiptDisposition.Unconfirmed)
-            receiptState = "unconfirmed";
 
         return Ok(ApiResponse<RequestStatus>.Ok(new(requestId, task.Id, outcome, fee, qualification, receiptState)));
     }
