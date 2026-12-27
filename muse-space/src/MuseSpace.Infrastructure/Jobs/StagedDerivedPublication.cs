@@ -146,9 +146,34 @@ public static class StagedDerivedPublication
                 && c.StoryProjectId == chapter.StoryProjectId && c.Version == chapter.AdoptionVersion)
                 .Select(c => c.ContractSnapshot).SingleOrDefaultAsync(ct);
             var roleLane=(chapter.IdentityPolicy?.Version==2&&LocalIdentityPolicyPin.RoleLifecycleRequested)||stored?.SummaryEvidence is not null||stored?.RoleSemanticReply is not null;
-            return GenerationVersion(current.ChapterVersion) is uint gen &&
-                (!roleLane||(chapter.IdentityPolicy?.Version==2&&ValidRoleTrace(stored,snapshot,ChapterIdentityPolicy.Serialize(chapter.IdentityPolicy!),chapter.DraftText,chapter.DraftSummary,owner,origin.ProjectId,origin.OutlineId,origin.Number)))&&
-                NativeFirstCaseApproval.VerifyCompletedBudget(taskId,owner,origin.ProjectId,origin.OutlineId,origin.ChapterId,origin.Number,gen) &&
+            if (GenerationVersion(current.ChapterVersion) is not uint gen ||
+                (roleLane && (chapter.IdentityPolicy?.Version != 2 ||
+                    !ValidRoleTrace(stored, snapshot, ChapterIdentityPolicy.Serialize(chapter.IdentityPolicy),
+                        chapter.DraftText, chapter.DraftSummary, owner, origin.ProjectId, origin.OutlineId, origin.Number))))
+                return "held";
+            if (stored?.SyntheticRetrySavedVersion is uint savedVersion)
+            {
+                using var document = JsonDocument.Parse(current.Payload);
+                PersistedEvidenceJson.RequireUniqueProperties(document.RootElement);
+                return savedVersion == chapter.AdoptionVersion && snapshot is not null &&
+                    stored.Contract is not null && origin.MatchesContract(stored.Contract) &&
+                    stored.SavedTextHash == origin.Hash && stored.OriginalDraft == chapter.DraftText &&
+                    stored.SavedSummary == chapter.DraftSummary && stored.OriginalWriterReply is { Length: > 0 } raw &&
+                    stored.OriginalWriterReplySha256 == ChapterIdentityPolicy.SHA(raw) &&
+                    current.RequestId is Guid request && NativeFirstCaseApproval.VerifyCompletedSyntheticRetry(
+                        db.Database.GetConnectionString(), origin, owner, request, gen, stored.OriginalWriterReplySha256) &&
+                    ReadContractPins(stored, snapshot, origin, out var syntheticPins) &&
+                    await NativeFirstCaseApproval.VerifyRetainedContinuationSelectionsAsync(db, origin.ChapterId,
+                        owner, origin.ProjectId, origin.OutlineId, origin.Number, syntheticPins, false, ct) &&
+                    DotLocalProofLedger.VerifyEvidence(stored.SelectedSourceEvidence, owner, origin.ProjectId,
+                        origin.OutlineId, origin.ChapterId, origin.Number, gen, taskId, origin.Hash, syntheticPins) &&
+                    await VerifyPreviouslySelectedAsync(db, owner, origin.ProjectId, origin.OutlineId, origin.Number, syntheticPins, ct) &&
+                    await SelectedEvidenceStillCurrentAsync(db, stored.SelectedSourceEvidence, origin.ProjectId,
+                        origin.OutlineId, origin.Number, chapter.DraftText, syntheticPins, ct)
+                    ? "savedUnpublished" : "held";
+            }
+
+            return NativeFirstCaseApproval.VerifyCompletedBudget(taskId,owner,origin.ProjectId,origin.OutlineId,origin.ChapterId,origin.Number,gen) &&
                 IsComplete(stored, origin, owner, chapter.AdoptionVersion) &&
                 ReadContractPins(stored, snapshot, origin, out var pinned) &&
                 await NativeFirstCaseApproval.VerifyRetainedContinuationSelectionsAsync(db,taskId,owner,origin.ProjectId,origin.OutlineId,origin.Number,pinned,true,ct) &&
@@ -159,7 +184,8 @@ public static class StagedDerivedPublication
                     origin.OutlineId, origin.Number, chapter.DraftText, pinned, ct)
                 ? "ready" : "held";
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) { return "held"; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or LocalDotHoldException)
+        { return "held"; }
     }
 
     private static bool ValidRoleTrace(ChapterDraftTraceResponse? trace,string? snapshot,string? identityJson,

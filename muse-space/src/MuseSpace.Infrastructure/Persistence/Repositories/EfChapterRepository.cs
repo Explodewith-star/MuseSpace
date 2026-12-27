@@ -109,31 +109,43 @@ public sealed class EfChapterRepository : IChapterRepository
     // Private plain-draft commit cannot overwrite approved final prose or author planning fields.
     internal async Task<bool> SavePrivateDraftAsync(Guid projectId, Guid outlineId, Chapter chapter, uint expectedVersion,
         Guid taskId, Guid owner, SelectedPredecessorPin[] pins, SelectedSourceEvidenceAudit? evidence,
-        LocalDotPhases.Scope scope, ChapterDraftRecoveryTrace? recoveryIntent, CancellationToken ct)
+        LocalDotPhases.Scope scope, ChapterDraftRecoveryTrace? recoveryIntent, bool captureSavedVersion,
+        CancellationToken ct)
     {
         _db.Entry(chapter).State = EntityState.Detached;
-        if (chapter.Number == 1) return evidence is null && pins.Length == 0 && await SaveAsync() == 1;
+        if (chapter.Number == 1)
+        {
+            if (evidence is not null || pins.Length != 0) return false;
+            if (!captureSavedVersion) return await SaveAsync() == 1;
+        }
 
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        // Protect the actual source chapter rows until the candidate commit. Unlike the in-memory pins,
-        // these shared PostgreSQL row locks also exclude concurrent owner edits/adoptions of the rows.
-        await _db.Database.ExecuteSqlInterpolatedAsync($"""
-            SELECT "Id" FROM public.chapters WHERE "StoryProjectId" = {projectId}
-              AND "StoryOutlineId" = {outlineId} AND "Number" < {chapter.Number}
-             ORDER BY "Number", "Id" FOR SHARE
-            """, ct);
-        var approval = LocalDotPhases.ReadRecovery(scope);
-        if ((approval is null) != (recoveryIntent is null) ||
-            approval is not null && !await ChapterDraftRecovery.VerifyCommitAsync(_db, scope, approval,
-                taskId, recoveryIntent!, pins, ct)) return false;
-        if (chapter.DraftText is null ||
-            !DotLocalProofLedger.VerifyEvidence(evidence, owner, projectId, outlineId, chapter.Id, chapter.Number,
-                expectedVersion, taskId, ChapterStoryText.Fingerprint(chapter.DraftText), pins) ||
-            !await StagedDerivedPublication.VerifyPreviouslySelectedAsync(_db, owner, projectId, outlineId,
-                chapter.Number, pins, ct) ||
-            !await StagedDerivedPublication.SelectedEvidenceStillCurrentAsync(_db, evidence, projectId, outlineId,
-                chapter.Number, chapter.DraftText, pins, ct) ||
-            await SaveAsync() != 1) return false;
+        if (chapter.Number > 1)
+        {
+            // Protect the actual source chapter rows until the candidate commit.
+            await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT "Id" FROM public.chapters WHERE "StoryProjectId" = {projectId}
+                  AND "StoryOutlineId" = {outlineId} AND "Number" < {chapter.Number}
+                 ORDER BY "Number", "Id" FOR SHARE
+                """, ct);
+            var approval = LocalDotPhases.ReadRecovery(scope);
+            if ((approval is null) != (recoveryIntent is null) ||
+                approval is not null && !await ChapterDraftRecovery.VerifyCommitAsync(_db, scope, approval,
+                    taskId, recoveryIntent!, pins, ct)) return false;
+            if (chapter.DraftText is null ||
+                !DotLocalProofLedger.VerifyEvidence(evidence, owner, projectId, outlineId, chapter.Id, chapter.Number,
+                    expectedVersion, taskId, ChapterStoryText.Fingerprint(chapter.DraftText), pins) ||
+                !await StagedDerivedPublication.VerifyPreviouslySelectedAsync(_db, owner, projectId, outlineId,
+                    chapter.Number, pins, ct) ||
+                !await StagedDerivedPublication.SelectedEvidenceStillCurrentAsync(_db, evidence, projectId, outlineId,
+                    chapter.Number, chapter.DraftText, pins, ct)) return false;
+        }
+
+        if (await SaveAsync() != 1) return false;
+        if (captureSavedVersion)
+            chapter.Version = await _db.Chapters.AsNoTracking()
+                .Where(c => c.Id == chapter.Id && c.StoryProjectId == projectId && c.LastDraftTaskId == taskId)
+                .Select(c => c.Version).SingleAsync(ct);
         await tx.CommitAsync(ct);
         return true;
 

@@ -263,7 +263,7 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
             IdentityPolicy=ChapterIdentityPolicy.Read(c.IdentityPolicyJson),DraftSummary=c.DraftSummary,
             DraftTextHash = c.DraftText is null ? null : ChapterStoryText.Fingerprint(c.DraftText) };
         return await StagedDerivedPublication.ReadStateAsync(db, owner, r, ct) switch
-        { "ready" => "candidateReady", "published" => "published", "pending" => "running", _ => "held" };
+        { "ready" => "candidateReady", "savedUnpublished" => "draftSaved", "published" => "published", "pending" => "running", _ => "held" };
     }
 
     public sealed record Submission(Guid RunId, Guid RequestId, Guid TaskId, uint ApprovedChapterVersion, string ApprovalSha256);

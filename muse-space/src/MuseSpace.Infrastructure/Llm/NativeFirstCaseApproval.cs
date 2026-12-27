@@ -38,7 +38,7 @@ public sealed partial class NativeFirstCaseApproval
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? ContinuationLinkSha256=null);
     private sealed record ConsumedBinding(Guid Task,Guid Ticket,string Phase,int Sequence,Guid Owner,Guid Project,Guid Outline,Guid Chapter,int Number,uint Version,string PromptSha256,DateTimeOffset ExpiresUtc,Guid? Request=null,string? ManifestSha256=null,int? Protocol=null);
     private sealed record Consumed(ConsumedBinding Binding,string ResultSha256);
-    private static void ValidateConsumption(string root,Admission a,Reservation r,int seq)
+    private static string ValidateConsumption(string root,Admission a,Reservation r,int seq)
     {
         var path=Path.Combine(root,a.TaskId.ToString("D")+"."+r.Phase+".consumed");
         var c=LocalDotPhases.Read<Consumed>(path,8192);var b=c?.Binding;
@@ -48,6 +48,7 @@ public sealed partial class NativeFirstCaseApproval
             b.Version==a.ChapterVersion && b.PromptSha256==r.PromptSha256 &&
             (a.RoleProtocol ? b.Protocol==2&&b.Request==a.RequestId&&b.ManifestSha256==a.ApprovalSha256 :
                (b.Request is null||b.Request==a.RequestId)&&(b.ManifestSha256 is null||b.ManifestSha256==a.ApprovalSha256)));
+        return c!.ResultSha256;
     }
     private sealed record Reservation(Guid RunId, Guid TaskId, string Phase, Guid Ticket,
         string ApprovalSha256, string PromptSha256);

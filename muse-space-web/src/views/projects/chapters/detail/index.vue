@@ -568,12 +568,13 @@ const validationLabels: Record<string, string> = {
             <span v-if="chapter.managedPublicationState && !rolePrototype" role="status">
               {{ chapter.managedPublicationState === 'ready' ? '草稿与记忆候选待选，尚未发布'
                 : chapter.managedPublicationState === 'published' ? '已采用，共享记忆已发布'
+                : chapter.managedPublicationState === 'savedUnpublished' ? '合成草稿可回读，尚未采用'
                 : chapter.managedPublicationState === 'held' ? '发布状态待核，请查看原任务'
                 : '后处理尚未完成，不可采用' }}
             </span>
             <AppButton
               v-if="!firstCaseNative && !rolePrototype && !chapter.protectedDraftWithheld &&
-                chapter.managedPublicationState !== 'published' && editingSection !== 'draft'"
+                !['published', 'savedUnpublished'].includes(chapter.managedPublicationState ?? '') && editingSection !== 'draft'"
               variant="ghost"
               size="sm"
               @click="startEdit('draft')"
@@ -863,7 +864,7 @@ const validationLabels: Record<string, string> = {
             <i class="i-lucide-book-open" /> 定稿
           </h2>
           <AppButton v-if="!firstCaseNative && !rolePrototype && !chapter.protectedDraftWithheld &&
-              chapter.managedPublicationState !== 'published' && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
+              !['published', 'savedUnpublished'].includes(chapter.managedPublicationState ?? '') && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
             <i class="i-lucide-pencil" /> 编辑
           </AppButton>
         </div>

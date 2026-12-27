@@ -61,7 +61,7 @@ export interface ChapterResponse {
   privateRecoveryChapterVersion?: number
   managedPublication?: boolean
   managedPublicationCanAdopt?: boolean
-  managedPublicationState?: "pending" | "ready" | "held" | "published"
+  managedPublicationState?: "pending" | "ready" | "held" | "published" | "savedUnpublished"
   protectedDraftWithheld?: boolean
   adoptionVersion?: number
   identityPolicy?: ChapterIdentityPolicy | null

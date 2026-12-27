@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Drafting;
+using MuseSpace.Infrastructure.Jobs;
 using MuseSpace.Infrastructure.Persistence;
 using Npgsql;
 
@@ -157,6 +158,58 @@ public sealed partial class NativeFirstCaseApproval
     private bool MatchesSyntheticRetrySeal(string root) =>
         LocalDotPhases.Read<RetrySeal>(RetrySlot(root), 8192) == RetryBinding &&
         LocalDotPhases.Read<Admission>(AdmissionFile(root, ActiveBinding.TaskId), 8192) == ActiveBinding;
+
+    internal static bool VerifyCompletedSyntheticRetry(string? connectionString, DraftOrigin origin, Guid owner,
+        Guid request, uint generationVersion, string writerReplySha)
+    {
+        if (origin.TaskId == origin.ChapterId || !IsSyntheticRetryDatabase(connectionString))
+            return false;
+
+        try
+        {
+            if (ReadRetainedAdmission(origin.TaskId) is not { } attempt ||
+                attempt.OwnerId != owner || attempt.ProjectId != origin.ProjectId ||
+                attempt.OutlineId != origin.OutlineId || attempt.ChapterId != origin.ChapterId ||
+                attempt.ChapterNumber != origin.Number || attempt.ChapterVersion != generationVersion ||
+                attempt.RequestId != request ||
+                Environment.GetEnvironmentVariable("MUSESPACE_LOCAL_DOT_PUBLICATION_PROOFS") is not { Length: > 0 } root ||
+                ReadRetainedAdmission(origin.ChapterId) is not { } original)
+                return false;
+
+            var slot = LocalDotPhases.Read<RetrySeal>(Path.Combine(root, origin.ChapterId.ToString("D") + ".synthetic-retry.slot"), 8192);
+            var phases = LocalDotPhases.SequenceFor(origin.Number).Take(origin.Number == 1 ? 3 : 4).ToArray();
+            if (slot is null || slot.Attempt != attempt || slot.OriginalTask != original.TaskId ||
+                slot.OriginalRequest != original.RequestId || slot.OriginalApproval != original.ApprovalSha256 ||
+                slot.FeeAuthorization == Guid.Empty || !Sha(slot.FeeSha256) ||
+                original != LocalDotPhases.Read<Admission>(Path.Combine(root, $"native-chapter-{origin.Number}.slot"), 8192) ||
+                original.RequestId == request || attempt.PhaseBudget != phases.Length ||
+                attempt.MaxRunPhaseCalls < phases.Length || attempt.MaxRunPhaseCalls > original.MaxRunPhaseCalls ||
+                attempt != original with { TaskId = origin.TaskId, RequestId = request,
+                    ApprovalSha256 = attempt.ApprovalSha256, PhaseBudget = phases.Length,
+                    MaxRunPhaseCalls = attempt.MaxRunPhaseCalls })
+                return false;
+
+            var tickets = new HashSet<Guid>();
+            foreach (var phase in phases)
+            {
+                var reservation = LocalDotPhases.Read<Reservation>(
+                    Path.Combine(root, attempt.TaskId.ToString("D") + "." + phase + ".synthetic-retry-reserved.json"), 8192);
+                if (reservation is null || reservation.RunId != attempt.RunId || reservation.TaskId != attempt.TaskId ||
+                    reservation.Phase != phase || reservation.ApprovalSha256 != attempt.ApprovalSha256 ||
+                    reservation.Ticket == Guid.Empty || !tickets.Add(reservation.Ticket) || !Sha(reservation.PromptSha256))
+                    return false;
+                var consumedSha = ValidateConsumption(root, attempt with { RoleProtocol = true }, reservation, 1);
+                if (phase == "LlmGenerate" && !string.Equals(consumedSha, writerReplySha, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or LocalDotHoldException
+            or ArgumentException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     private void ReserveSyntheticRetryPhase(Guid task, string phase, Guid ticket, string promptHash)
     {

@@ -1418,6 +1418,16 @@ def run_v5(root, dll, execute, connection):
                 assert len(list(f.files.glob("native-phase-*.slot"))) == 6
                 assert v5_retained(f, first) == before
                 print("v5 browser/private HTTP/PG: one new task, one writer reservation and consumption, four retry phases, exact refresh", flush=True)
+                f.sql(f"""UPDATE chapters SET "Goal"="Goal" WHERE "Id"='{f.chapter}'""")
+                held_chapter = data_of(f.chapter_api, f.token)
+                assert held_chapter["managedPublicationState"] == "held"
+                assert held_chapter["protectedDraftWithheld"] is True
+                assert all(held_chapter[key] is None for key in ("draftText", "draftSummary", "draftTextHash"))
+                assert f.get()[1]["state"] == "held"
+                assert f.count_new() == 1
+                f.evidence(1)
+                assert v5_retained(f, first) == before
+                print("v5 readback: identical saved text withheld after chapter version drift; original evidence untouched", flush=True)
             finally:
                 if browser.poll() is None:
                     browser.terminate()

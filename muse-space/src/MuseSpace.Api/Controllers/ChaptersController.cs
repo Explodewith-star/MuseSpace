@@ -69,7 +69,8 @@ public class ChaptersController : ControllerBase
             HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("DotCloud:AdoptionOnly");
 
         var published = chapter.ManagedPublicationState == "published";
-        if (chapter.ManagedPublicationState == "ready" || (published && chapter.DraftText == chapter.FinalText))
+        if (chapter.ManagedPublicationState is "ready" or "savedUnpublished" ||
+            (published && chapter.DraftText == chapter.FinalText))
             return;
 
         chapter.ProtectedDraftWithheld = true;

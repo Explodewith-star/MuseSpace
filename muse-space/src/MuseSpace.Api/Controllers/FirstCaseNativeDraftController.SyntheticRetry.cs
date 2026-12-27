@@ -24,12 +24,13 @@ public sealed partial class FirstCaseNativeDraftController
         return approval;
     }
 
-    private Status DescribeSyntheticRetry(Guid owner, Guid project, NativeFirstCaseScope.Target target,
-        NativeFirstCaseApproval approval, BackgroundTaskRecord? task)
+    private async Task<Status> DescribeSyntheticRetryAsync(Guid owner, Guid project, NativeFirstCaseScope.Target target,
+        NativeFirstCaseApproval approval, BackgroundTaskRecord? task, CancellationToken ct)
     {
         if (task is null || !approval.MatchesTask(task))
             return Describe(owner, project, target, "held", approval.ActiveBinding);
-        var saved = target.Chapter.LastDraftTaskId == task.Id && !string.IsNullOrWhiteSpace(target.Chapter.DraftText);
+        var saved = task.Status == BackgroundTaskStatus.Completed && target.Chapter.LastDraftTaskId == task.Id &&
+            await PublicationStatus(owner, target.Chapter, ct) == "draftSaved";
         var state = saved ? "draftSaved" : task.Status switch
         {
             BackgroundTaskStatus.Pending when task.HangfireJobId is not null => "pending",
@@ -59,7 +60,8 @@ public sealed partial class FirstCaseNativeDraftController
                 return Conflict(ApiResponse<Status>.Fail("仅查询已绑定的新尝试编号。"));
             var task = await FindNativeRequest(owner, projectId, chapterId, pin.RequestId, ct);
             if (task is not null || approval.SyntheticRetryOccupied() || Request.Query.Count != 0)
-                return Ok(ApiResponse<Status>.Ok(DescribeSyntheticRetry(owner, projectId, target, approval, task)));
+                return Ok(ApiResponse<Status>.Ok(
+                    await DescribeSyntheticRetryAsync(owner, projectId, target, approval, task, ct)));
             var ready = await approval.VerifySyntheticRetryAsync(db, tasks, ct) is { } chapter &&
                 await approval.VerifyContinuationPreflightAsync(chapter, templates, renderer, tokens, ct);
             return Ok(ApiResponse<Status>.Ok(Describe(owner, projectId, target, ready ? "ready" : "held", pin)));
@@ -98,7 +100,8 @@ public sealed partial class FirstCaseNativeDraftController
                     return Conflict(ApiResponse<Status>.Fail("新尝试批准绑定不匹配。"));
                 var existing = await FindNativeRequest(owner, projectId, chapterId, pin.RequestId, ct);
                 if (existing is not null && approval.MatchesTask(existing))
-                    return Accepted(ApiResponse<Status>.Ok(DescribeSyntheticRetry(owner, projectId, target, approval, existing)));
+                    return Accepted(ApiResponse<Status>.Ok(
+                        await DescribeSyntheticRetryAsync(owner, projectId, target, approval, existing, ct)));
                 if (existing is not null || approval.SyntheticRetryOccupied() ||
                     await approval.VerifySyntheticRetryAsync(db, tasks, ct) is not { } chapter ||
                     !await approval.VerifyContinuationPreflightAsync(chapter, templates, renderer, tokens, ct))

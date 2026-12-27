@@ -169,8 +169,11 @@ public sealed class CommitStep : IDraftPipelineStep
                 || context.TaskId is not Guid task || task == Guid.Empty || string.IsNullOrWhiteSpace(chapter.DraftSummary)
                 || contract.SelectedPredecessors is not { } sourcePins || !await local.SavePrivateDraftAsync(
                     contract.ProjectId, contract.OutlineId, chapter, expected, task, scope.Owner, sourcePins,
-                    context.Trace?.SelectedSourceEvidence, scope, context.Trace?.RecoveryAttempt, ct))
+                    context.Trace?.SelectedSourceEvidence, scope, context.Trace?.RecoveryAttempt,
+                    NativeFirstCaseApproval.SyntheticRetryConfigured, ct))
                 throw new LocalDotHoldException();
+            if (NativeFirstCaseApproval.SyntheticRetryConfigured && context.Trace is { } syntheticTrace)
+                syntheticTrace.SyntheticRetrySavedVersion = chapter.Version;
         }
         else if (_chapterRepo is EfChapterRepository tracked && context.TaskId is Guid trackedTask &&
             context.ExpectedChapterVersion is uint trackedVersion && !context.UsesApprovedWriterInputs &&

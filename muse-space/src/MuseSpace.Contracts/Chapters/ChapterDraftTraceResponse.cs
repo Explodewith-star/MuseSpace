@@ -40,6 +40,8 @@ public sealed class ChapterDraftTraceResponse
     public List<StagedDerivedOutput> StagedDerived { get; init; } = [];
     public DerivedPublicationDecision? DerivedPublication { get; set; }
     public SelectedSourceEvidenceAudit? SelectedSourceEvidence { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? SyntheticRetrySavedVersion { get; set; }
     public string? SavedTextHash { get; set; }
     public string? SavedSummary { get; set; }
     public string? OriginalDraft { get; set; }

@@ -410,7 +410,7 @@ export function initChapterDetailState() {
   function startEdit(section: EditableSection) {
     if (!chapter.value || saving.value) return
     if ((chapter.value.firstCaseNativeDraft || chapter.value.protectedDraftWithheld ||
-        chapter.value.managedPublicationState === 'published') && (section === 'draft' || section === 'final')) return
+        ['published', 'savedUnpublished'].includes(chapter.value.managedPublicationState ?? '')) && (section === 'draft' || section === 'final')) return
     if (nativeRoleEvidenceEnabled(chapter.value)) return
     if (rolePrototype.value && (section !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value) {
@@ -472,7 +472,7 @@ export function initChapterDetailState() {
   async function saveEdit() {
     if (!chapter.value || !editingSection.value || saving.value) return
     if ((chapter.value.firstCaseNativeDraft || chapter.value.protectedDraftWithheld ||
-        chapter.value.managedPublicationState === 'published') &&
+        ['published', 'savedUnpublished'].includes(chapter.value.managedPublicationState ?? '')) &&
         (editingSection.value === 'draft' || editingSection.value === 'final')) return
     if (rolePrototype.value && (editingSection.value !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value === 'plan' && !addPlanPoint()) return
