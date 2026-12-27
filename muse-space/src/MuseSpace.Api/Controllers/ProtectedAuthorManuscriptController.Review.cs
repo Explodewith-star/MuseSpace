@@ -20,6 +20,8 @@ public sealed partial class ProtectedAuthorManuscriptController
     public sealed record SubmitReview(Guid GrantId, Guid VersionId, Guid RequestId, string? ContentSha256,
         string? BasisSha256, string? Decision, ReviewNotes? Notes);
 
+    public sealed record ReviewRequestBinding(Guid GrantId, Guid VersionId, string ContentSha256, string BasisSha256);
+
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record ChooseVersion(Guid GrantId, Guid VersionId, Guid ReviewId, Guid RequestId,
         string? ContentSha256, string? BasisSha256);
@@ -39,6 +41,30 @@ public sealed partial class ProtectedAuthorManuscriptController
     public Task<ActionResult<ApiResponse<Manuscript>>> RecordReview(
         Guid projectId, Guid chapterId, SubmitReview input, CancellationToken ct) =>
         Run(projectId, chapterId, true, scope => ReviewAsync(scope, input), ct, FormalAccess.Review);
+
+    [HttpGet("independent-review/requests/{requestId:guid}"), SkipLlmPreference]
+    public Task<ActionResult<ApiResponse<Manuscript>>> ReadReviewRequest(
+        Guid projectId, Guid chapterId, Guid requestId, [FromQuery] ReviewRequestBinding binding, CancellationToken ct) =>
+        Run<Manuscript>(projectId, chapterId, true, async scope =>
+        {
+            var version = await ReadVersion(scope, versionId: binding.VersionId);
+            if (requestId == Guid.Empty || version is null ||
+                !Matches(scope, version, binding.GrantId, binding.VersionId, binding.ContentSha256, binding.BasisSha256))
+                return Held();
+            var review = await ReadReview(scope, version.Id);
+            if (review is not null)
+            {
+                if (review.RequestId != requestId || review.ReviewerId != scope.Actor ||
+                    review.ContentSha256 != version.ContentSha256 || review.BasisSha256 != version.BasisSha256)
+                    return Held();
+            }
+            else if ((await ReadVersion(scope))?.Id != version.Id || await ReadAdoption(scope) is not null)
+            {
+                return Held();
+            }
+            return Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review, null,
+                ReviewEnabled: scope.ReviewEnabled)));
+        }, ct, FormalAccess.Review);
 
     [HttpPost("adoptions"), RequestSizeLimit(4096), ProjectAccess, SkipLlmPreference]
     public Task<ActionResult<ApiResponse<Manuscript>>> Adopt(

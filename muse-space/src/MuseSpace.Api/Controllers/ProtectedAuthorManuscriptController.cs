@@ -24,7 +24,12 @@ public sealed partial class ProtectedAuthorManuscriptController(
     MuseSpaceDbContext db, IConfiguration configuration, IWebHostEnvironment host) : ControllerBase
 {
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    public sealed record SaveVersion(Guid GrantId, Guid RequestId, Guid? ParentId, string? Origin, string? Content);
+    public sealed record LocalRevision(Guid ReviewId, string ContentSha256, string BasisSha256,
+        string Before, string Original, string After, string Replacement);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record SaveVersion(Guid GrantId, Guid RequestId, Guid? ParentId, string? Origin, string? Content,
+        LocalRevision? Revision = null);
 
     public sealed record Version(Guid Id, Guid GrantId, Guid RequestId, int Revision, Guid? ParentId,
         string Origin, string Content, string ContentSha256, string BasisSha256, DateTime CreatedAt);
@@ -161,7 +166,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
         if (!Valid(input))
             return BadRequest(ApiResponse<Manuscript>.Fail("协作稿版本参数无效。"));
         var grant = scope.Grant;
-        if (input.GrantId != grant.Id)
+        if (input.GrantId != grant.Id || (input.Revision is { } local && !await MatchesRevision(scope, input, local)))
             return Held();
         var prior = await ReadVersion(scope, requestId: input.RequestId);
         if (prior is not null)
@@ -196,6 +201,27 @@ public sealed partial class ProtectedAuthorManuscriptController(
             new(id, grant.Id, input.RequestId, revision, input.ParentId, input.Origin!, input.Content!, sha,
                 grant.BasisSha256, created), null, null, SaveOnly: scope.ReviewEnabled == false,
             ReviewEnabled: scope.ReviewEnabled)));
+    }
+
+    private async Task<bool> MatchesRevision(Scope scope, SaveVersion input, LocalRevision revision)
+    {
+        if (input.ParentId is not Guid parentId || revision is not
+            { Before.Length: <= 2048, Original.Length: > 0 and <= 2048, After.Length: <= 2048,
+                Replacement.Length: <= 2048 } || revision.Replacement == revision.Original)
+            return false;
+        var parent = await ReadVersion(scope, versionId: parentId);
+        if (parent is null || !Matches(scope, parent, input.GrantId, parentId, revision.ContentSha256, revision.BasisSha256))
+            return false;
+        var review = await ReadReview(scope, parentId);
+        if (review is null || review.Id != revision.ReviewId || review.ContentSha256 != parent.ContentSha256 ||
+            review.BasisSha256 != parent.BasisSha256 || !await ActiveReviewer(scope, review.ReviewerId))
+            return false;
+        var quote = revision.Before + revision.Original + revision.After;
+        var start = parent.Content.IndexOf(quote, StringComparison.Ordinal);
+        if (start < 0 || parent.Content.IndexOf(quote, start + 1, StringComparison.Ordinal) >= 0)
+            return false;
+        var offset = start + revision.Before.Length;
+        return input.Content == parent.Content[..offset] + revision.Replacement + parent.Content[(offset + revision.Original.Length)..];
     }
 
     private async Task<Grant?> ReadGrant(Guid project, Guid chapter, Guid outline, Guid owner,

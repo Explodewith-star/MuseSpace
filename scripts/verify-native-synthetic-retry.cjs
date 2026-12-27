@@ -43,6 +43,7 @@ async function verify() {
       else if (fixture.authorStage === 'formal') await verifyFormalSave(browser, origin)
       else if (fixture.authorStage === 'a2-export') await verifyA2Export(browser, origin)
       else if (fixture.authorStage === 'b01-baseline') await verifyB01Baseline(browser, origin)
+      else if (fixture.authorStage === 'b01') await verifyB01(browser, origin)
       else await verifyAuthor(browser, origin)
       return
     }
@@ -177,7 +178,120 @@ async function verifyB01Baseline(browser, origin) {
   await context.close()
 }
 
+async function verifyB01(browser, origin) {
+  const reviewer = await signIn(browser, origin, fixture.reviewerPhone)
+  const page = reviewer.page
+  const reviewPath = '/collaboration-review' + fixture.path.replace('/projects', '').replace('/chapters', '')
+  const endpoint = authorApi + '/independent-review'
+  const posted = []
+  await page.route(origin + endpoint, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posted.push(route.request().postDataJSON())
+    if (posted.length === 1) {
+      assert.equal((await route.fetch()).status(), 200)
+      return route.abort('connectionreset')
+    }
+    return route.continue()
+  })
+  const lookup = request => page.waitForResponse(response =>
+    new URL(response.url()).pathname === endpoint + '/requests/' + request.requestId)
+  const stored = () => page.evaluate(() => JSON.parse(
+    Object.entries(sessionStorage).find(([key]) => key.startsWith('author-review/'))[1]))
+  async function fillReview() {
+    for (const label of ['人物', '因果', '前情', '悬念', '语言', '阅读意愿', '修订依据'])
+      await page.getByLabel(label, { exact: true }).fill('核对当前准确版本。')
+    await page.getByLabel('审读结论', { exact: true }).selectOption('passed')
+  }
+  await readPanel(page, origin, reviewPath, endpoint)
+  await fillReview()
+  await page.getByRole('button', { name: '保留审读编号' }).click()
+  const prepared = await stored()
+  assert.deepEqual(Object.keys(prepared).sort(), ['basisSha256', 'contentSha256', 'grantId', 'requestId', 'stage', 'versionId'])
+  assert.equal(prepared.stage, 'prepared')
+  const preparedRead = lookup(prepared)
+  await page.reload()
+  assert.equal((await preparedRead).status(), 200)
+  await page.getByText('已找回原审读编号，可在同一版本重新填写意见。').waitFor()
+  assert.deepEqual(await stored(), prepared)
+  assert.equal(await page.getByLabel('修订依据', { exact: true }).inputValue(), '')
+  await fillReview()
+  await page.getByRole('button', { name: '提交独立审读', exact: true }).click()
+  await page.getByText('提交尚未确认，请按原编号查询。').waitFor()
+  const committedRead = lookup(prepared)
+  await page.reload()
+  assert.equal((await committedRead).status(), 200)
+  await page.getByText('已按原请求找回独立审读。').waitFor()
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].requestId, prepared.requestId)
+  assert.equal(posted[0].versionId, prepared.versionId)
+  assert.equal(posted[0].basisSha256, prepared.basisSha256)
+
+  const { context, page: author, panel } = await authorPage(browser, origin)
+  await panel.getByText('独立审读通过', { exact: true }).waitFor()
+  await panel.getByText('核对局部修订', { exact: true }).click()
+  await panel.getByLabel('目标原句').fill('她停下来。')
+  await panel.getByLabel('替换为').fill('她继续往前走。')
+  const save = panel.getByRole('button', { name: '确认并保存局修' })
+  assert.equal(await save.isDisabled(), true, 'ambiguous')
+  await panel.getByLabel('左侧原文').fill('不存在的上下文')
+  assert.equal(await save.isDisabled(), true, 'no match')
+  await panel.getByLabel('左侧原文').fill('走廊有人经过。')
+  await panel.getByText('从第 5 行开始，按正文换行从 1 计数，空行计入。').waitFor()
+  const ownerToken = await author.evaluate(() => localStorage.getItem('musespace_token'))
+  const state = await (await author.request.get(origin + authorApi, { headers: { Authorization: 'Bearer ' + ownerToken } })).json()
+  const active = state.data
+  const candidate = {
+    grantId: active.grantId, parentId: active.version.id, origin: 'author', content: fixture.editedText,
+    revision: { reviewId: active.review.id, contentSha256: active.version.contentSha256,
+      basisSha256: active.version.basisSha256, before: '走廊有人经过。', original: '她停下来。',
+      after: '', replacement: '她继续往前走。' },
+  }
+  for (const revision of [{ ...candidate.revision, before: '' },
+    { ...candidate.revision, before: '不存在的上下文' }, { ...candidate.revision, basisSha256: '0'.repeat(64) }]) {
+    const refused = await author.request.post(origin + authorApi + '/versions', {
+      headers: { Authorization: 'Bearer ' + ownerToken }, data: { ...candidate, revision, requestId: randomUUID() },
+    })
+    assert.equal(refused.status(), 409)
+  }
+  await author.route(origin + authorApi + '/versions', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const [one, twice] = await Promise.all([route.fetch(), route.fetch()])
+    assert.equal(one.status(), 200)
+    assert.deepEqual(await one.json(), await twice.json())
+    await route.fulfill({ response: one })
+  })
+  const submitted = author.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === authorApi + '/versions')
+  await save.click()
+  const body = (await submitted).postDataJSON()
+  await panel.getByText('第 2 版', { exact: true }).waitFor()
+  assert.equal(await panel.getByLabel('协作稿正文').inputValue(), fixture.editedText)
+  assert.equal(await panel.getByRole('button', { name: '采用此版本' }).count(), 0)
+  const competing = await author.request.post(origin + authorApi + '/versions', {
+    headers: { Authorization: 'Bearer ' + ownerToken }, data: { ...body, requestId: randomUUID() },
+  })
+  assert.equal(competing.status(), 409)
+  await context.close()
+
+  await readPanel(page, origin, reviewPath, endpoint)
+  await fillReview()
+  await page.getByRole('button', { name: '提交独立审读', exact: true }).click()
+  await page.getByText('审读已提交', { exact: true }).waitFor()
+  assert.equal(posted.length, 2)
+  assert.notEqual(posted[0].versionId, posted[1].versionId)
+  assert.notEqual(posted[0].requestId, posted[1].requestId)
+  console.log(JSON.stringify({ phase: 'B-01', postCount: posted.length, reviewA: posted[0].requestId, reviewB: posted[1].requestId,
+    versionA: posted[0].versionId, versionB: posted[1].versionId, saveRevision: body.requestId }))
+  await reviewer.context.close()
+}
+
 async function verifyA2Export(browser, origin) {
+  if (fixture.choose) {
+    const author = await authorPage(browser, origin)
+    await author.panel.getByRole('button', { name: '采用此版本', exact: true }).click()
+    await author.page.getByRole('button', { name: '确认采用', exact: true }).click()
+    await author.panel.getByText('已采用第 2 版', { exact: true }).waitFor()
+    await author.context.close()
+  }
   const started = performance.now()
   const { context, page } = await signIn(browser, origin, fixture.phone)
   const loggedIn = performance.now()

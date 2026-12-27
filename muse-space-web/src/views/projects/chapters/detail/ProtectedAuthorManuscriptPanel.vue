@@ -27,14 +27,36 @@ const message = ref('')
 const pending = ref<SaveAuthorManuscript>()
 const pendingAdoption = ref<AdoptAuthorManuscript>()
 const confirmingAdoption = ref(false)
+const before = ref('')
+const original = ref('')
+const after = ref('')
+const replacement = ref('')
 const editing = computed(() => content.value !== (manuscript.value?.version?.content ?? '') ||
   origin.value !== (manuscript.value?.version?.origin ?? 'author'))
 const editorLocked = computed(() => busy.value || !!pending.value || !!pendingAdoption.value || !!manuscript.value?.adoption)
+const revisionPreview = computed(() => {
+  const version = manuscript.value?.version
+  const review = manuscript.value?.review
+  if (!version || !review || review.versionId !== version.id || review.contentSha256 !== version.contentSha256 ||
+    review.basisSha256 !== version.basisSha256 || editorLocked.value || editing.value ||
+    !original.value || replacement.value === original.value) return
+  const quote = before.value + original.value + after.value
+  const start = version.content.indexOf(quote)
+  if (start < 0 || version.content.indexOf(quote, start + 1) !== -1) return
+  const offset = start + before.value.length
+  return {
+    content: version.content.slice(0, offset) + replacement.value + version.content.slice(offset + original.value.length),
+    line: version.content.slice(0, offset).split('\n').length,
+    revision: { reviewId: review.id, contentSha256: version.contentSha256, basisSha256: version.basisSha256,
+      before: before.value, original: original.value, after: after.value, replacement: replacement.value },
+  }
+})
 
 function setVersion(value: AuthorManuscript) {
   manuscript.value = value
   content.value = value.version?.content ?? ''
   origin.value = value.version?.origin ?? 'author'
+  before.value = original.value = after.value = replacement.value = ''
 }
 
 function remember(marker?: RequestMarker) {
@@ -97,7 +119,7 @@ async function recoverSave() {
   }
 }
 
-async function save() {
+async function save(preview?: NonNullable<typeof revisionPreview.value>) {
   if (busy.value || !manuscript.value || !content.value.trim() ||
     pendingAdoption.value || manuscript.value.adoption) return
   const body = pending.value ?? {
@@ -105,7 +127,8 @@ async function save() {
     requestId: crypto.randomUUID(),
     parentId: manuscript.value.version?.id ?? null,
     origin: origin.value,
-    content: content.value,
+    content: preview?.content ?? content.value,
+    ...(preview ? { revision: preview.revision } : {}),
   }
   pending.value = body
   remember({ grantId: body.grantId, requestId: body.requestId })
@@ -231,7 +254,7 @@ async function recoverAdoption() {
       <textarea v-model="content" rows="9" :disabled="editorLocked"></textarea>
     </label>
     <div class="author-actions">
-      <AppButton v-if="!manuscript.adoption" :disabled="busy || !!pendingAdoption || !content.trim()" @click="save">
+      <AppButton v-if="!manuscript.adoption" :disabled="busy || !!pendingAdoption || !content.trim()" @click="save()">
         {{ pending ? '重试保存' : manuscript.version ? '保存修订' : '保存协作稿' }}
       </AppButton>
       <AppButton
@@ -265,6 +288,19 @@ async function recoverAdoption() {
             <dd>{{ manuscript.review.notes[field] }}</dd>
           </template>
         </dl>
+        <details v-if="!manuscript.adoption && !editing && !editorLocked">
+          <summary>核对局部修订</summary>
+          <label>左侧原文<textarea v-model="before" maxlength="2048" rows="2" /></label>
+          <label>目标原句<textarea v-model="original" maxlength="2048" rows="2" /></label>
+          <label>右侧原文<textarea v-model="after" maxlength="2048" rows="2" /></label>
+          <label>替换为<textarea v-model="replacement" maxlength="2048" rows="2" /></label>
+          <template v-if="revisionPreview">
+            <p>从第 {{ revisionPreview.line }} 行开始，按正文换行从 1 计数，空行计入。</p>
+            <p class="revision-text"><del>{{ original }}</del> → <ins>{{ replacement }}</ins></p>
+          </template>
+          <p v-else-if="original">请核对原句与上下文，只有唯一匹配才可确认。</p>
+          <AppButton :disabled="!revisionPreview" @click="revisionPreview && save(revisionPreview)">确认并保存局修</AppButton>
+        </details>
         <p v-if="manuscript.review.decision === 'passed' && !manuscript.canAdopt && !manuscript.adoption">
           当前审读不可用于采用
         </p>
@@ -291,6 +327,7 @@ async function recoverAdoption() {
 <style scoped>
 .author-manuscript { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
 .author-manuscript label { display: grid; gap: 0.375rem; }
+.revision-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .author-manuscript textarea, .author-manuscript select {
   box-sizing: border-box;
   width: 100%;

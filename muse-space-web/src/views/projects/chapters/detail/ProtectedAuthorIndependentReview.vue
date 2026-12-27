@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { isAxiosError } from 'axios'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppButton from '@/components/base/AppButton.vue'
 import AppCard from '@/components/base/AppCard.vue'
+import { useAuthStore } from '@/store/modules/auth'
 import {
-  bindAuthorVersion, readIndependentReview, reviewCriteria, submitIndependentReview,
-  type AuthorManuscript, type ReviewDecision, type ReviewNotes, type SubmitAuthorReview,
+  bindAuthorVersion, readIndependentReview, readIndependentReviewRequest, reviewCriteria, submitIndependentReview,
+  type AuthorManuscript, type AuthorReviewRequest, type ReviewDecision, type ReviewNotes, type SubmitAuthorReview,
 } from '@/api/protected-author-manuscript'
 
 const props = defineProps<{ projectId: string; chapterId: string }>()
+const auth = useAuthStore()
+const storageKey = computed(() => `author-review/${auth.user?.id}/${props.projectId}/${props.chapterId}`)
 const manuscript = ref<AuthorManuscript | null>(null)
 const notes = ref<ReviewNotes>(blankNotes())
 const decision = ref<ReviewDecision>('needs-revision')
-const pending = ref<SubmitAuthorReview>()
+const marker = ref<AuthorReviewRequest>()
+const blocked = ref(false)
 const busy = ref(false)
 const message = ref('')
 let lifetime: AbortController | undefined
@@ -21,17 +25,24 @@ function blankNotes(): ReviewNotes {
   return { characters: '', causality: '', priorContext: '', suspense: '', language: '', readingInterest: '', revisionBasis: '' }
 }
 
-watch(() => [props.projectId, props.chapterId], async (_, __, cleanup) => {
+watch(storageKey, async (key, _, cleanup) => {
   const current = new AbortController()
   lifetime = current
   cleanup(() => current.abort())
   manuscript.value = null
-  pending.value = undefined
+  marker.value = undefined
+  blocked.value = false
   notes.value = blankNotes()
   decision.value = 'needs-revision'
   busy.value = true
   message.value = ''
   try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null') as AuthorReviewRequest | null
+    if (saved) {
+      marker.value = saved
+      await recover(current)
+      return
+    }
     const value = await readIndependentReview(props.projectId, props.chapterId, current.signal)
     if (!current.signal.aborted) manuscript.value = value
   } catch {
@@ -41,15 +52,73 @@ watch(() => [props.projectId, props.chapterId], async (_, __, cleanup) => {
   }
 }, { immediate: true })
 
+function remember(value?: AuthorReviewRequest) {
+  if (value) sessionStorage.setItem(storageKey.value, JSON.stringify(value))
+  else sessionStorage.removeItem(storageKey.value)
+  marker.value = value
+}
+
+function matches(value: AuthorManuscript, request: AuthorReviewRequest) {
+  return value.grantId === request.grantId && value.version?.id === request.versionId &&
+    value.version.contentSha256 === request.contentSha256 && value.version.basisSha256 === request.basisSha256 &&
+    (!value.review || (value.review.requestId === request.requestId && value.review.versionId === request.versionId &&
+      value.review.contentSha256 === request.contentSha256 && value.review.basisSha256 === request.basisSha256))
+}
+
+async function recover(current = lifetime) {
+  const request = marker.value
+  if (!current || !request) return
+  busy.value = true
+  try {
+    const value = await readIndependentReviewRequest(props.projectId, props.chapterId, request, current.signal)
+    if (current.signal.aborted) return
+    if (!matches(value, request)) throw Error('Review request mismatch')
+    blocked.value = false
+    manuscript.value = value
+    if (value.review) {
+      remember()
+      message.value = '已按原请求找回独立审读。'
+    } else {
+      message.value = request.stage === 'prepared'
+        ? '已找回原审读编号，可在同一版本重新填写意见。'
+        : '原审读请求待核，请继续查询原编号。'
+    }
+  } catch {
+    if (!current.signal.aborted) {
+      blocked.value = true
+      message.value = '原审读请求待核，授权或版本可能已变化。'
+    }
+  } finally {
+    if (!current.signal.aborted) busy.value = false
+  }
+}
+
+function prepare() {
+  const version = manuscript.value?.version
+  if (!version || marker.value || blocked.value) return
+  try {
+    remember({ ...bindAuthorVersion(version), requestId: crypto.randomUUID(), stage: 'prepared' })
+    message.value = '已保留此版本的审读编号。'
+  } catch {
+    message.value = '无法保留审读编号，请检查浏览器存储。'
+  }
+}
+
 async function submit() {
   const current = lifetime
   const version = manuscript.value?.version
-  if (!current || !version || busy.value || manuscript.value?.review ||
+  if (!current || !version || busy.value || blocked.value || marker.value?.stage === 'sent' || manuscript.value?.review ||
     Object.values(notes.value).some(note => !note.trim())) return
-  const body = pending.value ?? {
-    ...bindAuthorVersion(version), requestId: crypto.randomUUID(), decision: decision.value, notes: { ...notes.value },
+  const binding = bindAuthorVersion(version)
+  if (marker.value && !matches(manuscript.value!, marker.value)) return
+  const request = { ...binding, requestId: marker.value?.requestId ?? crypto.randomUUID(), stage: 'sent' } as const
+  const body: SubmitAuthorReview = { ...binding, requestId: request.requestId, decision: decision.value, notes: { ...notes.value } }
+  try {
+    remember(request)
+  } catch {
+    message.value = '无法保留审读编号，请检查浏览器存储。'
+    return
   }
-  pending.value = body
   busy.value = true
   message.value = ''
   try {
@@ -59,17 +128,15 @@ async function submit() {
       value.review.contentSha256 !== body.contentSha256 || value.review.basisSha256 !== body.basisSha256)
       throw Error('Independent review acknowledgement mismatch')
     manuscript.value = value
-    pending.value = undefined
+    remember()
     message.value = '审读已提交'
   } catch (error) {
     if (current.signal.aborted) return
     const status = isAxiosError(error) ? error.response?.status : undefined
     if (status && [400, 401, 403, 404, 409].includes(status)) {
-      pending.value = undefined
-      if (status !== 400) manuscript.value = null
-      message.value = '提交被拒绝，请刷新核对授权与当前版本。'
+      message.value = '提交被拒绝，请按原编号核对授权与当前版本。'
     } else {
-      message.value = '提交尚未确认，可重试同一次审读。'
+      message.value = '提交尚未确认，请按原编号查询。'
     }
   } finally {
     if (!current.signal.aborted) busy.value = false
@@ -98,16 +165,18 @@ async function submit() {
         <form v-else @submit.prevent="submit">
           <label v-for="(label, field) in reviewCriteria" :key="field">
             {{ label }}
-            <textarea v-model="notes[field]" required maxlength="1000" rows="2" :disabled="busy || !!pending"></textarea>
+            <textarea v-model="notes[field]" required maxlength="1000" rows="2" :disabled="busy || blocked || marker?.stage === 'sent'"></textarea>
           </label>
           <label for="independent-review-decision">审读结论</label>
-          <select id="independent-review-decision" v-model="decision" :disabled="busy || !!pending">
+          <select id="independent-review-decision" v-model="decision" :disabled="busy || blocked || marker?.stage === 'sent'">
             <option value="needs-revision">建议修订</option>
             <option value="passed">通过</option>
           </select>
-          <AppButton type="submit" :loading="busy">{{ pending ? '重试审读' : '提交独立审读' }}</AppButton>
+          <AppButton v-if="!marker" type="button" variant="secondary" :disabled="busy" @click="prepare">保留审读编号</AppButton>
+          <AppButton type="submit" :loading="busy" :disabled="blocked || marker?.stage === 'sent'">提交独立审读</AppButton>
         </form>
       </template>
+      <AppButton v-if="marker" type="button" :disabled="busy" variant="secondary" @click="recover()">查询原审读请求</AppButton>
       <p v-if="message" role="status">{{ message }}</p>
     </AppCard>
     <RouterLink to="/projects">返回项目列表</RouterLink>

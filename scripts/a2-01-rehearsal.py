@@ -233,12 +233,12 @@ def product_adoption(box, profile):
     return selected, admission
 
 
-def browse(box, profile, artifacts, folder, baseline, protected=False):
+def browse(box, profile, artifacts, folder, baseline, protected=False, selected_text=fixture.B, choose=False):
     config = folder / "browser.json"
     config.write_text(fixture.compact(dict(api=box.origin,
         path=f"/projects/{profile['project']}/chapters/{profile['chapter']}", phone=profile["ownerPhone"],
         webRoot=str(artifacts / "web"), authorManuscript=True, authorStage="a2-export",
-        baseline=baseline, protected=protected, selectedText=fixture.B)), encoding="utf-8")
+        baseline=baseline, protected=protected, selectedText=selected_text, choose=choose)), encoding="utf-8")
     result = call("node", str(artifacts / "browser.cjs"), str(config), timeout=75).decode()
     print(result, end="", flush=True)
     return None if baseline else json.loads(result.strip().splitlines()[-1])
@@ -372,6 +372,7 @@ def main():
     parser.add_argument("--ef", type=Path)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--b01-baseline", action="store_true")
+    parser.add_argument("--b01", action="store_true")
     parser.add_argument("--recover-only", action="store_true")
     parser.add_argument("--bundle-dir", type=Path)
     parser.add_argument("--witness", type=Path)
@@ -383,7 +384,7 @@ def main():
         parser.error("--ef is required to create a new synthetic source database")
     if args.baseline and args.recover_only:
         parser.error("baseline and recover-only are separate runs")
-    if not args.baseline and not args.b01_baseline:
+    if not args.baseline and not args.b01_baseline and not args.b01:
         if not all((args.bundle_dir, args.witness, args.key_file, args.openssl)):
             parser.error("provide a bundle directory, independent witness, separate key file and OpenSSL")
         if args.bundle_dir.resolve() in args.key_file.resolve().parents:
@@ -411,20 +412,43 @@ def main():
             prerequisite = restoration.snapshot(box, profile)
             prerequisite_files = restoration.proof_manifest(source / "proof")
             box.host(profile)
-            if args.b01_baseline:
+            if args.b01_baseline or args.b01:
                 owner = box.api("/api/auth/login", data=dict(phoneNumber=profile["ownerPhone"]))["token"]
                 path = f"/projects/{profile['project']}/chapters/{profile['chapter']}"
                 text_a = "窗边的灯亮着。\n\n她停下来。\n\n走廊有人经过。她停下来。"
+                text_b = "窗边的灯亮着。\n\n她停下来。\n\n走廊有人经过。她继续往前走。"
                 a = box.api("/api" + path + "/protected-author-manuscript-v1/versions", owner,
                             dict(grantId=profile["grant"], requestId=native.uid(), parentId=None,
                                  origin="author", content=text_a))["version"]
                 browser = source / "b01-browser.json"
                 browser.write_text(fixture.compact(dict(api=box.origin, path=path, phone=profile["ownerPhone"],
                     reviewerPhone=profile["reviewerPhone"], firstText=text_a, versionId=a["id"],
-                    webRoot=str(root / "web"), authorManuscript=True, authorStage="b01-baseline")), encoding="utf-8")
+                    editedText=text_b, webRoot=str(root / "web"), authorManuscript=True,
+                    authorStage="b01" if args.b01 else "b01-baseline")), encoding="utf-8")
                 print(call("node", str(root / "browser.cjs"), str(browser), timeout=75).decode(), end="", flush=True)
                 after = restoration.snapshot(box, profile)
                 assert prerequisite["watermark"] == after["watermark"]
+                if args.b01:
+                    assert len(after["versions"]) == 2 and len(after["reviews"]) == 2 and after["selection"] is None
+                    first, second = after["versions"]
+                    assert first["id"] == a["id"] and first["content"] == text_a and second["content"] == text_b
+                    assert second["parent_id"] == first["id"]
+                    current = box.api("/api" + path + "/protected-author-manuscript-v1", owner)
+                    version, review = current["version"], current["review"]
+                    reviewer = box.api("/api/auth/login", data=dict(phoneNumber=profile["reviewerPhone"]))["token"]
+                    endpoint = "/api" + path + "/protected-author-manuscript-v1/independent-review"
+                    box.sql(f"UPDATE ms_author_collaboration_members SET revoked_at=now() WHERE grant_id='{profile['grant']}'")
+                    assert native.http(endpoint, reviewer, base=box.origin)[0] == 404
+                    box.sql(f"UPDATE ms_author_collaboration_members SET revoked_at=NULL WHERE grant_id='{profile['grant']}'")
+                    grant = dict(grantId=profile["grant"], versionId=version["id"], reviewId=review["id"],
+                                 contentSha256=version["contentSha256"], expiresUtc=profile["expires"])
+                    box.stop_host()
+                    box.host(profile, grant)
+                    browse(box, profile, root, source, False, selected_text=text_b, choose=True)
+                    final = restoration.snapshot(box, profile)
+                    assert final["selection"]["version_id"] == version["id"] and final["watermark"] == prerequisite["watermark"]
+                    print(f"B-01 A/B SHA-256 {native.sha(text_a)} {native.sha(text_b)}; one B selection; unchanged tasks/queue", flush=True)
+                    return
                 assert len(after["versions"]) == 1 and len(after["reviews"]) == 1 and after["selection"] is None
                 print(f"B-01 BASELINE {version_probe()}: PostgreSQL one version, one review, zero choices; unchanged task/queue snapshot", flush=True)
                 return

@@ -39,6 +39,7 @@ type AuthorAdoption = VersionBinding & {
 }
 
 export type SubmitAuthorReview = VersionBinding & { requestId: string; decision: ReviewDecision; notes: ReviewNotes }
+export type AuthorReviewRequest = VersionBinding & { requestId: string; stage: 'prepared' | 'sent' }
 export type AdoptAuthorManuscript = VersionBinding & { requestId: string; reviewId: string }
 
 export type AuthorManuscript = {
@@ -69,6 +70,15 @@ export type SaveAuthorManuscript = {
   parentId: string | null
   origin: ManuscriptOrigin
   content: string
+  revision?: {
+    reviewId: string
+    contentSha256: string
+    basisSha256: string
+    before: string
+    original: string
+    after: string
+    replacement: string
+  }
 }
 
 function pathFor(projectId: string, chapterId: string) {
@@ -114,6 +124,18 @@ export async function submitIndependentReview(
   projectId: string, chapterId: string, body: SubmitAuthorReview, signal: AbortSignal,
 ) {
   return request.post<AuthorManuscript>(`${pathFor(projectId, chapterId)}/independent-review`, body, { silent: true, signal })
+}
+
+export async function readIndependentReviewRequest(
+  projectId: string, chapterId: string, marker: AuthorReviewRequest, signal: AbortSignal,
+) {
+  const { requestId, grantId, versionId, contentSha256, basisSha256 } = marker
+  return request.get<AuthorManuscript>(
+    `${pathFor(projectId, chapterId)}/independent-review/requests/${encodeURIComponent(requestId)}`, {
+      params: { grantId, versionId, contentSha256, basisSha256 },
+      readonlyPanel: true, silent: true, signal, headers: { 'Cache-Control': 'no-cache, no-store' },
+    },
+  )
 }
 
 export async function adoptAuthorManuscript(

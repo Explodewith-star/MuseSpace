@@ -52,6 +52,10 @@ jobs:
           python3 -B scripts/a2-01-rehearsal.py --runtime "$RUNNER_TEMP/a201-runtime" --ef "$RUNNER_TEMP/a201-ef/dotnet-ef" \
             --bundle-dir "$RUNNER_TEMP/a201-payload" --witness "$RUNNER_TEMP/a201-witness.json" \
             --key-file "$RUNNER_TEMP/a201-fixture-key" --openssl "$(command -v openssl)"
+      - name: Rehearse B-01 targeted revision and independent review recovery
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
+          python3 -B scripts/a2-01-rehearsal.py --b01 --runtime "$RUNNER_TEMP/a201-runtime" --ef "$RUNNER_TEMP/a201-ef/dotnet-ef"
       - name: Test the Vite proxy, API and disposable pgvector database
         run: |
           bash scripts/cloud-sandbox.sh --smoke
