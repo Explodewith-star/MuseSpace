@@ -226,7 +226,9 @@ def browse(box, profile, artifacts, folder, baseline, protected=False):
         path=f"/projects/{profile['project']}/chapters/{profile['chapter']}", phone=profile["ownerPhone"],
         webRoot=str(artifacts / "web"), authorManuscript=True, authorStage="a2-export",
         baseline=baseline, protected=protected, selectedText=fixture.B)), encoding="utf-8")
-    print(call("node", str(artifacts / "browser.cjs"), str(config), timeout=75).decode(), end="", flush=True)
+    result = call("node", str(artifacts / "browser.cjs"), str(config), timeout=75).decode()
+    print(result, end="", flush=True)
+    return None if baseline else json.loads(result.strip().splitlines()[-1])
 
 
 def cipher(openssl, key_file, source, destination, decrypt=False):
@@ -315,7 +317,8 @@ def recover(args, artifacts, scratch, witness):
                           contentSha256=choice["content_sha"], archiveSha256=witness["archiveSha256"])
         box.host(scope, protection=protection, read_only=True)
         ready = clock()
-        browse(box, scope, artifacts, scratch, False, protected=True)
+        browser = browse(box, scope, artifacts, scratch, False, protected=True)
+        completed = clock()
         token = box.api("/api/auth/login", data=dict(phoneNumber=scope["ownerPhone"]))["token"]
         chapter = f"/api/projects/{scope['project']}/chapters/{scope['chapter']}"
         export = f"/api/projects/{scope['project']}/export"
@@ -331,7 +334,8 @@ def recover(args, artifacts, scratch, witness):
            AND NOT has_table_privilege('muse_a201_reader','ms_author_collaboration_versions','INSERT')""") == "t"
         print(json.dumps(dict(takeSeconds=round(taken-start, 2), verifySeconds=round(checked-taken, 2),
             restoreSeconds=round(recovered-checked, 2), hostSeconds=round(ready-recovered, 2),
-            loginAndExportSeconds=round(clock()-ready, 2), totalSeconds=round(clock()-start, 2))), flush=True)
+            loginSeconds=browser["loginSeconds"], readbackSeconds=browser["readbackSeconds"],
+            exportSeconds=browser["exportSeconds"], totalSeconds=round(completed-start, 2))), flush=True)
         for code, path, info in (
             ("N2", scratch / "absent", witness),
             ("N6", bundle, dict(witness, fence=dict(witness["fence"], source=box.name))),

@@ -132,11 +132,16 @@ async function authorPage(browser, origin) {
 }
 
 async function verifyA2Export(browser, origin) {
-  const { context, page, panel } = await authorPage(browser, origin)
+  const started = performance.now()
+  const { context, page } = await signIn(browser, origin, fixture.phone)
+  const loggedIn = performance.now()
   try {
+    await readPanel(page, origin, fixture.path, authorApi)
+    const panel = page.getByRole('region', { name: '作者协作稿' })
     await panel.getByText('已采用第 2 版', { exact: true }).waitFor()
     await panel.getByText('核对当前准确版本。', { exact: true }).waitFor()
     assert.equal(await panel.getByLabel('协作稿正文').inputValue(), fixture.selectedText)
+    const readBack = performance.now()
     await page.getByRole('button', { name: '导出本章', exact: true }).click()
     if (fixture.baseline) {
       await page.getByText('本次将导出 0 / 1 章。', { exact: true }).waitFor()
@@ -160,7 +165,10 @@ async function verifyA2Export(browser, origin) {
     assert.equal(text.split(fixture.selectedText).length, 2)
     assert.ok(!text.includes('版甲标记') && !text.includes('旧稿标记'))
     const hash = value => createHash('sha256').update(value).digest('hex')
-    console.log(JSON.stringify({ exportedFileSha256: hash(bytes), exportedBodySha256: hash(body), count: 1 }))
+    const seconds = elapsed => Math.round(elapsed / 10) / 100
+    console.log(JSON.stringify({ exportedFileSha256: hash(bytes), exportedBodySha256: hash(body), count: 1,
+      loginSeconds: seconds(loggedIn - started), readbackSeconds: seconds(readBack - loggedIn),
+      exportSeconds: seconds(performance.now() - readBack) }))
   } finally {
     await context.close()
   }
