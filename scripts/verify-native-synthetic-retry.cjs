@@ -42,6 +42,7 @@ async function verify() {
       else if (fixture.authorStage === 'mixed') await verifyMixedPreflight(browser, origin)
       else if (fixture.authorStage === 'formal') await verifyFormalSave(browser, origin)
       else if (fixture.authorStage === 'a2-export') await verifyA2Export(browser, origin)
+      else if (fixture.authorStage === 'b01-baseline') await verifyB01Baseline(browser, origin)
       else await verifyAuthor(browser, origin)
       return
     }
@@ -129,6 +130,51 @@ async function authorPage(browser, origin) {
   const { context, page } = await signIn(browser, origin, fixture.phone)
   await readPanel(page, origin, fixture.path, authorApi)
   return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
+}
+
+async function verifyB01Baseline(browser, origin) {
+  const author = await authorPage(browser, origin)
+  assert.equal(await author.panel.getByLabel('协作稿正文').inputValue(), fixture.firstText)
+  assert.equal(await author.panel.getByRole('button', { name: '核对局部修订' }).count(), 0)
+  await author.context.close()
+  const { page, context } = await signIn(browser, origin, fixture.reviewerPhone)
+  const path = '/collaboration-review' + fixture.path.replace('/projects', '').replace('/chapters', '')
+  const endpoint = authorApi + '/independent-review'
+  await readPanel(page, origin, path, endpoint)
+  const notes = ['人物', '因果', '前情', '悬念', '语言', '阅读意愿', '修订依据']
+  const fill = async () => {
+    for (const label of notes) await page.getByLabel(label, { exact: true }).fill('合成审读：走廊有人经过。她停下来。')
+  }
+  const attempts = []
+  let sent = false
+  await page.route(origin + endpoint, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    attempts.push(route.request().postDataJSON())
+    if (sent) assert.equal((await route.fetch()).status(), 200)
+    await route.abort('connectionreset')
+  })
+  await fill()
+  await page.getByRole('button', { name: '提交独立审读' }).click()
+  await page.getByText('提交尚未确认，可重试同一次审读。', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByRole('button', { name: '提交独立审读' }).waitFor()
+  assert.equal(await page.getByLabel('修订依据', { exact: true }).inputValue(), '')
+  await fill()
+  sent = true
+  await page.getByRole('button', { name: '提交独立审读' }).click()
+  await page.getByText('提交尚未确认，可重试同一次审读。', { exact: true }).waitFor()
+  assert.notEqual(attempts[0].requestId, attempts[1].requestId)
+  assert.ok(attempts.every(x => x.versionId === fixture.versionId))
+  const reads = []
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.startsWith(endpoint)) reads.push(req.url())
+  })
+  await page.reload()
+  await page.getByText('独立审读建议修订', { exact: true }).waitFor()
+  assert.equal(attempts.length, 2)
+  assert.ok(reads.length > 0 && reads.every(url => new URL(url).pathname === endpoint))
+  console.log('B-01 BASELINE: no targeted diff; preparation interrupted before send loses request identity; committed review reloads as latest without original-request lookup')
+  await context.close()
 }
 
 async function verifyA2Export(browser, origin) {

@@ -371,6 +371,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--ef", type=Path)
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--b01-baseline", action="store_true")
     parser.add_argument("--recover-only", action="store_true")
     parser.add_argument("--bundle-dir", type=Path)
     parser.add_argument("--witness", type=Path)
@@ -382,7 +383,7 @@ def main():
         parser.error("--ef is required to create a new synthetic source database")
     if args.baseline and args.recover_only:
         parser.error("baseline and recover-only are separate runs")
-    if not args.baseline:
+    if not args.baseline and not args.b01_baseline:
         if not all((args.bundle_dir, args.witness, args.key_file, args.openssl)):
             parser.error("provide a bundle directory, independent witness, separate key file and OpenSSL")
         if args.bundle_dir.resolve() in args.key_file.resolve().parents:
@@ -410,6 +411,23 @@ def main():
             prerequisite = restoration.snapshot(box, profile)
             prerequisite_files = restoration.proof_manifest(source / "proof")
             box.host(profile)
+            if args.b01_baseline:
+                owner = box.api("/api/auth/login", data=dict(phoneNumber=profile["ownerPhone"]))["token"]
+                path = f"/projects/{profile['project']}/chapters/{profile['chapter']}"
+                text_a = "窗边的灯亮着。\n\n她停下来。\n\n走廊有人经过。她停下来。"
+                a = box.api("/api" + path + "/protected-author-manuscript-v1/versions", owner,
+                            dict(grantId=profile["grant"], requestId=native.uid(), parentId=None,
+                                 origin="author", content=text_a))["version"]
+                browser = source / "b01-browser.json"
+                browser.write_text(fixture.compact(dict(api=box.origin, path=path, phone=profile["ownerPhone"],
+                    reviewerPhone=profile["reviewerPhone"], firstText=text_a, versionId=a["id"],
+                    webRoot=str(root / "web"), authorManuscript=True, authorStage="b01-baseline")), encoding="utf-8")
+                print(call("node", str(root / "browser.cjs"), str(browser), timeout=75).decode(), end="", flush=True)
+                after = restoration.snapshot(box, profile)
+                assert prerequisite["watermark"] == after["watermark"]
+                assert len(after["versions"]) == 1 and len(after["reviews"]) == 1 and after["selection"] is None
+                print(f"B-01 BASELINE {version_probe()}: PostgreSQL one version, one review, zero choices; unchanged task/queue snapshot", flush=True)
+                return
             selected, _ = product_adoption(box, profile)
             print(f"A2-01 {version_probe()}: adopted B, separate review, body SHA-256 {selected['version']['contentSha256']}",
                   flush=True)
