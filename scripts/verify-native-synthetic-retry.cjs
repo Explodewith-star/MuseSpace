@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
 const { chromium } = require('playwright-core')
 
 const fixture = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
-const root = path.resolve(__dirname, '../muse-space-web/dist')
+const root = path.resolve(fixture.webRoot || path.resolve(__dirname, '../muse-space-web/dist'))
 const api = new URL(fixture.api)
 assert.equal(api.hostname, '127.0.0.1')
 const proxy = http.createServer((req, res) => {
@@ -41,6 +42,7 @@ async function verify() {
       else if (fixture.authorStage === 'adopt') await verifyAuthorAdoption(browser, origin)
       else if (fixture.authorStage === 'mixed') await verifyMixedPreflight(browser, origin)
       else if (fixture.authorStage === 'formal') await verifyFormalSave(browser, origin)
+      else if (fixture.authorStage === 'a2-export') await verifyA2Export(browser, origin)
       else await verifyAuthor(browser, origin)
       return
     }
@@ -128,6 +130,40 @@ async function authorPage(browser, origin) {
   const { context, page } = await signIn(browser, origin, fixture.phone)
   await readPanel(page, origin, fixture.path, authorApi)
   return { context, page, panel: page.getByRole('region', { name: '作者协作稿' }) }
+}
+
+async function verifyA2Export(browser, origin) {
+  const { context, page, panel } = await authorPage(browser, origin)
+  try {
+    await panel.getByText('已采用第 2 版', { exact: true }).waitFor()
+    await panel.getByText('核对当前准确版本。', { exact: true }).waitFor()
+    assert.equal(await panel.getByLabel('协作稿正文').inputValue(), fixture.selectedText)
+    await page.getByRole('button', { name: '导出本章', exact: true }).click()
+    if (fixture.baseline) {
+      await page.getByText('本次将导出 0 / 1 章。', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: '下载', exact: true }).isDisabled(), true)
+      console.log('A2-01 BASELINE: selected B and its review visible; final-only preview 0/1; download disabled')
+      return
+    }
+    await page.getByText('本次将导出 1 / 1 章。', { exact: true }).waitFor()
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: '下载', exact: true }).click(),
+    ])
+    const bytes = fs.readFileSync(await download.path())
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const heading = '## 第 2 章 合成目标章\n\n'
+    const start = text.indexOf(heading)
+    assert.ok(start > 0 && text.endsWith('\n\n---\n\n'), 'known Markdown envelope')
+    const body = text.slice(start + heading.length, -'\n\n---\n\n'.length)
+    assert.equal(body, fixture.selectedText, 'exact body including interior spacing and punctuation')
+    assert.equal(text.split(fixture.selectedText).length, 2)
+    assert.ok(!text.includes('版甲标记') && !text.includes('旧稿标记'))
+    const hash = value => createHash('sha256').update(value).digest('hex')
+    console.log(JSON.stringify({ exportedFileSha256: hash(bytes), exportedBodySha256: hash(body), count: 1 }))
+  } finally {
+    await context.close()
+  }
 }
 
 async function verifyMixedPreflight(browser, origin) {
