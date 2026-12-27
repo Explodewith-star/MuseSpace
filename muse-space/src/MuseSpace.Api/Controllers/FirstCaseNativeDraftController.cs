@@ -170,20 +170,24 @@ public sealed partial class FirstCaseNativeDraftController(MuseSpaceDbContext db
                 !Equals(job.Args[4], pin.ApprovalSha256))
                 return false;
 
-            var state = connection.GetStateData(task.HangfireJobId!);
-            if (state is null || state.Name != jobData.State) return false;
-            if (state.Name == EnqueuedState.StateName && task.Status == BackgroundTaskStatus.Pending)
-                return await approval.VerifyAsync(db, false, ct) is not null;
-            if (state.Name != ProcessingState.StateName ||
-                !state.Data.TryGetValue("ServerId", out var server) || string.IsNullOrWhiteSpace(server))
+            var queued = jobData.State == EnqueuedState.StateName && task.Status == BackgroundTaskStatus.Pending;
+            if (!queued && jobData.State != ProcessingState.StateName)
                 return false;
 
             var heartbeatSince = now - WorkerHeartbeatWindow;
-            var activeServer = await db.Database.SqlQuery<bool>($"""
-                SELECT EXISTS (SELECT 1 FROM hangfire.server
-                    WHERE id = {server} AND lastheartbeat > {heartbeatSince} AND lastheartbeat <= clock_timestamp()) AS "Value"
+            var active = await db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (
+                    SELECT 1 FROM hangfire.job j
+                    JOIN hangfire.state s ON s.id = j.stateid AND s.jobid = j.id AND s.name = j.statename
+                    JOIN hangfire.jobqueue q ON q.jobid = j.id
+                    WHERE j.id = {id} AND s.name = {jobData.State} AND
+                        (({queued} AND q.fetchedat IS NULL) OR
+                         (NOT {queued} AND q.fetchedat IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM hangfire.server h WHERE h.id = (s.data ->> 'ServerId')
+                                AND h.lastheartbeat > {heartbeatSince} AND h.lastheartbeat <= clock_timestamp())))
+                ) AS "Value"
                 """).SingleAsync(ct);
-            return activeServer && await approval.VerifyAsync(db, false, ct) is not null;
+            return active && await approval.VerifyAsync(db, false, ct) is not null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is
             LocalDotHoldException or JobLoadException or JsonException or IOException or UnauthorizedAccessException
