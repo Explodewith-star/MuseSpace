@@ -1,9 +1,10 @@
 """Verify and move a single A2-01 synthetic physical backup; no app writes."""
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tarfile
 import time
+from uuid import UUID
 from contextlib import contextmanager
 
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ def sha_file(path):
 
 
 def snapshot(box, scope):
-    project, chapter, first, owner = (scope[k] for k in ("project", "chapter", "first", "owner"))
+    project, chapter, first, owner = (str(UUID(scope[k])) for k in ("project", "chapter", "first", "owner"))
     return json.loads(box.sql(f"""SELECT jsonb_build_object(
       'identity',jsonb_build_object('system',(SELECT system_identifier::text FROM pg_control_system()),
         'database',(SELECT oid::text FROM pg_database WHERE datname=current_database()),
@@ -109,6 +110,14 @@ def unpack(archive, scratch):
         ):
             raise Held("N2: 数据库或关联文件载荷不完整")
         package.extractall(scratch, filter="data")
+    with tarfile.open(scratch / "cluster.tar", "r:") as cluster:
+        entries = cluster.getmembers()
+        paths = {PurePosixPath(m.name) for m in entries}
+        if not {PurePosixPath("PG_VERSION"), PurePosixPath("backup_manifest"), PurePosixPath("global/pg_control")} <= paths or any(
+            not (m.isfile() or m.isdir()) or PurePosixPath(m.name).is_absolute() or ".." in PurePosixPath(m.name).parts
+            for m in entries
+        ):
+            raise Held("N2: PostgreSQL 物理载荷结构无效")
     proof = scratch / "proof"
     proof.mkdir()
     with tarfile.open(scratch / "proof.tar", "r:") as attachment:

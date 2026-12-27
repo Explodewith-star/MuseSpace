@@ -205,7 +205,7 @@ try
                 var adoption = grant is null ? null : ProtectedAuthorAdmission.ReadAdoption(app.Configuration, grant);
                 var path = request.Path.Value;
                 var allowed = string.Equals(path, "/api/auth/login", StringComparison.OrdinalIgnoreCase) ||
-                    manuscriptPath is not null &&
+                    !ProtectedAuthorAdmission.RecoveryReadOnly(app.Configuration) && manuscriptPath is not null &&
                     (string.Equals(path, manuscriptPath + "/versions", StringComparison.OrdinalIgnoreCase) ||
                      review is not null && string.Equals(path, manuscriptPath + "/independent-review", StringComparison.OrdinalIgnoreCase) ||
                      review is not null && adoption is not null &&

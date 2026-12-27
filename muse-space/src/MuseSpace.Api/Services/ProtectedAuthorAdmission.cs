@@ -19,7 +19,22 @@ internal static class ProtectedAuthorAdmission
     internal sealed record AdoptionGrant(Guid GrantId, Guid VersionId, Guid ReviewId, string ContentSha256,
         DateTimeOffset ExpiresUtc);
 
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    internal sealed record VerifiedBackup(Guid GrantId, Guid VersionId, Guid AdoptionId, string ContentSha256,
+        string ArchiveSha256);
+
     internal static bool IsHost(string? environment) => environment == EnvironmentName;
+
+    internal static bool RecoveryReadOnly(IConfiguration configuration) =>
+        configuration.GetValue<bool>("ProtectedAuthorAdmission:RecoveryReadOnly");
+
+    internal static bool MatchesVerifiedBackup(IConfiguration configuration, Guid grant, Guid version,
+        Guid adoption, string contentSha256)
+    {
+        var backup = ReadConfig<VerifiedBackup>(configuration["ProtectedAuthorAdmission:VerifiedBackup"]);
+        return backup is not null && backup.GrantId == grant && backup.VersionId == version &&
+            backup.AdoptionId == adoption && backup.ContentSha256 == contentSha256 && ValidSha(backup.ArchiveSha256);
+    }
 
     internal static Grant? Read(IConfiguration configuration, string? environment)
     {

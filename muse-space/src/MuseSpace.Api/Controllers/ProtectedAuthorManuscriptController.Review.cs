@@ -4,7 +4,9 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Api.Authorization;
 using MuseSpace.Api.Middleware;
+using MuseSpace.Api.Services;
 using MuseSpace.Contracts.Common;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Api.Controllers;
 
@@ -47,6 +49,25 @@ public sealed partial class ProtectedAuthorManuscriptController
     public Task<ActionResult<ApiResponse<Manuscript>>> ReadAdoptionRequest(
         Guid projectId, Guid chapterId, Guid requestId, CancellationToken ct) =>
         Run(projectId, chapterId, false, scope => RecoverAdoptionAsync(scope, requestId), ct, FormalAccess.Adoption);
+
+    internal Task<ActionResult<ApiResponse<Manuscript>>> ReadForExport(Guid projectId, Guid chapterId, CancellationToken ct) =>
+        Run<Manuscript>(projectId, chapterId, false, async scope =>
+        {
+            var adoption = await ReadAdoption(scope, requireOwner: true);
+            if (adoption is null || (scope.RecoveryReadOnly && !BackupVerified(scope, adoption)))
+                return Held();
+            var version = await ReadVersion(scope);
+            if (version is null || !Matches(scope, version, adoption.GrantId, adoption.VersionId,
+                adoption.ContentSha256, adoption.BasisSha256) ||
+                NativeFirstCaseApproval.TextSha(version.Content) != adoption.ContentSha256)
+                return Held();
+            var review = await ReadReview(scope, version.Id);
+            if (review is not { Decision: "passed" } || review.Id != adoption.ReviewId ||
+                review.ContentSha256 != version.ContentSha256 || review.BasisSha256 != version.BasisSha256 ||
+                review.ReviewerId == scope.Owner)
+                return Held();
+            return Ok(ApiResponse<Manuscript>.Ok(new(scope.Grant.Id, version, review, adoption)));
+        }, ct, FormalAccess.Owner);
 
     private async Task<ActionResult<ApiResponse<Manuscript>>> ReviewAsync(Scope scope, SubmitReview input)
     {
@@ -159,12 +180,17 @@ public sealed partial class ProtectedAuthorManuscriptController
 
         var review = await ReadReview(scope, version.Id);
         var adoption = await ReadAdoption(scope);
-        var canAdopt = adoption is null && scope.Actor == scope.Owner && review is not null &&
+        var canAdopt = !scope.RecoveryReadOnly && adoption is null && scope.Actor == scope.Owner && review is not null &&
             (await ReadVersion(scope))?.Id == version.Id && await CanChoose(scope, version, review);
-        return new(scope.Grant.Id, version, review, adoption?.VersionId == version.Id ? adoption : null, canAdopt,
+        var selected = adoption?.VersionId == version.Id ? adoption : null;
+        return new(scope.Grant.Id, version, review, selected, canAdopt,
             SaveOnly: scope.ReviewEnabled == false && review is null && adoption is null,
-            ReviewEnabled: scope.ReviewEnabled);
+            ReviewEnabled: scope.ReviewEnabled, BackupVerified: selected is not null && BackupVerified(scope, selected));
     }
+
+    private bool BackupVerified(Scope scope, Adoption adoption) => scope.RecoveryReadOnly &&
+        ProtectedAuthorAdmission.MatchesVerifiedBackup(configuration, scope.Grant.Id, adoption.VersionId, adoption.Id,
+            adoption.ContentSha256);
 
     private async Task<bool> CanChoose(Scope scope, Version version, Review review)
     {
@@ -194,12 +220,13 @@ public sealed partial class ProtectedAuthorManuscriptController
         if (reviewer == scope.Owner)
             return false;
 
-        await using var member = Command(scope.Transaction, """
+        const string memberQuery = """
             SELECT true FROM ms_author_collaboration_members
             WHERE grant_id=@grant AND user_id=@reviewer AND role='reviewer'
                 AND revoked_at IS NULL AND expires_at>clock_timestamp()
-            FOR SHARE
-            """, ("grant", scope.Grant.Id), ("reviewer", reviewer));
+            """;
+        await using var member = Command(scope.Transaction, scope.RecoveryReadOnly ? memberQuery : memberQuery + "\nFOR SHARE",
+            ("grant", scope.Grant.Id), ("reviewer", reviewer));
         return await member.ExecuteScalarAsync(scope.Ct) is true;
     }
 
@@ -219,12 +246,12 @@ public sealed partial class ProtectedAuthorManuscriptController
             reader.GetString(4), reader.GetString(5), notes, reader.GetDateTime(7));
     }
 
-    private async Task<Adoption?> ReadAdoption(Scope scope)
+    private async Task<Adoption?> ReadAdoption(Scope scope, bool requireOwner = false)
     {
         await using var command = Command(scope.Transaction, """
             SELECT id,grant_id,version_id,review_id,request_id,content_sha,basis_sha,created_at
-            FROM ms_author_collaboration_adoptions WHERE chapter_id=@chapter
-            """, ("chapter", scope.Chapter));
+            FROM ms_author_collaboration_adoptions WHERE chapter_id=@chapter AND (NOT @requireOwner OR owner_id=@owner)
+            """, ("chapter", scope.Chapter), ("requireOwner", requireOwner), ("owner", scope.Owner));
         await using var reader = await command.ExecuteReaderAsync(scope.Ct);
         return await reader.ReadAsync(scope.Ct)
             ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetGuid(4),

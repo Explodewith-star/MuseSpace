@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MuseSpace.Application.Abstractions.Export;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Contracts.Export;
@@ -29,8 +30,11 @@ public sealed class ChapterExportService : IChapterExportService
     public async Task<ChapterExportResult?> ExportAsync(
         Guid projectId,
         ChapterExportOptions options,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AdoptedChapterExport? selection = null)
     {
+        if (selection is not null && options.ChapterId != selection.ChapterId)
+            return null;
         var project = await _projectRepo.GetByIdAsync(projectId, cancellationToken);
         if (project is null) return null;
 
@@ -59,14 +63,14 @@ public sealed class ChapterExportService : IChapterExportService
         var skipped = new List<SkippedExportChapter>();
         foreach (var c in filtered)
         {
-            var (text, isDraft) = SelectBody(c, options);
+            var (text, isDraft) = selection is null ? SelectBody(c, options) : (selection.Body, false);
             if (text is null)
             {
                 skipped.Add(new(c.Number, c.Title, string.IsNullOrWhiteSpace(c.DraftText)
                     ? "暂无正文" : "只有草稿"));
                 continue;
             }
-            rendered.Add(new RenderedChapter(c.Number, c.Title, text, isDraft));
+            rendered.Add(new RenderedChapter(c.Number, c.Title, text, isDraft, selection is not null));
         }
 
         var content = options.Format switch
@@ -86,6 +90,8 @@ public sealed class ChapterExportService : IChapterExportService
             chapterIds = filtered.Select(c => c.Id),
             skipped
         }));
+        if (selection is not null)
+            fingerprint.AppendData(selection.SelectionId.ToByteArray());
         foreach (var chapter in rendered)
             fingerprint.AppendData(JsonSerializer.SerializeToUtf8Bytes(chapter));
 
@@ -135,7 +141,7 @@ public sealed class ChapterExportService : IChapterExportService
             }
             sb.AppendLine();
             sb.AppendLine();
-            sb.AppendLine(c.Body.Trim());
+            sb.AppendLine(c.PreserveBody ? c.Body : c.Body.Trim());
             sb.AppendLine();
             sb.AppendLine("---");
             sb.AppendLine();
@@ -166,7 +172,7 @@ public sealed class ChapterExportService : IChapterExportService
             }
             sb.AppendLine();
             sb.AppendLine();
-            sb.AppendLine(c.Body.Trim());
+            sb.AppendLine(c.PreserveBody ? c.Body : c.Body.Trim());
             sb.AppendLine();
             sb.AppendLine();
         }
@@ -206,5 +212,6 @@ public sealed class ChapterExportService : IChapterExportService
         return sb.ToString().Trim().TrimEnd('.');
     }
 
-    private sealed record RenderedChapter(int Number, string? Title, string Body, bool IsDraft);
+    private sealed record RenderedChapter(int Number, string? Title, string Body, bool IsDraft,
+        [property: JsonIgnore] bool PreserveBody);
 }

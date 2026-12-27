@@ -100,7 +100,8 @@ def seed(execute, proof_root):
             proof[f"{first}.{phase}.candidate"] = dict(binding=binding, resultSha256=receipt["resultSha256"],
                 consumedSha256=digest(receipt), readyVersion=ready, draftHash=body_hash,
                 candidateSha256=stage["payloadHash"], sourcesSha256=digest(sources))
-    trace = dict(contract=contract, originalDraft=body, originalDraftSha256=native.sha(body),
+    trace = dict(buildVersion="a2-01-offline-synthetic-predecessor", contract=contract,
+                 originalDraft=body, originalDraftSha256=native.sha(body),
                  originalWriterProtocol=writer["protocol"], originalWriterReply=raw_writer,
                  originalWriterReplySha256=native.sha(raw_writer), originalRenderedDraftSha256=native.sha(body),
                  originalRenderedSummary=body, originalRenderedSummarySha256=native.sha(body),

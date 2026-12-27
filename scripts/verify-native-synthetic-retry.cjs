@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict')
-const { randomUUID } = require('node:crypto')
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
@@ -145,6 +144,7 @@ async function verifyA2Export(browser, origin) {
       console.log('A2-01 BASELINE: selected B and its review visible; final-only preview 0/1; download disabled')
       return
     }
+    await panel.getByText(fixture.protected ? '独立副本已验证' : '已保存，保护待确认', { exact: true }).waitFor()
     await page.getByText('本次将导出 1 / 1 章。', { exact: true }).waitFor()
     const [download] = await Promise.all([
       page.waitForEvent('download'),

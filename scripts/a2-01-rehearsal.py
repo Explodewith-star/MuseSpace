@@ -89,6 +89,8 @@ class Sandbox:
             self.pg_port = text("port", self.name, "5432/tcp").split(":")[-1]
             port = text("port", self.name, "5181/tcp").split(":")[-1]
             self.origin = f"http://127.0.0.1:{port}"
+            if self.runtime is None:
+                return self
             docker("exec", self.name, "mkdir", "-p", "/a2/runtime", "/a2/api", PROOF)
             if self.runtime.is_dir():
                 docker("cp", str(self.runtime) + "/.", self.name + ":/a2/runtime", timeout=90)
@@ -124,6 +126,7 @@ class Sandbox:
             CREATE TABLE IF NOT EXISTS hangfire.job (id bigint PRIMARY KEY);
             GRANT USAGE ON SCHEMA public,hangfire TO {ROLE};
             GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {ROLE};
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {ROLE};
             GRANT SELECT ON ALL TABLES IN SCHEMA hangfire TO {ROLE};""")
 
     def install_proof(self, proofs, folder):
@@ -259,31 +262,30 @@ def running_container(name):
     return bool(result.stdout.strip())
 
 
-def find_differences(expected, proof):
-    """Isolated negative copies of fields that an independent restore compares."""
-    from copy import deepcopy
-    replacements = {}
-    wrong = deepcopy(expected)
-    wrong["identity"]["project"] = native.uid()
-    replacements["N1"] = wrong
-    missing = deepcopy(expected)
-    missing["versions"].pop(0)
-    replacements["N3"] = missing
-    unknown = deepcopy(expected)
-    unknown["watermark"]["tasks"][0]["Status"] = 1
-    replacements["N4"] = unknown
-    swapped = deepcopy(expected)
-    swapped["sources"][0]["repository_path"] = "replaced-synthetic-source"
-    replacements["N5"] = swapped
-    for code, negative in replacements.items():
-        negative.pop("_proof", None)
-        try:
-            restoration.verify_snapshot(negative, expected, proof)
-        except restoration.Held as held:
-            assert held.reason.startswith(code + ":"), held.reason
-            print(held.reason, flush=True)
-        else:
-            raise AssertionError(f"{code}: unexpected release")
+def database_refusals(cluster, witness, proof):
+    """Each mutation is confined to a separate copy, before any application access."""
+    expected, scope = witness["facts"], witness["profile"]
+    for code, sql in (
+        ("N1", None),
+        ("N3", "DELETE FROM ms_author_collaboration_adoptions; DELETE FROM ms_author_collaboration_reviews;"),
+        ("N4", 'UPDATE background_tasks SET "Status"=1;'),
+        ("N5", "UPDATE ms_continuation_sources SET repository_path='equally-sized-source-set';"),
+    ):
+        with imported_volume(cluster) as volume, Sandbox(
+            "muse-a201-" + code.lower() + "-" + secrets.token_hex(5), None, None, volume
+        ) as box:
+            if sql:
+                box.sql(sql)
+            target = dict(scope, project=native.uid()) if code == "N1" else scope
+            state = restoration.snapshot(box, target)
+            try:
+                restoration.verify_snapshot(state, expected, proof)
+            except restoration.Held as held:
+                assert held.reason.startswith(code + ":"), held.reason
+                assert restoration.snapshot(box, target) == state
+                print(held.reason + "，拒绝前后快照相同", flush=True)
+            else:
+                raise AssertionError(f"{code}: unexpected release")
 
 
 def recover(args, artifacts, scratch, witness):
@@ -314,6 +316,15 @@ def recover(args, artifacts, scratch, witness):
         box.host(scope, protection=protection, read_only=True)
         ready = clock()
         browse(box, scope, artifacts, scratch, False, protected=True)
+        token = box.api("/api/auth/login", data=dict(phoneNumber=scope["ownerPhone"]))["token"]
+        chapter = f"/api/projects/{scope['project']}/chapters/{scope['chapter']}"
+        export = f"/api/projects/{scope['project']}/export"
+        assert native.http(chapter + "/protected-author-manuscript-v1/versions", token, {}, base=box.origin)[0] == 404
+        assert native.http(chapter + "/protected-author-manuscript-v1/adoptions", token, {}, base=box.origin)[0] == 404
+        assert native.http(chapter + "/generate-draft", token, {}, base=box.origin)[0] == 404
+        assert native.http(export + "?chapterId=" + scope["chapter"] + "&previewVersion=stale",
+                           token, base=box.origin)[0] == 409
+        assert native.http(export + "?chapterId=" + scope["first"], token, base=box.origin)[0] in (404, 409)
         after = restoration.snapshot(box, scope)
         assert before == after and restoration.proof_manifest(restored_proof) == proof
         assert box.sql("""SELECT NOT has_table_privilege('muse_a201_reader','chapters','UPDATE')
@@ -321,10 +332,9 @@ def recover(args, artifacts, scratch, witness):
         print(json.dumps(dict(takeSeconds=round(taken-start, 2), verifySeconds=round(checked-taken, 2),
             restoreSeconds=round(recovered-checked, 2), hostSeconds=round(ready-recovered, 2),
             loginAndExportSeconds=round(clock()-ready, 2), totalSeconds=round(clock()-start, 2))), flush=True)
-        find_differences(witness["facts"], proof)
         for code, path, info in (
             ("N2", scratch / "absent", witness),
-            ("N6", bundle, dict(witness, fence=dict(witness["fence"], sourceWritesStopped=False))),
+            ("N6", bundle, dict(witness, fence=dict(witness["fence"], source=box.name))),
         ):
             try:
                 restoration.read_bundle(path, info, version_probe(), running_container)
@@ -334,9 +344,12 @@ def recover(args, artifacts, scratch, witness):
             else:
                 raise AssertionError(f"{code}: unexpected release")
         assert restoration.snapshot(box, scope) == after
+    database_refusals(scratch / "cluster.tar", witness, proof)
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("A2-01 requires Python assertions to remain enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--ef", type=Path)
@@ -344,6 +357,7 @@ def main():
     parser.add_argument("--recover-only", action="store_true")
     parser.add_argument("--bundle-dir", type=Path)
     parser.add_argument("--witness", type=Path)
+    parser.add_argument("--witness-sha256")
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--openssl", type=Path)
     args = parser.parse_args()
@@ -356,6 +370,10 @@ def main():
             parser.error("provide a bundle directory, independent witness, separate key file and OpenSSL")
         if args.bundle_dir.resolve() in args.key_file.resolve().parents:
             parser.error("store the fixture key outside the backup directory")
+        if args.recover_only and (
+            not args.witness_sha256 or restoration.sha_file(args.witness) != args.witness_sha256.lower()
+        ):
+            parser.error("verify the independently supplied witness SHA-256 before recovery")
     with tempfile.TemporaryDirectory(prefix="muse-a201-") as temp:
         root = Path(temp)
         shutil.copytree(ROOT / "muse-space/src/MuseSpace.Api/bin/Release/net10.0", root / "api",
@@ -365,26 +383,40 @@ def main():
         if args.recover_only:
             recover(args, root, root, json.loads(args.witness.read_text(encoding="utf-8")))
             return
-        with Sandbox("muse-a201-" + secrets.token_hex(5), args.runtime, root) as box:
+        with tempfile.TemporaryDirectory(prefix="muse-a201-source-") as source_temp, Sandbox(
+            "muse-a201-" + secrets.token_hex(5), args.runtime, root
+        ) as box:
+            source = Path(source_temp)
             box.initialize(args.ef)
             profile, proof = fixture.seed(box.sql, PROOF)
-            box.install_proof(proof, root / "proof")
+            box.install_proof(proof, source / "proof")
+            prerequisite = restoration.snapshot(box, profile)
+            prerequisite_files = restoration.proof_manifest(source / "proof")
             box.host(profile)
             selected, _ = product_adoption(box, profile)
             print(f"A2-01 {version_probe()}: adopted B, separate review, body SHA-256 {selected['version']['contentSha256']}",
                   flush=True)
-            browse(box, profile, root, root, args.baseline)
+            browse(box, profile, root, source, args.baseline)
+            after_authoring = restoration.snapshot(box, profile)
+            assert prerequisite["watermark"] == after_authoring["watermark"]
+            assert len(prerequisite["watermark"]["tasks"]) == 1 and prerequisite["watermark"]["queue"] == 0
+            assert prerequisite["chapters"] == after_authoring["chapters"]
+            assert restoration.proof_manifest(source / "proof") == prerequisite_files
+            assert len(after_authoring["versions"]) == 2 and len(after_authoring["reviews"]) == 1
+            assert after_authoring["selection"]["version_id"] == selected["version"]["id"]
+            print("A2-01 protected snapshots: original chapter fields, tasks, traces and proof unchanged; "
+                  "zero new generation, jobs, reservations or consumption; exactly one collaboration choice", flush=True)
             if args.baseline:
                 return
             box.stop_host()
-            witness = restoration.metadata(box, profile, root / "proof", version_probe())
-            cluster = root / "cluster.tar"
+            witness = restoration.metadata(box, profile, source / "proof", version_probe())
+            cluster = source / "cluster.tar"
             box.backup(cluster)
             assert restoration.snapshot(box, profile) == {
                 key: value for key, value in witness["facts"].items() if key != "_proof"
             }
-            raw = root / "source-package.tar"
-            restoration.package(cluster, root / "proof", raw)
+            raw = source / "source-package.tar"
+            restoration.package(cluster, source / "proof", raw)
             args.bundle_dir.mkdir()
             bundle = args.bundle_dir / "payload.tar.enc"
             cipher(args.openssl, args.key_file, raw, bundle)
@@ -392,6 +424,8 @@ def main():
         # The source containers are gone before manifest publication or recovery.
         with args.witness.open("x", encoding="utf-8") as log:
             json.dump(witness, log, ensure_ascii=False, indent=2)
+        print(json.dumps(dict(build=witness["build"], archiveSha256=witness["archiveSha256"],
+                              witnessSha256=restoration.sha_file(args.witness))), flush=True)
         destination = root / "recovery"
         destination.mkdir()
         recover(args, root, destination, witness)

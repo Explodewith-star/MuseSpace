@@ -253,6 +253,9 @@ async function recoverAdoption() {
     </div>
     <template v-if="manuscript.version && !manuscript.saveOnly">
       <p v-if="manuscript.adoption">已采用第 {{ manuscript.version.revision }} 版</p>
+      <p v-if="manuscript.adoption" role="status">
+        {{ manuscript.backupVerified ? '独立副本已验证' : '已保存，保护待确认' }}
+      </p>
       <p v-if="!manuscript.review">等待独立审读</p>
       <template v-else>
         <p>{{ manuscript.review.decision === 'passed' ? '独立审读通过' : '独立审读建议修订' }}</p>

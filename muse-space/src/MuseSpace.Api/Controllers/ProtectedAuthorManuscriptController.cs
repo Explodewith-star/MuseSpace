@@ -31,7 +31,8 @@ public sealed partial class ProtectedAuthorManuscriptController(
 
     public sealed record Manuscript(Guid GrantId, Version? Version, Review? Review, Adoption? Adoption, bool CanAdopt = false,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SaveOnly = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ReviewEnabled = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ReviewEnabled = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupVerified = false);
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private enum FormalAccess { None, Owner, Review, Adoption }
@@ -67,6 +68,7 @@ public sealed partial class ProtectedAuthorManuscriptController(
             return Unauthorized(ApiResponse<T>.Fail("需要已授权的个人账号。"));
         var formalReview = formal is null ? null : ProtectedAuthorAdmission.ReadReview(configuration, formal);
         var formalAdoption = formal is null ? null : ProtectedAuthorAdmission.ReadAdoption(configuration, formal);
+        var recoveryReadOnly = formal is not null && ProtectedAuthorAdmission.RecoveryReadOnly(configuration);
         if (formal is not null && (formal.ProjectId != project || formal.ChapterId != chapter ||
             (reviewerAccess ? formalReview?.ReviewerId != actor : formal.OwnerId != actor) ||
             accessMode == FormalAccess.Adoption && (formalReview is null || formalAdoption is null)))
@@ -74,7 +76,10 @@ public sealed partial class ProtectedAuthorManuscriptController(
 
         try
         {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                recoveryReadOnly ? IsolationLevel.RepeatableRead : IsolationLevel.ReadCommitted, ct);
+            if (recoveryReadOnly)
+                await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
             await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'", ct);
             var owner = actor;
             if (reviewerAccess)
@@ -91,29 +96,34 @@ public sealed partial class ProtectedAuthorManuscriptController(
                     return NotFound(ApiResponse<T>.Fail("未找到获准审读的协作稿。"));
                 owner = projectOwner;
             }
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                SELECT 1 FROM story_projects WHERE "Id"={project} AND "UserId"={owner} FOR UPDATE
-                """, ct);
+            if (!recoveryReadOnly)
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT 1 FROM story_projects WHERE "Id"={project} AND "UserId"={owner} FOR UPDATE
+                    """, ct);
             // The scope lookup under the project lock confirms ownership and the prepared original outline.
             var target = await NativeFirstCaseScope.ReadAsync(db, configuration, owner, project, chapter, ct);
             if (target is null || target.Chapter.Number != 2)
                 return NotFound(ApiResponse<T>.Fail("未找到受保护章节。"));
 
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                SELECT 1 FROM story_outlines WHERE "Id"={target.OutlineId} FOR SHARE
-                """, ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                SELECT 1 FROM chapters WHERE "StoryOutlineId"={target.OutlineId}
-                    AND "StoryProjectId"={project} AND "Number" IN (1,2) ORDER BY "Number" FOR SHARE
-                """, ct);
-            var grant = await ReadGrant(project, chapter, target.OutlineId, owner, transaction, ct);
+            if (!recoveryReadOnly)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT 1 FROM story_outlines WHERE "Id"={target.OutlineId} FOR SHARE
+                    """, ct);
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT 1 FROM chapters WHERE "StoryOutlineId"={target.OutlineId}
+                        AND "StoryProjectId"={project} AND "Number" IN (1,2) ORDER BY "Number" FOR SHARE
+                    """, ct);
+            }
+            var grant = await ReadGrant(project, chapter, target.OutlineId, owner, transaction, recoveryReadOnly, ct);
             if (grant is null ||
                 formal is not null && (formal.OwnerId != owner || formal.OutlineId != target.OutlineId || formal.GrantId != grant.Id ||
                     formal.BasisSha256 != grant.BasisSha256 || formal.ExpiresUtc <= DateTimeOffset.UtcNow) ||
                 await StagedDerivedPublication.ReadRoleSelectionIdAsync(db, owner, project, target.OutlineId,
                     grant.PreviousChapter, ct) != grant.Selection)
                 return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
-            var scope = new Scope(chapter, owner, actor, grant, transaction, ct, formal, formalReview, formalAdoption);
+            var scope = new Scope(chapter, owner, actor, grant, transaction, ct, formal, formalReview, formalAdoption,
+                recoveryReadOnly);
             if (reviewerAccess && (formalReview?.ExpiresUtc <= DateTimeOffset.UtcNow || !await ActiveReviewer(scope, actor)))
                 return Conflict(ApiResponse<T>.Fail("协作稿授权、前稿或修订版本待核。"));
             return await action(scope);
@@ -129,7 +139,8 @@ public sealed partial class ProtectedAuthorManuscriptController(
 
     private sealed record Scope(Guid Chapter, Guid Owner, Guid Actor, Grant Grant,
         IDbContextTransaction Transaction, CancellationToken Ct, ProtectedAuthorAdmission.Grant? Formal,
-        ProtectedAuthorAdmission.ReviewGrant? FormalReview, ProtectedAuthorAdmission.AdoptionGrant? FormalAdoption)
+        ProtectedAuthorAdmission.ReviewGrant? FormalReview, ProtectedAuthorAdmission.AdoptionGrant? FormalAdoption,
+        bool RecoveryReadOnly)
     {
         public bool? ReviewEnabled => Formal is null ? null : FormalReview is not null;
     }
@@ -188,9 +199,9 @@ public sealed partial class ProtectedAuthorManuscriptController(
     }
 
     private async Task<Grant?> ReadGrant(Guid project, Guid chapter, Guid outline, Guid owner,
-        IDbContextTransaction transaction, CancellationToken ct)
+        IDbContextTransaction transaction, bool recoveryReadOnly, CancellationToken ct)
     {
-        await using var command = Command(transaction, """
+        const string grantQuery = """
             SELECT g.id,g.previous_chapter_id,g.previous_selection_id,
                 encode(sha256(convert_to(jsonb_build_array(
                     g.id,g.owner_id,g.project_id,g.outline_id,extract(epoch FROM g.outline_updated_at),
@@ -215,8 +226,9 @@ public sealed partial class ProtectedAuthorManuscriptController(
                         AND s.outline_id=g.outline_id AND s.chapter_id=g.chapter_id
                         AND encode(sha256(convert_to(s.content,'UTF8')),'hex')=permitted.sha
                         AND NOT EXISTS (SELECT 1 FROM ms_continuation_deactivations d WHERE d.source_id=s.id))
-            FOR UPDATE OF g
-            """, ("project", project), ("chapter", chapter), ("outline", outline), ("owner", owner));
+            """;
+        await using var command = Command(transaction, recoveryReadOnly ? grantQuery : grantQuery + "\nFOR UPDATE OF g",
+            ("project", project), ("chapter", chapter), ("outline", outline), ("owner", owner));
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetString(3))

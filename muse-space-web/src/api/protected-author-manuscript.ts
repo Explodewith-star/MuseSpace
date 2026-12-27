@@ -60,6 +60,7 @@ export type AuthorManuscript = {
   canAdopt: boolean
   saveOnly?: boolean
   reviewEnabled?: boolean
+  backupVerified?: boolean
 }
 
 export type SaveAuthorManuscript = {
