@@ -112,6 +112,9 @@ class Sandbox:
     def __exit__(self, *_):
         for name in (self.proxy, self.name):
             subprocess.run(["docker", "stop", "-t", "3", name], capture_output=True, timeout=18)
+            # docker stop may return before --rm releases its named-volume reference.
+            native.wait(lambda: subprocess.run(["docker", "container", "inspect", name],
+                capture_output=True, timeout=8).returncode != 0, 20)
 
     def sql(self, command):
         return docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", DB,
