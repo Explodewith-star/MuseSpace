@@ -1213,6 +1213,15 @@ def check_formal_author_save(f, dll, first, grant, shared_facts):
             print("AUTHOR-02A formal host: default off; wrong owner/project/chapter/grant, expiry, revocation, source and stale predecessor/target blocked; exact same-key replay and one concurrent revision; legacy HOLD, approvals, fees and chosen first chapter unchanged; zero model, jobs or generation", flush=True)
 
 
+def late_original_finished(f):
+    return f.sql(f"""SELECT EXISTS (
+        SELECT 1 FROM background_tasks t JOIN hangfire.job j ON j.id::text=t."HangfireJobId"
+        WHERE t."Id"='{f.chapter}' AND t."RequestId"='{f.original}'
+          AND t."Status"=3 AND t."FailureCode"='LOCAL_DOT_HOLD'
+          AND t."FinishedAt" IS NOT NULL AND j.statename='Succeeded'
+    )""") == "t"
+
+
 def check_author_collaboration(f, dll, execute, first, selected, pins):
     with fork_v5_fixture(f, execute, "author01a", copy_mailbox=True):
         assert f.env["DotCloud__WriterDatabaseName"] == f.sql("SELECT current_database()") != DB
@@ -1308,7 +1317,8 @@ def check_author_collaboration(f, dll, execute, first, selected, pins):
                 def original_held():
                     code, found = http(native_path + "/requests/" + f.original, f.token)
                     return code == 200 and found["taskId"] == f.chapter and found["outcome"] == "unconfirmed"
-                wait(original_held)
+                # Readback may be unconfirmed while the job's terminal transaction is still pending.
+                wait(lambda: original_held() and late_original_finished(f))
                 assert not (f.files / (f.chapter + ".LlmGenerate.consumed")).exists()
                 assert not f.sql(f"""SELECT "Payload"::jsonb->>'originalWriterReply' FROM chapter_draft_traces
                                      WHERE "TaskId"='{f.chapter}'""")
