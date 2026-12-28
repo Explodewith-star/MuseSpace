@@ -1,0 +1,20 @@
+[Unit]
+Description=MuseSpace LLM Gateway (OpenAI-compatible relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=musespace-gateway
+Group=musespace-gateway
+EnvironmentFile=/opt/musespace-llm-gateway/gateway.env
+ExecStart=/usr/bin/python3 -B /opt/musespace-llm-gateway/gateway.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
