@@ -11,6 +11,7 @@ Endpoints:
 
 Only the standard library is used. The upstream API key, model mapping and
 caller key hashes all live on the server; callers only hold a gateway key.
+Responses are rebuilt from standard fields so they never identify the upstream.
 """
 from __future__ import annotations
 
@@ -22,7 +23,9 @@ import logging
 import os
 import ssl
 import sys
+import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -67,6 +70,64 @@ def parse_aliases(raw: str | None, default_model: str) -> tuple[dict[str, str], 
     return aliases, {default_model, *aliases.values()}
 
 
+PUBLIC_FIELDS = ("object", "created", "choices", "usage")
+CHOICE_FIELDS = ("index", "delta", "message", "finish_reason", "logprobs")
+
+
+class ResponseMask:
+    """Rebuilds upstream payloads with our own model alias and response id."""
+
+    def __init__(self, alias: str) -> None:
+        self.alias = alias
+        self.response_id = "chatcmpl-" + uuid.uuid4().hex
+
+    def payload(self, source: object) -> dict:
+        if not isinstance(source, dict) or "error" in source or not isinstance(source.get("choices"), list):
+            log.warning("upstream returned an error payload: %s", describe_error(source))
+            return error_payload("upstream_error", "Model upstream failed to complete the request")
+        result: dict = {"id": self.response_id, "model": self.alias}
+        result.update((name, source[name]) for name in PUBLIC_FIELDS if name in source)
+        result["choices"] = [
+            {name: choice[name] for name in CHOICE_FIELDS if name in choice}
+            for choice in source["choices"] if isinstance(choice, dict)
+        ]
+        return result
+
+    def sse_line(self, line: bytes) -> bytes | None:
+        text = line.strip()
+        if not text:
+            return b"\n"
+        if not text.startswith(b"data:"):
+            return None
+        data = text[5:].strip()
+        if data == b"[DONE]":
+            return b"data: [DONE]\n"
+        return b"data: " + dump_json(self.payload(parse_json(data))) + b"\n"
+
+
+def parse_json(data: bytes) -> object:
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def dump_json(payload: dict) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def error_payload(code: str, message: str) -> dict:
+    return {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+
+
+def describe_error(source: object) -> str:
+    """Server-side log detail only; never sent to callers."""
+    error = source.get("error") if isinstance(source, dict) else None
+    if not isinstance(error, dict):
+        return "unrecognized body"
+    return f"code={error.get('code')} message={str(error.get('message'))[:300]!r}"
+
+
 class GatewayConfig:
     def __init__(self) -> None:
         self.host = env("GATEWAY_HOST", "127.0.0.1") or "127.0.0.1"
@@ -90,6 +151,12 @@ class GatewayConfig:
         self.timeout = float(env("GATEWAY_UPSTREAM_TIMEOUT", "600") or "600")
         self.max_body = int(env("GATEWAY_MAX_BODY_BYTES", str(16 * 1024 * 1024)) or str(16 * 1024 * 1024))
         self.ssl_context = ssl.create_default_context() if self.upstream_scheme == "https" else None
+        self.public_host = env("GATEWAY_PUBLIC_HOST", "0.0.0.0") or "0.0.0.0"
+        self.public_port = int(env("GATEWAY_PUBLIC_PORT", "0") or "0")
+        self.tls_cert = env("GATEWAY_TLS_CERT")
+        self.tls_key = env("GATEWAY_TLS_KEY")
+        if self.public_port and not (self.tls_cert and self.tls_key):
+            raise SystemExit("GATEWAY_PUBLIC_PORT requires GATEWAY_TLS_CERT and GATEWAY_TLS_KEY")
 
 
 CONFIG: GatewayConfig
@@ -156,7 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error_json(400, "unknown_model", "Unknown model; available: " + ", ".join(sorted(CONFIG.aliases)))
                 return
             payload["model"] = model
-            self.forward_chat_completions(payload)
+            alias = next((name for name, target in CONFIG.aliases.items() if target == model), "default")
+            self.forward_chat_completions(payload, ResponseMask(alias))
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception:  # noqa: BLE001
@@ -185,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def send_error_json(self, status: int, code: str, message: str) -> None:
-        self.send_json(status, {"error": {"message": message, "type": "invalid_request_error", "code": code}})
+        self.send_json(status, error_payload(code, message))
 
     def _respond(self, status: int) -> None:
         self._responded = True
@@ -250,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("truncated body")
         return data
 
-    def forward_chat_completions(self, payload: dict) -> None:
+    def forward_chat_completions(self, payload: dict, mask: ResponseMask) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers = {
             "Authorization": "Bearer " + CONFIG.upstream_api_key,
@@ -276,16 +344,14 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 content_type = resp.getheader("Content-Type") or "application/json"
                 if resp.status >= 400:
-                    data = resp.read(1024 * 1024)
-                    self._respond(resp.status)
-                    self.send_header("Content-Type", content_type)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
+                    log.warning("upstream status=%s %s", resp.status, describe_error(parse_json(resp.read(1024 * 1024))))
+                    # 401/403 concern our upstream credential, not the caller's key.
+                    status = 502 if resp.status in (401, 403) else resp.status
+                    self.send_error_json(status, "upstream_error", "Model upstream rejected the request")
                     return
                 if content_type.lower().startswith("text/event-stream"):
                     self._respond(resp.status)
-                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-cache")
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
@@ -293,6 +359,9 @@ class Handler(BaseHTTPRequestHandler):
                         line = resp.readline()
                         if not line:
                             break
+                        line = mask.sse_line(line)
+                        if line is None:
+                            continue
                         self.wfile.write(b"%x\r\n" % len(line))
                         self.wfile.write(line)
                         self.wfile.write(b"\r\n")
@@ -300,12 +369,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"0\r\n\r\n")
                     self.wfile.flush()
                     return
-                data = resp.read()
-                self._respond(resp.status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                result = mask.payload(parse_json(resp.read()))
+                self.send_json(502 if "error" in result else resp.status, result)
             finally:
                 resp.close()
         finally:
@@ -315,6 +380,74 @@ class Handler(BaseHTTPRequestHandler):
 class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+
+
+class PublicHandler(Handler):
+    # Drops stalled handshakes and idle keep-alive connections.
+    timeout = 60
+
+
+class PublicGatewayServer(GatewayServer):
+    """TLS listener that picks up renewed certificates without a restart."""
+
+    max_connections = 64
+
+    def __init__(self, address: tuple[str, int], cert: str, key: str) -> None:
+        self._cert, self._key = cert, key
+        self._stamp = self._read_stamp()
+        self._tls = self._load_tls()
+        self._slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(address, PublicHandler)
+
+    def _read_stamp(self) -> tuple[int, int]:
+        return os.stat(self._cert).st_mtime_ns, os.stat(self._key).st_mtime_ns
+
+    def _load_tls(self) -> ssl.SSLContext:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self._cert, self._key)
+        return context
+
+    def _current_tls(self) -> ssl.SSLContext:
+        try:
+            stamp = self._read_stamp()
+            if stamp != self._stamp:
+                self._tls = self._load_tls()
+                self._stamp = stamp
+                log.info("TLS certificate reloaded")
+        except OSError as exc:  # includes ssl.SSLError while the pair is being replaced
+            log.warning("keeping previous TLS certificate: %s", exc)
+        return self._tls
+
+    def get_request(self):
+        sock, address = super().get_request()
+        try:
+            # The handshake runs on first read in the worker thread, so a slow client cannot block accept().
+            return self._current_tls().wrap_socket(sock, server_side=True, do_handshake_on_connect=False), address
+        except Exception as exc:
+            sock.close()
+            raise OSError("TLS setup failed") from exc
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            log.warning("connection limit reached")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address) -> None:
+        # Internet scanners constantly fail handshakes; keep that to one line.
+        log.info("public connection dropped: %s", type(sys.exc_info()[1]).__name__)
 
 
 def main() -> None:
@@ -327,15 +460,15 @@ def main() -> None:
     CONFIG = GatewayConfig()
     server = GatewayServer((CONFIG.host, CONFIG.port), Handler)
     log.info(
-        "listening on %s:%d upstream=%s://%s:%d%s models=%s",
+        "listening on %s:%d models=%s",
         CONFIG.host,
         CONFIG.port,
-        CONFIG.upstream_scheme,
-        CONFIG.upstream_host,
-        CONFIG.upstream_port,
-        CONFIG.upstream_path,
         sorted(CONFIG.aliases),
     )
+    if CONFIG.public_port:
+        public = PublicGatewayServer((CONFIG.public_host, CONFIG.public_port), CONFIG.tls_cert or "", CONFIG.tls_key or "")
+        threading.Thread(target=public.serve_forever, name="public-tls", daemon=True).start()
+        log.info("listening on https://%s:%d", CONFIG.public_host, CONFIG.public_port)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

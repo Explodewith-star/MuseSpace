@@ -72,10 +72,15 @@ internal static class SseStreamReader
                 if (choices.GetArrayLength() == 1)
                 {
                     var choice = choices[0];
-                    if (stopped || choice.ValueKind != JsonValueKind.Object || !Unique(choice) ||
+                    if (choice.ValueKind != JsonValueKind.Object || !Unique(choice) ||
                         !TryReadCount(choice, "index", out var index) || index != 0 ||
                         !choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object || !Unique(delta) ||
                         delta.TryGetProperty("tool_calls", out _) || delta.TryGetProperty("function_call", out _))
+                    { valid = false; break; }
+                    // Some compatible providers attach an empty choice to the final usage frame.
+                    if (stopped && (delta.EnumerateObject().Any() ||
+                        choice.TryGetProperty("finish_reason", out var repeated) && repeated.ValueKind != JsonValueKind.Null ||
+                        !root.TryGetProperty("usage", out var tail) || tail.ValueKind != JsonValueKind.Object))
                     { valid = false; break; }
                     if (delta.TryGetProperty("content", out var content) && content.ValueKind != JsonValueKind.Null)
                     {

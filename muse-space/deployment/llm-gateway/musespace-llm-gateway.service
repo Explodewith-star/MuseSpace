@@ -11,6 +11,7 @@ EnvironmentFile=/opt/musespace-llm-gateway/gateway.env
 ExecStart=/usr/bin/python3 -B /opt/musespace-llm-gateway/gateway.py
 Restart=always
 RestartSec=2
+MemoryMax=384M
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

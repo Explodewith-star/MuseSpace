@@ -37,8 +37,16 @@ fi
 sudo chown root:musespace-gateway "$DEST"
 sudo chmod 0750 "$DEST"
 
+# Give the public HTTPS listener a readable copy of the server certificate, now and after renewals.
+if sudo test -d /etc/letsencrypt/live/musespace-ip; then
+  sudo install -d -o root -g root -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  sudo install -o root -g root -m 0755 "$SRC/certbot-deploy-hook.sh" /etc/letsencrypt/renewal-hooks/deploy/musespace-llm-gateway.sh
+  sudo /etc/letsencrypt/renewal-hooks/deploy/musespace-llm-gateway.sh
+fi
+
 sudo install -o root -g root -m 0644 "$SRC/musespace-llm-gateway.service" /etc/systemd/system/musespace-llm-gateway.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now "$SERVICE"
+sudo systemctl enable "$SERVICE"
+sudo systemctl restart "$SERVICE"
 sleep 1
 sudo systemctl --no-pager --full status "$SERVICE" | head -20

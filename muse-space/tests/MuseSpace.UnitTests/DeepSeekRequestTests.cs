@@ -94,17 +94,25 @@ public class DeepSeekRequestTests
     [InlineData("no-done", false, true)]
     [InlineData("length", false, true)]
     [InlineData("complete", true, true)]
+    [InlineData("usage-with-empty-choice", true, true)]
+    [InlineData("usage-with-late-prose", false, false)]
     public async Task ChapterWriterKeepsUsageAndRequiresCompleteBoundStream(string scenario, bool hasProse, bool hasUsage)
     {
         var chunkId = scenario == "wrong-response" ? "other" : "fixture";
         var reason = scenario == "length" ? "length" : "stop";
         var content = scenario == "empty" ? " " : "正文";
+        var usageChoices = scenario switch
+        {
+            "usage-with-empty-choice" => "[{\"index\":0,\"delta\":{}}]",
+            "usage-with-late-prose" => "[{\"index\":0,\"delta\":{\"content\":\"迟到\"}}]",
+            _ => "[]"
+        };
         var frames = $"data: {{\"id\":\"fixture\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{content}\"}},\"finish_reason\":null}}]}}\n\n";
         if (scenario != "truncated")
         {
             frames += $"data: {{\"id\":\"{chunkId}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n";
             if (scenario != "no-usage")
-                frames += "data: {\"id\":\"fixture\",\"choices\":[],\"usage\":{\"prompt_tokens\":48,\"completion_tokens\":22}}\n\n";
+                frames += $"data: {{\"id\":\"fixture\",\"choices\":{usageChoices},\"usage\":{{\"prompt_tokens\":48,\"completion_tokens\":22}}}}\n\n";
             if (scenario != "no-done") frames += "data: [DONE]\n\n";
         }
         var handler = new Capture(frames);
