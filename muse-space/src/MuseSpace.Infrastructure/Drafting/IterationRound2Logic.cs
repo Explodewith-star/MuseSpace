@@ -48,7 +48,9 @@ public static class IterationRound2Logic
             .OrderBy(x => x.Item2[0].ValidFromChapter).ToList();
 
     // ── ② 事件因果断链预警 ─────────────────────────────────────
-    public sealed record CausalityWarning(Guid EventId, int ChapterNumber, string EventText, string Reason);
+    /// <summary>Level: structural=悬空/倒置等结构错误；unregistered=存量事件尚未登记起因（降噪分组展示）。</summary>
+    public sealed record CausalityWarning(Guid EventId, int ChapterNumber, string EventText, string Reason,
+        string Level = "structural");
 
     public static List<CausalityWarning> CausalityWarnings(
         IReadOnlyList<ChapterEvent> events, IReadOnlyDictionary<Guid, int> chapterNumberById)
@@ -69,7 +71,8 @@ public static class IterationRound2Logic
                      && (e.Importance == "High" || e.IsIrreversible))
             {
                 warnings.Add(new(e.Id, num, e.EventText,
-                    e.IsIrreversible ? "不可逆事件未登记起因" : "高重要度事件未登记起因"));
+                    e.IsIrreversible ? "不可逆事件未登记起因" : "高重要度事件未登记起因",
+                    "unregistered"));
             }
         }
         return warnings.OrderBy(w => w.ChapterNumber).ToList();
