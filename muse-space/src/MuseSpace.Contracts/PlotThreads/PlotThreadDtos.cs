@@ -20,6 +20,8 @@ public sealed class PlotThreadResponse
     /// <summary>ThisOutline / Chain / Project</summary>
     public string Visibility { get; set; } = "Chain";
     public Guid? ResolvedInOutlineId { get; set; }
+    public int? PlantedChapterNumber { get; set; }
+    public string? PayoffEvidence { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
@@ -46,5 +48,7 @@ public sealed class UpsertPlotThreadRequest
     public Guid? OutlineId { get; set; }
     /// <summary>归属故事链 ID。新建时可省略，后端从大纲推断。</summary>
     public Guid? ChainId { get; set; }
+    public int? PlantedChapterNumber { get; set; }
+    public string? PayoffEvidence { get; set; }
 }
 

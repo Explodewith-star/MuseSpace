@@ -48,11 +48,11 @@ public sealed class ChapterDraftRecoveryService(
             else if (task.Status == BackgroundTaskStatus.Pending)
             {
                 var code = task.HangfireJobId is null ? "ENQUEUE_INTERRUPTED" : "QUEUE_TIMEOUT";
-                await tasks.FinishAsync(task, task.Status, code, "生成任务等待启动超时，请重试。", ct);
+                await tasks.FinishAsync(task, task.Status, code, "任务未开始执行。请查看原任务的排队结果。", ct);
             }
             else
             {
-                await tasks.FinishAsync(task, task.Status, "INTERRUPTED", "执行服务中断或未能写入结果，请重试。", ct,
+                await tasks.FinishAsync(task, task.Status, ChapterDraftTracker.ExpiredReceipt, ChapterDraftTracker.UnconfirmedReceiptMessage, ct,
                     traceWarning: TraceInterrupted);
             }
             await PublishAsync(tasks, notifications, task, ct);

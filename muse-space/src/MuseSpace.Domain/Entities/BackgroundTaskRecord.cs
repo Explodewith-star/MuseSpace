@@ -23,6 +23,17 @@ public class BackgroundTaskRecord
     public string? PostProcessingWarning { get; set; }
     public string? TraceWarning { get; set; }
     public bool PostProcessingPending { get; set; }
+    /// <summary>作者已放弃此失败任务：记录保留，但不再拦截本章新生成。</summary>
+    public bool AbandonedByAuthor { get; set; }
+    /// <summary>恢复状态机当前状态（GenerationTaskState 名），null=旧任务按 Status 推导。</summary>
+    public string? RecoveryState { get; set; }
+    /// <summary>幂等键：章节+尝试序号+输入指纹，唯一索引防重复点击双写。</summary>
+    public string? IdempotencyKey { get; set; }
+    public int AttemptNumber { get; set; } = 1;
+    /// <summary>乐观锁版本号，四操作转移时校验并递增。</summary>
+    public int RecoveryRowVersion { get; set; }
+    /// <summary>审计 trace JSON 数组：操作者/时间/操作/前后状态。</summary>
+    public string? RecoveryTraceJson { get; set; }
     public BackgroundTaskType TaskType { get; set; }
     public BackgroundTaskStatus Status { get; set; } = BackgroundTaskStatus.Pending;
 

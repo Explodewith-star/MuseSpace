@@ -14,6 +14,7 @@ public sealed class DraftPipelineContext
     public Guid ChapterId { get; init; }
     public Guid OutlineId { get; init; }
     public Guid? TaskId { get; init; }
+    public Guid? RequestId { get; init; }
     public uint? ExpectedChapterVersion { get; init; }
     public Func<string, CancellationToken, Task>? ReportStageAsync { get; init; }
     public string? FailureCode { get; set; }
@@ -61,6 +62,7 @@ public sealed class DraftPipelineContext
 
     /// <summary>渲染后的 User Prompt（由 PromptCompileStep 设置）</summary>
     public string? RenderedUserPrompt { get; set; }
+    public string? RecoveryWriterInstruction { get; init; }
 
     // Source steps populate only the portions supported by earlier prose or the current plan.
     public Dictionary<string, string> OriginalEvidence { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -73,6 +75,23 @@ public sealed class DraftPipelineContext
 
     /// <summary>Never forward this material or model-generated explanations to a scoped repair.</summary>
     public string? ReviewContext { get; set; }
+
+    /// <summary>锁定规则（标题+硬违规短语），供评审确定性 rule_compliance 维度。</summary>
+    public List<(string Title, string? ForbiddenPhrases)> LockedRules { get; } = [];
+    /// <summary>锁定/硬规则（标题/描述/边界），供评审规则预埋校验（显形前物象埋点）。</summary>
+    public List<(string Title, string? Description, string? Boundary)> RuleAnchors { get; } = [];
+    /// <summary>本章出场人物状态（姓名/伤势/体温），供评审状态矛盾检测。</summary>
+    public List<(string Name, string? InjuryState, string? BodyTemperature)> ParticipantStates { get; } = [];
+    /// <summary>生产提示（伏笔应回收/逾期等建议级信息，进评审 ProgramChecks 不阻断）。</summary>
+    public List<string> ProductionNotes { get; } = [];
+    /// <summary>前章定稿（章号+正文），供评审跨章复用/标志动作统计。</summary>
+    public List<(int Number, string Text)> PriorFinals { get; } = [];
+    /// <summary>本大纲人物名（复用检测白名单，人名不误报）。</summary>
+    public List<string> CharacterNames { get; } = [];
+    /// <summary>登记了标志动作的人物（姓名+逗号分隔短语），供评审超频提示。</summary>
+    public List<(string Name, string SignatureActions)> SignatureOwners { get; } = [];
+    /// <summary>身份表行（姓名/身份类型/生死），供评审身份硬冲突阻断检测。</summary>
+    public List<(string Name, string? IdentityType, string? LifeStatus)> IdentityRows { get; } = [];
 
     public int WriterInputTokens { get; set; }
     public int WriterOutputTokens { get; set; }

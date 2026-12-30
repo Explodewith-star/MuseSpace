@@ -101,7 +101,7 @@ public sealed class ApprovedSelectedChapterTwo
                 && o.SourceRangeStart == null && o.SourceRangeEnd == null &&
                 (o.BranchTopic == null || o.BranchTopic == "") && (o.ContinuationAnchor == null || o.ContinuationAnchor == ""), ct)
             || !await db.Chapters.AsNoTracking().AnyAsync(c => c.Id == ChapterId && c.StoryProjectId == ProjectId
-                && c.StoryOutlineId == OutlineId && c.Number == 2 && c.Version == ChapterVersion, ct))
+                && c.StoryOutlineId == OutlineId && c.Number == 2 && c.Version == ChapterVersion && c.IdentityPolicyJson == null && !c.IdentityPolicyStale, ct))
             return null;
 
         var sourceTask = await tasks.FindAsync(ProjectId, _selection.SourceChapterId, _selection.SourceTaskId, ct);

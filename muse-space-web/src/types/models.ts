@@ -2,6 +2,8 @@
 
 // ---------- StoryProject ----------
 export interface StoryProjectResponse {
+  /** Explicit server-owned formal Native first-case project. */
+  firstCaseNativeDraft?: boolean
   id: string
   userId?: string | null
   name: string
@@ -23,9 +25,56 @@ export interface CreateStoryProjectRequest {
 }
 
 // ---------- Chapter ----------
+export interface ChapterIdentityCharacter {
+  name: string
+  aliases: string[]
+  forbiddenNames: string[]
+  required: boolean
+}
+
+export interface ChapterIdentityRoleAction {
+  id: string
+  actorId: string
+  description: string
+  required: boolean
+}
+
+interface ChapterIdentityPolicyCommon {
+  requiredActions: string[]
+  deferredOrOptionalActions: string[]
+}
+
+export type ChapterIdentityPolicy = ChapterIdentityPolicyCommon & (
+  | { version: 1; characters: (ChapterIdentityCharacter & { id?: never })[]; roleActions?: never }
+  | { version: 2; characters: (ChapterIdentityCharacter & { id: string })[]; roleActions: ChapterIdentityRoleAction[] }
+)
+
 export interface ChapterResponse {
+  /** Server-owned discriminator for the explicit first-case Native lane. */
+  firstCaseNativeDraft?: boolean
+  /** Explicit server-owned native role/summary-evidence protocol capability; not a writer approval. */
+  firstCaseNativeRoleEvidence?: boolean
   lastDraftTaskId?: string
   draftTextHash?: string
+  privateSingleSubmit?: boolean
+  privateRecoveryParentTaskId?: string
+  privateRecoveryChapterVersion?: number
+  managedPublication?: boolean
+  managedPublicationCanAdopt?: boolean
+  managedPublicationState?: "pending" | "ready" | "held" | "published" | "savedUnpublished"
+  protectedDraftWithheld?: boolean
+  adoptionVersion?: number
+  identityPolicy?: ChapterIdentityPolicy | null
+  identityPolicySha256?: string | null
+  identityPolicyStale?: boolean
+  /** Server-scoped, default-off author configuration allowance for the isolated role-ID prototype. */
+  rolePrototypeConfigurable?: boolean
+  /** Explicit default-off scope for the role-ID adoption/continuation extension. */
+  roleContinuationEnabled?: boolean
+  roleContinuationCanPlaceNext?: boolean
+  roleSelectionId?: string | null
+  /** Authoritative successor belonging to the current selected predecessor (not an arbitrary number match). */
+  roleContinuationNextChapterId?: string | null
   id: string
   storyProjectId: string
   storyOutlineId: string
@@ -50,6 +99,10 @@ export interface ChapterResponse {
   keyCharacterIds: string[]
   keyCharacterNames?: Record<string, string>
   mustIncludePoints: string[]
+  planEventTags?: string | null
+  eventMechanism?: string | null
+  targetWordCountMin?: number | null
+  targetWordCountMax?: number | null
   sourceSuggestionId?: string
 }
 
@@ -63,10 +116,16 @@ export interface CreateChapterRequest {
   emotionCurve?: string
   keyCharacterIds?: string[]
   mustIncludePoints?: string[]
+  planEventTags?: string
+  eventMechanism?: string
+  targetWordCountMin?: number
+  targetWordCountMax?: number
   allowedRevealLevel?: number
 }
 
 export interface UpdateChapterRequest {
+  identityPolicy?: ChapterIdentityPolicy | null
+  identityPolicyExpectedChapterVersion?: number
   title?: string
   summary?: string
   goal?: string
@@ -78,6 +137,10 @@ export interface UpdateChapterRequest {
   emotionCurve?: string
   keyCharacterIds?: string[]
   mustIncludePoints?: string[]
+  planEventTags?: string
+  eventMechanism?: string
+  targetWordCountMin?: number
+  targetWordCountMax?: number
 }
 
 // ---------- Character ----------
@@ -98,6 +161,19 @@ export interface CharacterResponse {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   currentState?: string
   tags?: string
 }
@@ -110,6 +186,19 @@ export interface CreateCharacterRequest {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   publicSecrets?: string
   privateSecrets?: string
   currentState?: string
@@ -124,6 +213,19 @@ export interface UpdateCharacterRequest {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   publicSecrets?: string
   privateSecrets?: string
   currentState?: string
@@ -152,6 +254,12 @@ export interface WorldRuleResponse {
   category?: string
   priority: number
   isHardConstraint: boolean
+  writerVisible: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 export interface CreateWorldRuleRequest {
@@ -160,6 +268,12 @@ export interface CreateWorldRuleRequest {
   category?: string
   priority?: number
   isHardConstraint?: boolean
+  writerVisible?: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 export interface UpdateWorldRuleRequest {
@@ -168,6 +282,12 @@ export interface UpdateWorldRuleRequest {
   category?: string
   priority?: number
   isHardConstraint?: boolean
+  writerVisible?: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 // ---------- StyleProfile ----------
@@ -224,7 +344,7 @@ export interface ChatResponse {
 }
 
 // ---------- LLM Provider ----------
-export type LlmProviderType = 'OpenRouter' | 'DeepSeek' | 'Venice'
+export type LlmProviderType = 'OpenRouter' | 'DeepSeek' | 'Venice' | 'DotCloud'
 
 export interface LlmModelOption {
   id: string
@@ -377,10 +497,20 @@ export interface StoryOutlineResponse {
   divergencePolicy: DivergencePolicy
   targetChapterCount?: number | null
   outlineSummary?: string | null
+  writerVisible?: boolean
   isDefault: boolean
   createdAt: string
   updatedAt: string
   chapterCount: number
+  volumes?: OutlineVolumeDto[]
+}
+
+export interface OutlineVolumeDto {
+  number: number
+  title: string
+  theme: string
+  chapterStart?: number | null
+  chapterEnd?: number | null
 }
 
 export interface CreateStoryOutlineRequest {
@@ -396,6 +526,7 @@ export interface CreateStoryOutlineRequest {
   divergencePolicy?: DivergencePolicy
   targetChapterCount?: number
   outlineSummary?: string
+  writerVisible?: boolean
 }
 
 // ---------- OutlineChain ----------
@@ -425,6 +556,7 @@ export interface UpdateStoryOutlineRequest {
   divergencePolicy?: DivergencePolicy
   targetChapterCount?: number
   outlineSummary?: string
+  writerVisible?: boolean
 }
 
 export interface ImportFromPoolRequest {

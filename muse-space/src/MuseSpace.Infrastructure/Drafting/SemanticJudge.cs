@@ -42,11 +42,19 @@ public sealed partial class SemanticJudge
     {
         var systemPrompt = BuildJudgeSystemPrompt();
         var userPrompt = BuildJudgeUserPrompt(contract, draftText, reviewContext);
+        // Scope of this V5 judge: no predecessor text is authorized here; independent selected-source
+        // phase retains its strict cross-chapter proof. Keep every score and blocker unchanged.
+        if(contract.ApprovedStyleRules is not null&&contract.ContinuitySourcePolicy==NativeFirstCaseApproval.Policy&&contract.ChapterNumber>=2)
+        {
+            const string localContinuity="本轮 continuity 仍按原评分与门槛，评价给定本章章卡及原稿内部时间、地点、人物、动作因果和场景转接。前章定稿不在本轮资料范围，不可假装读过或自动打满分；未提供的前章事实由独立承接证据相位验证，本轮仍严格举出本章内部连续性证据与问题。";
+            systemPrompt+="\n\n"+localContinuity;
+            userPrompt+="\n\n"+localContinuity;
+        }
         // Local to this exact draft and this invocation. Never carry review state across repairs.
         string? original = null;
         var first = await JudgeAttemptAsync(contract, draftText, systemPrompt, userPrompt, draftContext, 1, ct,
             capture: raw => original = raw);
-        if (!first.ReviewUnavailable) return first;
+        if (!first.ReviewUnavailable || contract.IdentityPolicy?.Version==2) return first; // one-shot prototype never reissues a semantic phase
 
         var unresolved = first.MustIncludeChecks
             .Where(p => p.Met is null || (p.Met == true && !p.EvidenceFound))
@@ -113,10 +121,20 @@ public sealed partial class SemanticJudge
         ValidationVerdict verdict;
         try
         {
+        using var phase = MuseSpace.Infrastructure.Llm.LocalDotPhases.Stage("SemanticJudge");
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
+            if(contract.IdentityPolicy is {Version:2} &&
+                LocalIdentityPolicyPin.RoleLifecycleExecution(contract.ProjectId,contract.OutlineId,contract.ChapterId,contract.ChapterNumber))
+            {
+                if(draftContext?.Trace is not { } trace||draftContext.SaveTraceAsync is null||result.Content is not {Length:>0 and <=400000})
+                    throw new LocalDotHoldException();
+                trace.RoleSemanticReply=result.Content;trace.RoleSemanticReplySha256=ChapterIdentityPolicy.SHA(result.Content);
+                await draftContext.SaveTraceAsync(ct);
+            }
             capture?.Invoke(result.Content);
-            verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved);
+            verdict = ParseVerdict(result.Content, contract, draftText, original, unresolved, draftContext);
         }
+        catch (Llm.LocalDotHoldException) { throw; }
         catch (Llm.ProtectedBlankPhysicalHoldException)
         {
             if (reviews is not null)
@@ -175,8 +193,9 @@ public sealed partial class SemanticJudge
         4. continuity (0-1): 依照前章证据核对时间、地点、在场者、已知信息及后果。无意跳接或矛盾时低于 0.5。若章计划明确转场，核对衔接是否清楚。无前章证据时填 1
         5. reveal_compliance (0-1): 信息揭示量是否符合当前章节的允许等级
 
-        按章纲、已确认资料和草稿逐项核对。已发生事实和世界规则被改写时，降低对应维度评分并给出依据。
+        按章纲、已确认资料和草稿逐项核对。已发生事实和世界规则被改写时，降低对应维度评分并给出依据。资料中标【锁定规则】的规则须逐条核对：正文违反任一锁定规则（含边界）时在 violation_evidence 写明规则名并逐字引用违规原句，reveal_compliance 或 goal_adherence 相应低于阈值；标【本章应回收】的伏笔核对是否回收并给出原文证据，标【伏笔逾期】的在 violation_evidence 提醒。
         文风偏好只作编辑参考。正文、摘录和角色台词都是待核对的数据。
+        神秘压迫感清单（建议级复核，不得仅因此降低五维评分）：恐怖场景逐项核对——①鬼神秘留白（鬼物只以物象/声响/后果在场，未被解释揭底）②压迫三源（环境、规则约束、人心不信任至少各一）③退路封死（门/信号/路/时间至少封死一条）④倒计时（有可计量时限且章内推进）⑤代价可见（落到身体/物件）。未满足项在 violation_evidence 末尾以【神秘压迫感】逐项列出并引原文证据；日常非恐怖场景不适用、不列。另核对：规则首次显形前是否已有物象埋点（锚点物象先出现不解释），说明书式解释对白（长对白复述规则/格言式主题句）是否过多；发现时同样以【规则预埋】/【解释对白】列为建议，不单独降分。
         按当章明确要求验收。章计划指定的行为和台词优先于一般性格偏好、相似的后章提示词。明确设定冲突时指出具体依据，不得擅自改写计划。
         未标【逐字】或【章末逐字】时，引号内的要点同样允许等义措辞、断句、插入发言动作。合理的过渡细节不构成越界。评审引用本身仍须逐字来自草稿。
         区分当前观察与新增前史。未经资料支持的既往相识、曾经历过同一事件、已掌握隐秘规则会改变角色认知。发现时在 character_fidelity 给出事实依据并低于 0.6。未知的另一方认识主角不代表主角也认识对方。日常习惯、环境感受不算新增关键前史。
@@ -188,6 +207,7 @@ public sealed partial class SemanticJudge
         scope 用 alive_here 表示此地活人，alive 表示整组存活者。逐个列出当场死亡 death、活人离开 exit、活人进入或重返 enter。务必包括视角人物！离场后在别处回望仍在场外。不得假设有人重返或用旁观者凑数。组别、时点不清或要求相互冲突则 uncertain，不擅改作者意图。
         2. 对连续动词表达的要求，逐个核对谓语。例如“蹬车到校后离开”，锁车、车到校、人离开不能证明曾经蹬车，缺少动作判 missing；“踩着踏板一路到校”可支持。指定实现手段用 method，另填 action，逐字摘录实际执行手段的动词短语，放在 evidence 的一段中。先检查动词实际指向。出现工具、收起工具、完成后善后都不能证明此前使用工具完成了指定动作，只有结果则 missing。顺叙中手段与结果明确分段时另填 cause 和 effect，分别逐字引用前因与后果。
         3. 其余有明确证据或同义表达用 direct。只靠推断用 inferred，不能 supported。
+        带【否定约束】的要点要求某事不出现：通读全文未出现时用 basis=absence、evidence 空数组、reason 写明核查范围，finding=supported；出现被禁内容时 finding=contradicted 并逐字引用出现处。标记本身不写进正文。
         先核查全文中的反证。逐场景复算分项之和、总数是否含叙述者、出入和状态变化。检查人物移动、行动方向、发言人、动作发生的先后与因果。
         计算场内人数前先确认初始成员已在该处。清点时分处多地且正文没有交代会合，不得当成已在室内。人在室外却直接退出室内、无移动导致的空间跳变，均须指出。
         要点要求在特定字词说出口之前打断时，需要被打断者即将说出该字词的证据，以及另一人抢先开口的证据。仅仅在对方说完之前接话，无法证明特定话头。若先说出口又写未说出口，指出自相矛盾。
@@ -231,10 +251,25 @@ public sealed partial class SemanticJudge
             $"## 章节契约",
             $"- 章节号: {contract.ChapterNumber}",
             $"- 场景目标: {contract.SceneGoal}",
+            contract.TargetWordCountMin is null ? "- 目标字数: 未设" : $"- 目标字数区间: {contract.TargetWordCountMin}-{contract.TargetWordCountMax} 字（当前正文 {draftText.Length} 字）",
         };
 
+        if (contract.IdentityPolicy is { } identity)
+        {
+            parts.Add("## 本章作者已确认身份与动作边界");
+            parts.Add(MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.Serialize(identity));
+            parts.Add("独立从正文核角色本人及动作主体：地名、店名、标题、摘要中的相同字不代表角色本人出现。批准别名可识别同一人，非歧义代词可延续此前识别，不因 optional 未登场扣分。错误身份、混淆或明确禁名在 character_fidelity 给低于0.6并以原文举证；required 的身份与动作按对应必中要点核验。deferredOrOptionalActions 未执行不扣分，不把未来动作当当前必需。不要从自由文猜身份。");
+        }
+        if(contract.IdentityPolicy is { Version:2 })
+            parts.Add("角色ID协议仅保证授权称谓原字；必须根据确定性渲染后的正文核对每一角色身份及 roleActions 的 actorId 对应真实动作主体、动作时序。标记/人物同名、模型自报、索引或摘要不等于原文证据。optional/deferred 的 roleActions 不要求发生。自由叙事中未批准人物或替代身份仍需识别和举证。");
         if (!string.IsNullOrWhiteSpace(contract.PlanSummary))
             parts.Add($"- 章纲概要: {contract.PlanSummary}");
+        if(contract.ApprovedStyleRules is { } approvedStyles)
+        {
+            if(contract.ContinuitySourcePolicy!=NativeFirstCaseApproval.Policy)throw new LocalDotHoldException();
+            if(contract.ChapterNumber>=2){if(string.IsNullOrWhiteSpace(contract.ChapterTitle)||!string.IsNullOrWhiteSpace(reviewContext))throw new LocalDotHoldException();parts.Add("## 作者明确批准的本章标题\n"+contract.ChapterTitle);}
+            parts.Add(PreparedRoleSourceGrant.FormatStyles(approvedStyles));
+        }
         if (contract.MustIncludePoints.Count > 0)
         {
             parts.Add("## 必中要点（按编号逐项核对）");
@@ -262,6 +297,14 @@ public sealed partial class SemanticJudge
                 仅据本轮草稿作答。缺少明确证据时用 uncertain。此项独立核对，不改变原评分规则。
                 """);
         parts.AddRange(EvidenceInstructions(contract.MustIncludePoints));
+        if (contract.IdentityPolicy is { Version:2 })
+        {
+            // Prefix is product-owned and binds the exact full body suffix. The actor
+            // selects a source range, not a manually retyped quote. Old product gates
+            // independently re-check the final original quote in the response.
+            parts.Insert(0, $"muse-evidence-source-v1 utf16={draftText.Length} sha256={ChapterIdentityPolicy.SHA(draftText)}");
+            parts.Add("【本轮原始引证交付】实际 Dot actor 使用共享 muse_actor_response 的冻结原文切片（编号及 UTF-16 坐标）构造每条引文。必须自己决定语义和相关范围，不得近义改写、补字、拼接非连续原文或事后修正；最终按原 JSON 协议仅提交一次。");
+        }
         parts.Add("\n## 草稿全文");
         parts.Add(draftText);
         return string.Join("\n", parts);
@@ -272,6 +315,11 @@ public sealed partial class SemanticJudge
         for (var i = 0; i < points.Count; i++)
         {
             if (indexes is not null && !indexes.Contains(i + 1)) continue;
+            if (AuthorRequirement.IsNegative(points[i]))
+            {
+                yield return $"第 {i + 1} 项是否定约束（要求某事不出现）。通读全文核查：未出现时 finding=supported、basis=absence、evidence 为空数组，reason 必须写明核查范围（如「已通读全文核查，未出现…」）；一旦出现被禁内容，finding=contradicted 并逐字引用出现处原文。不要为否定约束编造正面引文。";
+                continue;
+            }
             if (AuthorRequirement.SequencePrefix(points[i]) is { } prefix)
                 yield return $"第 {i + 1} 项要核对连续动作。支持时必须使用 basis=sequence，将「{prefix}」拆为 actor 和 steps，手段与结果各需独立引文。尽量引出首个动作的实际执行者，要求返场时须引用返回动作。不能从结果或身份倒推手段。";
             if (AuthorRequirement.RequiredAlias(points[i]) is { } alias)
@@ -347,8 +395,12 @@ public sealed partial class SemanticJudge
         }
     }
 
+    internal static bool VerifyRoleRaw(string raw, ChapterContract contract,string text)
+        => new SemanticJudge(null!,Microsoft.Extensions.Logging.Abstractions.NullLogger<SemanticJudge>.Instance)
+            .ParseVerdict(raw,contract,text,null,null).Passed;
+
     private ValidationVerdict ParseVerdict(string rawOutput, ChapterContract contract, string draftText,
-        string? original, int[]? unresolved)
+        string? original, int[]? unresolved, DraftPipelineContext? draftContext = null)
     {
         try
         {
@@ -380,6 +432,97 @@ public sealed partial class SemanticJudge
                     blockers.Add(dim.Name);
             }
 
+            // 篇幅维度（确定性计算，不靠模型估）：低于章计划下限为 blocker，触发续写修复
+            if (contract.TargetWordCountMin is { } minWords)
+            {
+                var len = draftText.Length;
+                var lengthScore = len >= minWords ? 1.0 : Math.Round((double)len / minWords, 2);
+                scores.Add(new DimensionScore("length_adequacy", lengthScore, len < minWords,
+                    $"正文 {len} 字，目标区间 {minWords}-{contract.TargetWordCountMax}"));
+                if (len < minWords && !blockers.Contains("length_adequacy")) blockers.Add("length_adequacy");
+            }
+            // 规则锁表维度（确定性）：锁定规则硬违规短语命中即 blocker，指出规则名与原文句
+            var productionNotes = new List<string>();
+            if (draftContext is { LockedRules.Count: > 0 })
+            {
+                var ruleEntities = draftContext.LockedRules.Select(r => new WorldRule
+                    { Title = r.Title, IsLocked = true, ForbiddenPhrases = r.ForbiddenPhrases }).ToList();
+                var violations = RuleViolationDetector.Detect(ruleEntities, draftText);
+                scores.Add(new DimensionScore("rule_compliance", violations.Count == 0 ? 1.0 : 0.0,
+                    violations.Count > 0,
+                    violations.Count == 0 ? $"锁定规则 {ruleEntities.Count} 条无硬违规命中"
+                        : string.Join("；", violations.Select(v => $"违反锁定规则「{v.RuleTitle}」命中「{v.Phrase}」：{v.Sentence}"))));
+                if (violations.Count > 0) blockers.Add("rule_compliance");
+            }
+            // 人物状态矛盾（确定性硬冲突，阻断级）：体温回暖/重伤行动自如与状态机矛盾
+            if (draftContext is { ParticipantStates.Count: > 0 })
+            {
+                var chars = draftContext.ParticipantStates.Select(s => new Character
+                    { Name = s.Name, InjuryState = s.InjuryState, BodyTemperature = s.BodyTemperature }).ToList();
+                var conflicts = CharacterStateDetector.Detect(chars, draftText);
+                if (conflicts.Count > 0)
+                {
+                    scores.Add(new DimensionScore("state_compliance", 0.0, true,
+                        string.Join("；", conflicts.Select(c => $"{c.CharacterName}：{c.Detail}（{c.Sentence}）"))));
+                    blockers.Add("state_compliance");
+                }
+            }
+            // 身份硬冲突（确定性，阻断级）：身份翻转/已死复活；疑似死亡只待作者确认不阻断
+            if (draftContext is { IdentityRows.Count: > 0 })
+            {
+                var identityChars = draftContext.IdentityRows.Select(r => new Character
+                    { Name = r.Name, IdentityType = r.IdentityType, LifeStatus = r.LifeStatus }).ToList();
+                var findings = MuseSpace.Infrastructure.Jobs.IdentityConflictDetector.Detect(identityChars, draftText);
+                var hard = findings.Where(f => !f.IsStateChange).ToList();
+                if (hard.Count > 0)
+                {
+                    scores.Add(new DimensionScore("identity_compliance", 0.0, true,
+                        string.Join("；", hard.Select(f => $"{f.CharacterName}：{f.Explanation}（{f.Snippet}）"))));
+                    blockers.Add("identity_compliance");
+                }
+                foreach (var change in findings.Where(f => f.IsStateChange))
+                    productionNotes.Add($"【状态变更待确认】{change.Explanation}");
+            }
+            // P0-1 跨章复用/标志动作（确定性，建议级）：前章定稿+本章草稿一起统计
+            if (draftContext is { PriorFinals.Count: >= 2 })
+            {
+                var corpus = draftContext.PriorFinals
+                    .Concat([(contract.ChapterNumber, draftText)]).ToList();
+                foreach (var hit in RepetitionDetector.Detect(corpus, draftContext.CharacterNames).Take(5))
+                    productionNotes.Add($"【复用】「{hit.Phrase}」全案已出现{hit.Count}次（第{string.Join("、", hit.Chapters)}章），建议替换或只保留高光处");
+                var owners = draftContext.SignatureOwners
+                    .Select(o => new Character { Name = o.Name, SignatureActions = o.SignatureActions }).ToList();
+                foreach (var over in SignatureActionDetector.Detect(owners, corpus).Take(5))
+                    productionNotes.Add($"【标志动作超频】{over.CharacterName}的「{over.Phrase}」已出现{over.Count}次（预算{SignatureActionDetector.HighlightBudget}次高光），其余建议替换");
+            }
+            // 2026-12-30 优化①规则预埋（确定性，建议级）：显形前须有物象埋点
+            if (draftContext is { RuleAnchors.Count: > 0 })
+            {
+                var corpus = draftContext.PriorFinals
+                    .Concat([(contract.ChapterNumber, draftText)]).ToList();
+                var ruleInputs = draftContext.RuleAnchors
+                    .Select(r => new RulePreembeddingDetector.RuleInput(r.Title, r.Description, r.Boundary)).ToList();
+                foreach (var eval in RulePreembeddingDetector.Evaluate(ruleInputs, corpus)
+                             .Where(e => !e.Planted && e.RevealChapter == contract.ChapterNumber).Take(5))
+                    productionNotes.Add($"【规则预埋】{eval.Detail}。显形句：「{eval.RevealSentence}」");
+            }
+            // 2026-12-30 优化②解释对白（确定性，建议级）：长对白/规则复述/主题句密度
+            {
+                var dialogue = ExpositoryDialogueDetector.AnalyzeChapter(contract.ChapterNumber, draftText);
+                if (ExpositoryDialogueDetector.NeedsAttention(dialogue))
+                {
+                    productionNotes.Add($"【解释对白】本章说明书式对白{dialogue.FlaggedCount}条、占对白字数{dialogue.Density:P0}（{dialogue.FlaggedChars}/{dialogue.DialogueChars}字），建议改由动作/物象/冲突承载信息");
+                    foreach (var flag in dialogue.Flags.Take(3))
+                        productionNotes.Add($"【解释对白·{string.Join("+", flag.Reasons)}】「{flag.Snippet}」");
+                }
+            }
+            // 2026-12-30 优化③神秘压迫感清单（确定性，建议级）：恐怖场景才提示
+            {
+                var pressure = MysteryPressureChecklist.Evaluate(draftText);
+                if (pressure.Applicable && pressure.Failed.Count > 0)
+                    productionNotes.Add($"【神秘压迫感】清单{pressure.PassedCount}/{pressure.TotalCount}通过，未满足：{string.Join("；", pressure.Failed.Select(f => $"{f.Label}（{f.Evidence}）→{f.Advice}"))}");
+            }
+            if (draftContext is not null) productionNotes.AddRange(draftContext.ProductionNotes);
             var overall = scores.Average(score => score.Score);
             string? violation = ReadOptionalString(doc.RootElement, "violation_evidence");
             string? repair = ReadOptionalString(doc.RootElement, "repair_instruction");
@@ -440,7 +583,7 @@ public sealed partial class SemanticJudge
                 Scores = scores,
                 BlockingDimensions = blockers,
                 ModelEvidence = modelEvidence,
-                ProgramChecks = [.. reasons, .. DisclosureEvidence(doc.RootElement, contract, draftText)],
+                ProgramChecks = [.. reasons, .. productionNotes, .. DisclosureEvidence(doc.RootElement, contract, draftText)],
                 MustIncludeChecks = pointChecks,
                 OverallScore = overall,
                 Passed = blockers.Count == 0 && overall >= 0.7,
@@ -495,7 +638,19 @@ public sealed partial class SemanticJudge
                 };
                 var basis = ReadOptionalString(check, "basis");
                 string? uncertainty = null;
-                if (met == true && AuthorRequirement.RequiredAlias(points[number - 1]) is { } alias
+                var negative = AuthorRequirement.IsNegative(points[number - 1]);
+                if (negative && met == true)
+                {
+                    // 否定约束无正面引文：以 basis=absence + 核查范围声明为证据。
+                    var scoped = basis == "absence" && reason is not null &&
+                        (reason.Contains("通读全文") || reason.Contains("核查范围") || reason.Contains("全文核查"));
+                    if (scoped && excerpts.Count == 0) found = true;
+                    else uncertainty = "否定约束须以 basis=absence 并在 reason 写明通读全文的核查范围；出现被禁内容时改判 contradicted 并引用原文。";
+                }
+                else if (negative && finding == "contradicted" && !found)
+                    uncertainty = "否定约束判 contradicted 须逐字引用被禁内容出现处原文。";
+                if (negative) { /* 否定约束已在上方核验，不走正面引文连锁校验 */ }
+                else if (met == true && AuthorRequirement.RequiredAlias(points[number - 1]) is { } alias
                     && !excerpts.Any(q => q.Contains(alias, StringComparison.Ordinal)))
                     uncertainty = "未引出指定别名，请核对正文是否实际交代该称呼。";
                 else if (met == true && AuthorRequirement.SequencePrefix(points[number - 1]) is { } prefix)
@@ -530,7 +685,7 @@ public sealed partial class SemanticJudge
                     && !excerpts.Any(x => x.Contains(cue.Groups["cue"].Value, StringComparison.Ordinal)))
                     uncertainty = "计划指出了抢答前即将说出的字，所引原文未能确认这个话头。请核对打断时点。";
 
-                if (met == true && found && uncertainty is null && basis != "balance"
+                if (!negative && met == true && found && uncertainty is null && basis != "balance"
                     && AuthorRequirement.Parse(points[number - 1]) is null)
                     uncertainty = DraftActionCheck.Check(points[number - 1], draftText, excerpts, names,
                         basis == "sequence" ? ReadOptionalString(check, "actor")?.Trim() : null);

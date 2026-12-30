@@ -30,9 +30,24 @@ public sealed class StructuralValidateStep : IDraftPipelineStep
         var contract = context.Contract!;
         var issues = new List<string>();
 
-        // 1. 最小字数
-        if (draft.Length < MinDraftLength)
-            issues.Add($"草稿长度不足: {draft.Length} < {MinDraftLength}");
+        if(contract.IdentityPolicy is { } identity)
+        {
+            var identityIssues=MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.ValidateBody(identity,draft);
+            if(identityIssues.Count>0)
+            {
+                context.Trace?.StructuralIssues.AddRange(identityIssues);
+                context.ValidationIssues.AddRange(identityIssues);
+                context.ShouldAbort=true;context.FailureCode="IDENTITY_POLICY_HOLD";
+                context.AbortReason=string.Join("；",identityIssues);context.State=DraftState.Failed;
+                return Task.FromResult(false);
+            }
+        }
+        // 1. 最小字数：章计划目标区间下限优先（语义评审篇幅维度据此拦截并触发续写修复）
+        var minLength = contract.TargetWordCountMin ?? MinDraftLength;
+        if (draft.Length < minLength)
+            issues.Add($"草稿长度不足: {draft.Length} < {minLength}（目标区间 {contract.TargetWordCountMin}-{contract.TargetWordCountMax}）");
+        if (contract.TargetWordCountMax is { } maxLength && draft.Length > maxLength)
+            issues.Add($"草稿长度超上限: {draft.Length} > {maxLength}");
 
         // 2. scene_text 非空（已由 LlmGenerateStep 保证，双重保险）
         if (string.IsNullOrWhiteSpace(draft))

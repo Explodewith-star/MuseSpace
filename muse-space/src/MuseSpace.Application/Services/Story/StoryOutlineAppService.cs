@@ -1,6 +1,8 @@
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Contracts.Outlines;
 using MuseSpace.Domain.Entities;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using MuseSpace.Domain.Enums;
 
 namespace MuseSpace.Application.Services.Story;
@@ -82,6 +84,8 @@ public sealed class StoryOutlineAppService
             DivergencePolicy = ParseEnum(request.DivergencePolicy, DivergencePolicy.SoftCanon),
             TargetChapterCount = request.TargetChapterCount,
             OutlineSummary = request.OutlineSummary?.Trim(),
+            WriterVisible = request.WriterVisible,
+            VolumesJson = SerializeVolumes(request.Volumes) ?? ParseVolumesFromText(request.OutlineSummary),
             IsDefault = false,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
@@ -112,6 +116,10 @@ public sealed class StoryOutlineAppService
             outline.DivergencePolicy = ParseEnum(request.DivergencePolicy, outline.DivergencePolicy);
         if (request.TargetChapterCount.HasValue) outline.TargetChapterCount = request.TargetChapterCount;
         if (request.OutlineSummary is not null) outline.OutlineSummary = request.OutlineSummary.Trim();
+        if (request.WriterVisible.HasValue) outline.WriterVisible = request.WriterVisible.Value;
+        if (request.Volumes is not null) outline.VolumesJson = SerializeVolumes(request.Volumes);
+        else if (string.IsNullOrWhiteSpace(outline.VolumesJson))
+            outline.VolumesJson = ParseVolumesFromText(outline.OutlineSummary);
 
         await _outlineRepository.SaveAsync(projectId, outline, cancellationToken);
 
@@ -164,11 +172,42 @@ public sealed class StoryOutlineAppService
             DivergencePolicy = outline.DivergencePolicy.ToString(),
             TargetChapterCount = outline.TargetChapterCount,
             OutlineSummary = outline.OutlineSummary,
+            WriterVisible = outline.WriterVisible,
             IsDefault = outline.IsDefault,
             CreatedAt = outline.CreatedAt,
             UpdatedAt = outline.UpdatedAt,
             ChapterCount = chapterCount,
+            Volumes = DeserializeVolumes(outline.VolumesJson) is { Count: > 0 } v ? v : DeserializeVolumes(ParseVolumesFromText(outline.Name)),
         };
+
+    private static readonly JsonSerializerOptions VolumeJsonOpts = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    public static string? SerializeVolumes(List<OutlineVolumeDto>? volumes)
+        => volumes is { Count: > 0 } ? JsonSerializer.Serialize(volumes, VolumeJsonOpts) : null;
+
+    public static List<OutlineVolumeDto> DeserializeVolumes(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try { return JsonSerializer.Deserialize<List<OutlineVolumeDto>>(json, VolumeJsonOpts) ?? []; }
+        catch { return []; }
+    }
+
+    /// <summary>从大纲概要文本解析卷信息（"第一卷 标题 theme：…"等），解析不到返回 null，原文保留在概要中不丢。</summary>
+    public static string? ParseVolumesFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var volumes = new List<OutlineVolumeDto>();
+        var cn = new Dictionary<string,int>{{"一",1},{"二",2},{"三",3},{"四",4},{"五",5},{"六",6},{"七",7},{"八",8},{"九",9},{"十",10}};
+        foreach (Match m in Regex.Matches(text, @"第([一二三四五六七八九十\d]+)卷[\s·:：\-]*(?<title>(?:(?!theme|主题)[^\n，,；;]){0,40})"))
+        {
+            var raw = m.Groups[1].Value;
+            var num = int.TryParse(raw, out var n) ? n : cn.GetValueOrDefault(raw, volumes.Count + 1);
+            var rest = text[(m.Index + m.Length)..];
+            var themeMatch = Regex.Match(rest, @"(?:theme|主题)[：:]\s*(?<theme>[^\n，,；;]{1,80})", RegexOptions.IgnoreCase);
+            volumes.Add(new OutlineVolumeDto { Number = num, Title = m.Groups["title"].Value.Trim(), Theme = themeMatch.Success ? themeMatch.Groups["theme"].Value.Trim() : string.Empty });
+        }
+        return SerializeVolumes(volumes);
+    }
 
     private static TEnum ParseEnum<TEnum>(string? raw, TEnum fallback)
         where TEnum : struct

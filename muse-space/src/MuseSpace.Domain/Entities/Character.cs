@@ -25,6 +25,31 @@ public class Character
     public string? Motivation { get; set; }
     public string? SpeakingStyle { get; set; }
     public string? ForbiddenBehaviors { get; set; }
+    /// <summary>作者标记写手可见（角色卡注入写手）；未标记仅供评审。新录入默认可见，存量待作者确认。</summary>
+    public bool WriterVisible { get; set; } = true;
+    /// <summary>身份类型（自由标签，如 入梦者/村民/其他）；身份表权威字段。</summary>
+    public string? IdentityType { get; set; }
+    /// <summary>生死状态：Alive/Dead/Unknown。</summary>
+    public string? LifeStatus { get; set; }
+    public string? CurrentLocation { get; set; }
+    /// <summary>作者锁定身份表后，生成流程不得自动修改身份字段。</summary>
+    public bool IdentityLocked { get; set; }
+    /// <summary>关系状态（自由文本，如「与唐果互相提防」）。状态机字段，变更经作者确认落表。</summary>
+    public string? Relationships { get; set; }
+    /// <summary>伤势状态（如「掌心烫伤」「重伤卧床」）。</summary>
+    public string? InjuryState { get; set; }
+    /// <summary>体温状态（如「36.5」「持续下降/手凉无白雾」）。</summary>
+    public string? BodyTemperature { get; set; }
+    /// <summary>立场（如「中立算账」「已站队沈默」）。</summary>
+    public string? Stance { get; set; }
+    /// <summary>弧光阶段（如「功能化→有私心→主动牺牲」当前所处）。</summary>
+    public string? ArcStage { get; set; }
+    /// <summary>最后出场章号。</summary>
+    public int? LastAppearanceChapter { get; set; }
+    /// <summary>标志动作/标志物（逗号分隔，如「贴着地面,笔记本」）。每人保留两次高光，超频评审提示替换。</summary>
+    public string? SignatureActions { get; set; }
+    /// <summary>价值观锚点（对手人物必填，如「账平村安，真相不如盼头」）。为空且为对手时评审提示未立。</summary>
+    public string? ValuesAnchor { get; set; }
     public string? PublicSecrets { get; set; }
     public string? PrivateSecrets { get; set; }
     public string? CurrentState { get; set; }

@@ -153,6 +153,9 @@ onMounted(() => {
           <i class="i-lucide-cpu" />
           <span>AI 渠道</span>
         </div>
+        <div v-if="active === 'DotCloud'" data-testid="active-dot-cloud">
+          本机云端子代理（当前项目；用量未计量）
+        </div>
         <div class="user-menu__provider-toggle" @click.stop>
           <button
             :class="['user-menu__provider-btn', { active: active === 'OpenRouter' }]"

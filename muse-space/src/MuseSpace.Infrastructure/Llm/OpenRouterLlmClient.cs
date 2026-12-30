@@ -30,10 +30,13 @@ public sealed class OpenRouterLlmClient : ILlmClient
         _logger = logger;
     }
 
-    public async Task<LlmChatResult> ChatAsync(
+    public Task<LlmChatResult> ChatAsync(string systemPrompt, string userPrompt, CancellationToken cancellationToken = default)
+        => CompleteAsync(systemPrompt, userPrompt, cancellationToken, verifyWriterStream: false);
+
+    internal async Task<LlmChatResult> CompleteAsync(
         string systemPrompt,
         string userPrompt,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken, bool verifyWriterStream)
     {
         // 运行时切换的模型优先，否则用配置文件默认值
         var modelName = RequestModel;
@@ -49,14 +52,14 @@ public sealed class OpenRouterLlmClient : ILlmClient
 
         _logger.LogInformation("Calling OpenRouter model {Model}...", modelName);
 
-        HttpResponseMessage response;
+        HttpResponseMessage received;
         try
         {
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "chat/completions")
             {
                 Content = JsonContent.Create(request)
             };
-            response = await _httpClient.SendAsync(
+            received = await _httpClient.SendAsync(
                 httpRequest,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken);
@@ -67,6 +70,7 @@ public sealed class OpenRouterLlmClient : ILlmClient
             throw new InvalidOperationException("Failed to call OpenRouter API.", ex);
         }
 
+        using var response = received;
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -76,6 +80,7 @@ public sealed class OpenRouterLlmClient : ILlmClient
                 $"OpenRouter API returned HTTP {(int)response.StatusCode}: {errorBody}");
         }
 
+        if (verifyWriterStream) return await SseStreamReader.ReadChapterWriterAsync(response, cancellationToken);
         var result = await SseStreamReader.ReadAsync(response, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(result.Content))

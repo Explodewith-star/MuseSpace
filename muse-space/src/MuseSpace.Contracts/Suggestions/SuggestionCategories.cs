@@ -22,6 +22,8 @@ public static class SuggestionCategories
     // ── Module D 正典事实层 ─────────────────────────────────────
     public const string CanonEvent = "CanonEvent";
     public const string CanonFact = "CanonFact";
+    /// <summary>手工定稿自动抽取待确认清单（确认后落事件/Canon/伏笔表）。</summary>
+    public const string ManualFinalExtraction = "ManualFinalExtraction";
 
     /// <summary>
     /// 历史遗留的总一致性类目；新代码不再写入。仅用于兼容老数据查询。

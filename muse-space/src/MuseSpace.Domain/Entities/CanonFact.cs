@@ -43,6 +43,8 @@ public class CanonFact
     /// 任何后续章节生成与之矛盾则产出 Blocking 级建议。
     /// </summary>
     public bool IsLocked { get; set; }
+    /// <summary>作者标记写手可见。Canon 可能含真相/揭示，默认仅评审，作者显式标记才注入写手。</summary>
+    public bool WriterVisible { get; set; }
 
     /// <summary>事实被推翻的章节（如已订婚 → 第八章退婚则填入）。</summary>
     public Guid? InvalidatedByChapterId { get; set; }

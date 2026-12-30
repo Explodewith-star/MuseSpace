@@ -13,6 +13,7 @@ public sealed class CanonFactResponse
     public Guid? SourceChapterId { get; set; }
     public double Confidence { get; set; }
     public bool IsLocked { get; set; }
+    public bool WriterVisible { get; set; }
     public Guid? InvalidatedByChapterId { get; set; }
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; }
@@ -30,6 +31,8 @@ public sealed class UpsertCanonFactRequest
     public Guid? SourceChapterId { get; set; }
     public double? Confidence { get; set; }
     public bool? IsLocked { get; set; }
+    /// <summary>写手可见（默认 false，Canon 可能含真相）。</summary>
+    public bool? WriterVisible { get; set; }
     public Guid? InvalidatedByChapterId { get; set; }
     public string? Notes { get; set; }
 }
@@ -39,6 +42,7 @@ public sealed class PatchCanonFactRequest
 {
     public string? FactValue { get; set; }
     public bool? IsLocked { get; set; }
+    public bool? WriterVisible { get; set; }
     public Guid? InvalidatedByChapterId { get; set; }
     public string? Notes { get; set; }
 }

@@ -67,6 +67,7 @@ public class CanonFactsController : ControllerBase
             SourceChapterId = req.SourceChapterId,
             Confidence = req.Confidence ?? 1.0,
             IsLocked = req.IsLocked ?? false,
+            WriterVisible = req.WriterVisible ?? false,
             InvalidatedByChapterId = req.InvalidatedByChapterId,
             Notes = req.Notes,
         };
@@ -91,6 +92,7 @@ public class CanonFactsController : ControllerBase
         item.SourceChapterId = req.SourceChapterId;
         item.Confidence = req.Confidence ?? item.Confidence;
         item.IsLocked = req.IsLocked ?? item.IsLocked;
+        item.WriterVisible = req.WriterVisible ?? item.WriterVisible;
         item.InvalidatedByChapterId = req.InvalidatedByChapterId;
         item.Notes = req.Notes;
 
@@ -108,6 +110,7 @@ public class CanonFactsController : ControllerBase
 
         if (req.FactValue is not null) item.FactValue = req.FactValue;
         if (req.IsLocked is not null) item.IsLocked = req.IsLocked.Value;
+        if (req.WriterVisible is not null) item.WriterVisible = req.WriterVisible.Value;
         if (req.InvalidatedByChapterId is not null) item.InvalidatedByChapterId = req.InvalidatedByChapterId;
         if (req.Notes is not null) item.Notes = req.Notes;
 
@@ -136,6 +139,7 @@ public class CanonFactsController : ControllerBase
         SourceChapterId = f.SourceChapterId,
         Confidence = f.Confidence,
         IsLocked = f.IsLocked,
+        WriterVisible = f.WriterVisible,
         InvalidatedByChapterId = f.InvalidatedByChapterId,
         Notes = f.Notes,
         CreatedAt = f.CreatedAt,

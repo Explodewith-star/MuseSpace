@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Application.Drafting.Pipeline;
+using MuseSpace.Contracts.Chapters;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Drafting.Steps;
 
@@ -35,8 +37,15 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
             return false;
         }
 
+        var rolePolicy=context.Contract?.IdentityPolicy is {Version:2} policy?policy:null;
+        if(rolePolicy is not null && (!LocalIdentityPolicyPin.RoleWriterAllowed(context.Contract!.ProjectId,context.Contract.OutlineId,context.Contract.ChapterId,context.Contract.ChapterNumber,context.Contract.ContinuitySourcePolicy)||context.OpeningScene is not null||context.UsesApprovedWriterInputs||
+            context.RecoveryWriterInstruction is not null||context.Trace is null||context.SaveTraceAsync is null))
+        {
+            context.ShouldAbort=true;context.FailureCode="ROLE_PROTOCOL_SCOPE_HOLD";context.State=DraftState.Failed;return false;
+        }
         if (context.Trace is { } trace)
         {
+            if(rolePolicy is not null)trace.OriginalWriterProtocol=ChapterRoleTokenProtocol.Version;
             trace.WriterRequested = true;
             try
             {
@@ -49,27 +58,78 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
                 throw;
             }
         }
+        using var phase = MuseSpace.Infrastructure.Llm.LocalDotPhases.Stage("LlmGenerate");
+        // Native one-shot response becomes durable before the transport marks its receipt consumed or cleans the mailbox.
+        using var beforeConsume = LocalDotPhases.BeforeWriterConsume(async (raw, token) =>
+        {
+            if(context.Trace is not { } replyTrace||context.SaveTraceAsync is null)throw new LocalDotHoldException();
+            replyTrace.WriterResponded=true;
+            replyTrace.OriginalWriterReply=raw;
+            replyTrace.OriginalWriterReplySha256=ChapterIdentityPolicy.SHA(raw);
+            await context.SaveTraceAsync(token);
+        });
         var result = await _llmClient.WriteDraftAsync(
             context.RenderedSystemPrompt, context.RenderedUserPrompt, ct);
         if (result.InputTokens > 0) context.WriterInputTokens = result.InputTokens;
         context.WriterOutputTokens = result.OutputTokens;
         if (context.Trace is { } responseTrace)
         {
-            responseTrace.WriterResponded = true;
+            if (result.WriterStreamReceipt is { } wire)
+            {
+                var task = context.TaskId ?? throw new InvalidOperationException("Writer receipt lacks a task binding.");
+                responseTrace.WriterReceipt = new(task, context.RequestId, wire.ResponseId, wire.ObservedAt,
+                    wire.Complete, wire.UsageRecorded, result.InputTokens, result.OutputTokens);
+            }
+            responseTrace.WriterResponded = result.WriterStreamReceipt?.Complete != false;
+            if (responseTrace.WriterResponded)
+            {
+                responseTrace.OriginalWriterReply = result.Content;
+                responseTrace.OriginalWriterReplySha256 = ChapterIdentityPolicy.SHA(result.Content);
+            }
             responseTrace.WriterInputTokens = result.InputTokens;
             responseTrace.WriterOutputTokens = result.OutputTokens;
+            if(context.SaveTraceAsync is not null) await context.SaveTraceAsync(ct);
+        }
+
+        if (result.WriterStreamReceipt is { Complete: false })
+        {
+            context.ShouldAbort = true;
+            context.FailureCode = ChapterDraftTracker.UnconfirmedReceipt;
+            context.AbortReason = "写手回执不完整，原任务待核。";
+            context.State = DraftState.Failed;
+            return false;
         }
 
         if (string.IsNullOrWhiteSpace(result.Content))
         {
             context.ShouldAbort = true;
             context.FailureCode = "MODEL_EMPTY";
-            context.AbortReason = "LLM 返回空内容";
+            context.AbortReason = "写手返回空正文。请查看原任务的回执和用量。";
             context.State = DraftState.Failed;
             return false;
         }
 
-        var (sceneText, summary) = TryExtractDraftOutput(result.Content, context.OpeningScene is not null);
+        string? sceneText,summary;
+        if(rolePolicy is not null)
+        {
+            var parsed=ChapterRoleTokenProtocol.Render(result.Content,rolePolicy);
+            // The complete writer reply is already durable. Preserve any unambiguous exact JSON
+            // scene slice even if the new protocol rejects it. Do not render partially or rewrite prose.
+            if(parsed.StructuredBody is { } structured)
+            {
+                context.Trace!.OriginalStructuredBody=structured;
+                context.Trace.OriginalStructuredBodySha256=ChapterIdentityPolicy.SHA(structured);
+                await context.SaveTraceAsync!(ct);
+            }
+            if(!parsed.Valid)
+            {
+                context.ShouldAbort=true;context.FailureCode="ROLE_PROTOCOL_HOLD";
+                context.AbortReason=parsed.Error;context.Trace!.StructuralIssues.Add(parsed.Error??"ROLE_ENVELOPE_INVALID");
+                context.State=DraftState.Failed;return false;
+            }
+            (sceneText,summary)=(parsed.SceneText,parsed.Summary);
+        }
+        else (sceneText,summary)=TryExtractDraftOutput(result.Content, context.OpeningScene is not null);
         if (context.OpeningScene is { } first && sceneText is not null)
         {
             var second = sceneText.Trim();
@@ -80,13 +140,23 @@ public sealed partial class LlmGenerateStep : IDraftPipelineStep
         {
             context.ShouldAbort = true;
             context.FailureCode = "MODEL_FORMAT";
-            context.AbortReason = "模型返回的正文格式损坏或缺少正文，未进入评审，当前草稿未变。请重试生成。";
+            context.AbortReason = "写手返回的正文格式损坏或缺少正文，请核对原任务。";
             context.State = DraftState.Failed;
             return false;
         }
         context.DraftText = sceneText;
         if (context.Trace is { } draftTrace)
+            {
             draftTrace.OriginalDraft = sceneText;
+            draftTrace.OriginalDraftSha256 = MuseSpace.Contracts.Chapters.ChapterIdentityPolicy.SHA(sceneText);
+            if(rolePolicy is not null)
+            {
+                draftTrace.OriginalRenderedDraftSha256=draftTrace.OriginalDraftSha256;
+                draftTrace.OriginalRenderedSummary=summary;
+                draftTrace.OriginalRenderedSummarySha256=ChapterIdentityPolicy.SHA(summary!);
+            }
+            if(context.SaveTraceAsync is not null) await context.SaveTraceAsync(ct);
+        }
         context.DraftSummary = summary;
         context.State = DraftState.Validating;
 

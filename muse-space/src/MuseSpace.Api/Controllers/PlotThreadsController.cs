@@ -61,7 +61,11 @@ public class PlotThreadsController : ControllerBase
             Visibility = ParseVisibility(req.Visibility, PlotThreadVisibility.Chain),
             OutlineId = req.OutlineId,
             ChainId = req.ChainId,
+            PlantedChapterNumber = req.PlantedChapterNumber,
+            PayoffEvidence = req.PayoffEvidence,
         };
+        if (thread.Status == ForeshadowingStatus.PaidOff && string.IsNullOrWhiteSpace(thread.PayoffEvidence))
+            return BadRequest(ApiResponse<PlotThreadResponse>.Fail("伏笔标记已回收必须填写回收证据原文（防假回收）"));
         var saved = await _repo.AddAsync(thread, ct);
         return Ok(ApiResponse<PlotThreadResponse>.Ok(ToResp(saved)));
     }
@@ -81,6 +85,10 @@ public class PlotThreadsController : ControllerBase
         item.ResolvedInChapterId = req.ResolvedInChapterId;
         item.RelatedCharacterIds = req.RelatedCharacterIds;
         item.ExpectedResolveByChapterNumber = req.ExpectedResolveByChapterNumber;
+        item.PlantedChapterNumber = req.PlantedChapterNumber;
+        item.PayoffEvidence = req.PayoffEvidence;
+        if (item.Status == ForeshadowingStatus.PaidOff && string.IsNullOrWhiteSpace(item.PayoffEvidence))
+            return BadRequest(ApiResponse<PlotThreadResponse>.Fail("伏笔标记已回收必须填写回收证据原文（防假回收）"));
         item.Tags = req.Tags;
         if (req.Visibility is not null)
             item.Visibility = ParseVisibility(req.Visibility, item.Visibility);
@@ -120,6 +128,8 @@ public class PlotThreadsController : ControllerBase
         ChainId = t.ChainId,
         Visibility = t.Visibility.ToString(),
         ResolvedInOutlineId = t.ResolvedInOutlineId,
+        PlantedChapterNumber = t.PlantedChapterNumber,
+        PayoffEvidence = t.PayoffEvidence,
         CreatedAt = t.CreatedAt,
         UpdatedAt = t.UpdatedAt,
     };

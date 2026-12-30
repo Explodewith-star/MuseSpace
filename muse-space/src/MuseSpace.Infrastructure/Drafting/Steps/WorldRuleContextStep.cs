@@ -29,7 +29,7 @@ public sealed class WorldRuleContextStep : IDraftPipelineStep
 
         rules = rules.Where(r => r.SourceNovelId is null
             || (contract.GenerationMode != GenerationMode.Original && r.SourceNovelId == contract.SourceNovelId))
-            .OrderByDescending(r => r.Priority)
+            .OrderByDescending(r => r.IsLocked).ThenByDescending(r => r.Priority)
             .ToList();
         var hardRules = rules.Where(r => r.IsHardConstraint);
         var softRules = rules.Where(r => !r.IsHardConstraint);
@@ -42,11 +42,37 @@ public sealed class WorldRuleContextStep : IDraftPipelineStep
             softRules = softRules.Where(r => r.Category is not null && allowedCategories.Contains(r.Category));
         }
 
+        string FormatRule(MuseSpace.Domain.Entities.WorldRule r) =>
+            $"[{r.Category ?? "通用"}]{(r.IsHardConstraint ? "【强制】" : "")}{(r.IsLocked ? "【锁定规则】" : "")} {r.Title}：{r.Description}" +
+            (string.IsNullOrWhiteSpace(r.Boundary) ? "" : $" 边界：{r.Boundary}") +
+            (string.IsNullOrWhiteSpace(r.Exceptions) ? "" : $" 例外：{r.Exceptions}");
         var worldRuleLines = hardRules.Concat(softRules.Take(revealLevel <= ChapterRevealLevel.ForeshadowOnly ? 4 : 8))
-            .Select(r => $"[{r.Category ?? "通用"}]{(r.IsHardConstraint ? "【强制】" : "")} {r.Title}：{r.Description}")
+            .Select(FormatRule)
             .ToList();
+        foreach (var r in rules.Where(r => r.IsLocked))
+            context.LockedRules.Add((r.Title, r.ForbiddenPhrases));
+        foreach (var r in rules.Where(r => r.IsLocked || r.IsHardConstraint))
+            context.RuleAnchors.Add((r.Title, r.Description, r.Boundary));
 
         context.PromptVariables["world_rules"] = string.Join("\n", worldRuleLines);
+        // 作者标记写手可见的子集经 OriginalEvidence 注入写手；全量仍只进评审。
+        var writerLines = hardRules.Concat(softRules.Take(revealLevel <= ChapterRevealLevel.ForeshadowOnly ? 4 : 8))
+            .Where(r => r.WriterVisible && r.RuleKind != "Truth")
+            .OrderByDescending(r => r.IsLocked)
+            .Select(FormatRule)
+            .ToList();
+        var writerText = string.Join("\n", writerLines);
+        const int writerBudgetChars = 4000;
+        if (writerText.Length > writerBudgetChars)
+        {
+            writerText = writerText[..writerBudgetChars];
+            context.Trace?.MaterialNotes.Add($"写手可见世界规则超预算已截断至 {writerBudgetChars} 字（共 {writerLines.Count} 条）。");
+        }
+        if (writerLines.Count > 0)
+        {
+            context.OriginalEvidence["world_rules"] = writerText;
+            context.Trace?.MaterialNotes.Add($"已注入作者标记写手可见的世界规则 {writerLines.Count} 条；未标记规则仅供评审。");
+        }
         _logger.LogDebug("世界规则注入: {Count} 条, 揭示等级={Level}", worldRuleLines.Count, revealLevel);
         return true;
     }

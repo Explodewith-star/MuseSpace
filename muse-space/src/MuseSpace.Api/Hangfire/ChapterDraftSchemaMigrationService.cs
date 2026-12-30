@@ -27,6 +27,24 @@ public sealed class ChapterDraftSchemaMigrationService(
         await runner.RunOnceAsync(ChapterDraftTraceSchema.Version,
             (context, ct) => context.Database.ExecuteSqlRawAsync(ChapterDraftTraceSchema.UpSql, ct),
             cancellationToken, ChapterDraftTraceSchema.LockSql);
+        await runner.RunOnceAsync(AuthorRecoverySchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(AuthorRecoverySchema.UpSql, ct),
+            cancellationToken, AuthorRecoverySchema.LockSql);
+        await runner.RunOnceAsync(ProductionReadinessSchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(ProductionReadinessSchema.UpSql, ct),
+            cancellationToken, ProductionReadinessSchema.LockSql);
+        await runner.RunOnceAsync(IterationP0Schema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(IterationP0Schema.UpSql, ct),
+            cancellationToken, IterationP0Schema.LockSql);
+        await runner.RunOnceAsync(VolumeSchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(VolumeSchema.UpSql, ct),
+            cancellationToken, VolumeSchema.LockSql);
+        await runner.RunOnceAsync(TaskRecoverySchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(TaskRecoverySchema.UpSql, ct),
+            cancellationToken, TaskRecoverySchema.LockSql);
+        await runner.RunOnceAsync(IterationRound2Schema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(IterationRound2Schema.UpSql, ct),
+            cancellationToken, IterationRound2Schema.LockSql);
         await runner.RunOnceAsync(DraftOutputSchema.Version,
             (context, ct) => context.Database.ExecuteSqlRawAsync(DraftOutputSchema.UpSql, ct),
             cancellationToken, DraftOutputSchema.LockSql);

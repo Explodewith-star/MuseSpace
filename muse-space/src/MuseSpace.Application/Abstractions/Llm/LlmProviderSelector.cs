@@ -5,6 +5,7 @@ public enum LlmProviderType
     OpenRouter,
     DeepSeek,
     Venice,
+    DotCloud,
 }
 
 /// <summary>

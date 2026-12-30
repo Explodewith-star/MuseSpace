@@ -9,4 +9,10 @@ public sealed class WorldRuleResponse
     public string? Category { get; init; }
     public int Priority { get; init; }
     public bool IsHardConstraint { get; init; }
+    public bool WriterVisible { get; init; }
+    public string? RuleKind { get; init; }
+    public string? Boundary { get; init; }
+    public string? Exceptions { get; init; }
+    public bool IsLocked { get; init; }
+    public string? ForbiddenPhrases { get; init; }
 }
