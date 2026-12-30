@@ -11,5 +11,9 @@ public interface IChapterExportService
     Task<ChapterExportResult?> ExportAsync(
         Guid projectId,
         ChapterExportOptions options,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        AdoptedChapterExport? selection = null);
 }
+
+/// <summary>A single final version, already checked against the caller's collaboration grant.</summary>
+public sealed record AdoptedChapterExport(Guid ChapterId, Guid SelectionId, string Body);

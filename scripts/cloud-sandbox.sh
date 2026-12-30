@@ -148,6 +148,9 @@ PY
     sleep 1
   done
   test -s "$temp/data/files/.storage-id" || { echo "Missing isolated storage marker" >&2; exit 1; }
+  if [[ "${MUSESPACE_TEST_NATIVE_RETRY:-0}" == 1 ]]; then
+    python3 -I -B scripts/test-native-synthetic-retry.py "$db"
+  fi
 else
   echo "Press Ctrl+C to stop and discard the temporary database."
   wait -n "$api" "$web"

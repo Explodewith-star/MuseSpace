@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { watch, onBeforeUnmount } from 'vue'
+
 interface Props {
   modelValue: boolean
   title?: string
@@ -7,7 +9,7 @@ interface Props {
   closeOnOverlay?: boolean
 }
 
-withDefaults(defineProps<Props>(), {
+const props = withDefaults(defineProps<Props>(), {
   closable: true,
   closeOnOverlay: false,
   width: '520px',
@@ -20,6 +22,15 @@ const emit = defineEmits<{
 function close() {
   emit('update:modelValue', false)
 }
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && props.modelValue && props.closable) close()
+}
+watch(() => props.modelValue, (open) => {
+  if (open) document.addEventListener('keydown', onKeydown)
+  else document.removeEventListener('keydown', onKeydown)
+}, { immediate: true })
+onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>

@@ -91,6 +91,9 @@ public sealed class CharacterConsistencyCheckJob
             if (!string.IsNullOrWhiteSpace(c.SpeakingStyle)) lines.Add($"  说话风格: {c.SpeakingStyle}");
             if (!string.IsNullOrWhiteSpace(c.ForbiddenBehaviors)) lines.Add($"  禁止行为: {c.ForbiddenBehaviors}");
             if (!string.IsNullOrWhiteSpace(c.CurrentState)) lines.Add($"  当前状态: {c.CurrentState}");
+            if (!string.IsNullOrWhiteSpace(c.IdentityType)) lines.Add($"  身份表-身份类型: {c.IdentityType}");
+            if (!string.IsNullOrWhiteSpace(c.LifeStatus)) lines.Add($"  身份表-生死状态: {c.LifeStatus}");
+            if (!string.IsNullOrWhiteSpace(c.CurrentLocation)) lines.Add($"  身份表-当前位置: {c.CurrentLocation}");
             return string.Join("\n", lines);
         }));
 
@@ -140,6 +143,19 @@ public sealed class CharacterConsistencyCheckJob
         {
             _logger.LogWarning(ex, "[CharacterConsistency] Failed to parse Agent output for project {ProjectId}", projectId);
             return false;
+        }
+
+        // 身份表确定性核对：与模型结果合并，冲突不得静默 [] 放行
+        foreach (var f in IdentityConflictDetector.Detect(characters, draftText))
+        {
+            if (items.Any(i => i.CharacterName == f.CharacterName && i.ConflictType == f.ConflictType)) continue;
+            items.Add(new CharacterConflictItem
+            {
+                CharacterName = f.CharacterName, ConflictType = f.ConflictType,
+                Severity = f.IsStateChange ? "medium" : "high",
+                ConflictSnippet = f.Snippet, Explanation = f.Explanation,
+                Suggestion = f.IsStateChange ? "作者确认后在角色卡更新生死状态（身份表）" : "按身份表修正正文身份表述，或由作者先改身份表",
+            });
         }
 
         await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "characters",

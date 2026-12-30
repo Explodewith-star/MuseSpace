@@ -11,6 +11,7 @@ export interface PlotThreadResponse {
   importance?: string
   status: PlotThreadStatus
   plantedInChapterId?: string
+  plantedChapterNumber?: number
   resolvedInChapterId?: string
   relatedCharacterIds?: string[]
   /** 预期回收于第几章。当当前最新章号 > 本值且状态为 Introduced/Active 时视为过期。 */

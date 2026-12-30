@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch, onBeforeUnmount } from 'vue'
 import type { Changelog } from '@/config/changelog'
 
 const props = defineProps<{
@@ -12,6 +12,15 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 function confirm() {
   emit('update:modelValue', false)
 }
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && props.modelValue) confirm()
+}
+watch(() => props.modelValue, (open) => {
+  if (open) document.addEventListener('keydown', onKeydown)
+  else document.removeEventListener('keydown', onKeydown)
+}, { immediate: true })
+onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
 const typeConfig = {
   new: { icon: 'i-lucide-sparkles', label: '新功能', cls: 'type-new' },

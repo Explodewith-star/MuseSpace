@@ -66,7 +66,7 @@ public sealed class SemanticJudgeStep : IDraftPipelineStep
             return true;
         }
 
-        if (!verdict.ReviewUnavailable && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
+        if (context.Contract?.IdentityPolicy?.Version!=2 && !verdict.ReviewUnavailable && verdict.OverallScore >= 0.4 && context.RepairRounds < context.MaxRepairRounds)
         {
             // 可修复范围 → 交给 TargetedRepairStep 处理
             if (context.ParagraphReview is { } review)

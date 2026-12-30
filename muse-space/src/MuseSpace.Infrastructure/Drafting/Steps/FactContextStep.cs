@@ -133,6 +133,16 @@ public sealed class FactContextStep : IDraftPipelineStep
                 stateTypeFacts.Select(Excerpt).OfType<string>().Distinct());
             context.OriginalEvidence["immutable_facts"] = string.Join("\n",
                 immutableFromFacts.Select(Excerpt).OfType<string>().Concat(immutableFromEvents).Distinct().Take(15));
+            // Canon 默认仅评审；作者显式标记写手可见的事实才注入写手。
+            var writerFacts = activeFacts.Where(f => f.WriterVisible).Take(20)
+                .Select(f => $"[作者标记写手可见][{f.FactType}] {f.FactKey} = {f.FactValue}").ToList();
+            if (writerFacts.Count > 0)
+            {
+                context.OriginalEvidence["character_states"] = string.Join("\n",
+                    new[] { context.OriginalEvidence.GetValueOrDefault("character_states", "") }
+                        .Concat(writerFacts).Where(s => !string.IsNullOrWhiteSpace(s)));
+                context.Trace?.MaterialNotes.Add($"已注入作者标记写手可见的 Canon 事实 {writerFacts.Count} 条；未标记 Canon 仅供评审。");
+            }
         }
 
         // ── 活跃伏笔 ──
@@ -141,7 +151,23 @@ public sealed class FactContextStep : IDraftPipelineStep
             contract.ProjectId, contract.OutlineId, outline?.ChainId, ct);
         var selectedThreads = threads.Where(t => !PlantedLater(t)).Take(10).ToList();
         context.PromptVariables["active_plot_threads"] = string.Join("\n",
-            selectedThreads.Select(t => $"[{t.Importance ?? "Medium"}] {t.Title}：{t.Description ?? ""}"));
+            selectedThreads.Select(t => $"[{t.Importance ?? "Medium"}] {t.Title}：{t.Description ?? ""}" +
+                (ForeshadowingLifecycle.Annotation(t, contract.ChapterNumber) is { } note ? $" {note}" : "")));
+        foreach (var t in selectedThreads)
+            if (ForeshadowingLifecycle.Annotation(t, contract.ChapterNumber) is { } note)
+                context.ProductionNotes.Add(note);
+
+        // P0-2 节奏预警：全大纲章纲事件标签/机制查重（涉及本章及邻近章的才提示，避免噪音）
+        var plan = chapters.Select(c => new RhythmDetector.PlanChapter(c.Number, c.PlanEventTags,
+            c.EventMechanism, string.Join(" ", new[] { c.Goal, c.Conflict, c.Summary }
+                .Concat(c.MustIncludePoints ?? []).OfType<string>()))).ToList();
+        foreach (var warning in RhythmDetector.Detect(plan)
+                     .Where(w => w.Chapters.Any(n => Math.Abs(n - contract.ChapterNumber) <= 2)))
+            context.ProductionNotes.Add($"【节奏预警·{warning.Kind}】{warning.Detail}");
+        // P0-1 前章定稿供评审复用统计
+        context.PriorFinals.AddRange(priorChapters
+            .Where(c => !string.IsNullOrWhiteSpace(c.FinalText))
+            .Select(c => (c.Number, c.FinalText!)));
 
         if (context.Trace is { } trace)
         {

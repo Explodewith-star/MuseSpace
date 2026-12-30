@@ -163,6 +163,12 @@ namespace MuseSpace.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AbandonedByAuthor")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("AttemptNumber")
+                        .HasColumnType("integer");
+
                     b.Property<string>("CandidateText")
                         .HasColumnType("text");
 
@@ -187,6 +193,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("HangfireJobId")
                         .HasColumnType("text");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasColumnType("text");
+
                     b.Property<string>("Model")
                         .HasColumnType("text");
 
@@ -200,6 +209,15 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("Provider")
+                        .HasColumnType("text");
+
+                    b.Property<int>("RecoveryRowVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RecoveryState")
+                        .HasColumnType("text");
+
+                    b.Property<string>("RecoveryTraceJson")
                         .HasColumnType("text");
 
                     b.Property<Guid?>("RequestId")
@@ -321,6 +339,9 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("WriterVisible")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("StoryOutlineId");
@@ -365,11 +386,20 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("EmotionCurve")
                         .HasColumnType("text");
 
+                    b.Property<string>("EventMechanism")
+                        .HasColumnType("text");
+
                     b.Property<string>("FinalText")
                         .HasColumnType("text");
 
                     b.Property<string>("Goal")
                         .HasColumnType("text");
+
+                    b.Property<string>("IdentityPolicyJson")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IdentityPolicyStale")
+                        .HasColumnType("boolean");
 
                     b.PrimitiveCollection<List<Guid>>("KeyCharacterIds")
                         .HasColumnType("uuid[]");
@@ -382,6 +412,9 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<int>("Number")
                         .HasColumnType("integer");
+
+                    b.Property<string>("PlanEventTags")
+                        .HasColumnType("text");
 
                     b.Property<Guid?>("SourceSuggestionId")
                         .HasColumnType("uuid");
@@ -397,6 +430,12 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<string>("Summary")
                         .HasColumnType("text");
+
+                    b.Property<int?>("TargetWordCountMax")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("TargetWordCountMin")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Title")
                         .HasMaxLength(500)
@@ -664,6 +703,32 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.ToTable("chapter_events", (string)null);
                 });
 
+            modelBuilder.Entity("MuseSpace.Domain.Entities.ChapterFinalVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ChapterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("FinalText")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("StoryProjectId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StoryProjectId", "ChapterId", "ArchivedAt");
+
+                    b.ToTable("chapter_final_versions", (string)null);
+                });
+
             modelBuilder.Entity("MuseSpace.Domain.Entities.Character", b =>
                 {
                     b.Property<Guid>("Id")
@@ -673,6 +738,15 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<int?>("Age")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ArcStage")
+                        .HasColumnType("text");
+
+                    b.Property<string>("BodyTemperature")
+                        .HasColumnType("text");
+
+                    b.Property<string>("CurrentLocation")
+                        .HasColumnType("text");
+
                     b.Property<string>("CurrentState")
                         .HasColumnType("text");
 
@@ -680,6 +754,21 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasColumnType("text");
 
                     b.Property<string>("ForbiddenBehaviors")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IdentityLocked")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("IdentityType")
+                        .HasColumnType("text");
+
+                    b.Property<string>("InjuryState")
+                        .HasColumnType("text");
+
+                    b.Property<int?>("LastAppearanceChapter")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LifeStatus")
                         .HasColumnType("text");
 
                     b.Property<string>("Motivation")
@@ -699,9 +788,15 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("PublicSecrets")
                         .HasColumnType("text");
 
+                    b.Property<string>("Relationships")
+                        .HasColumnType("text");
+
                     b.Property<string>("Role")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<string>("SignatureActions")
+                        .HasColumnType("text");
 
                     b.Property<Guid?>("SourceNovelId")
                         .HasColumnType("uuid");
@@ -710,6 +805,9 @@ namespace MuseSpace.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("SpeakingStyle")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Stance")
                         .HasColumnType("text");
 
                     b.Property<Guid?>("StoryOutlineId")
@@ -721,6 +819,12 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("Tags")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ValuesAnchor")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("WriterVisible")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -1122,6 +1226,12 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<Guid?>("OutlineId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("PayoffEvidence")
+                        .HasColumnType("text");
+
+                    b.Property<int?>("PlantedChapterNumber")
+                        .HasColumnType("integer");
+
                     b.Property<Guid?>("PlantedInChapterId")
                         .HasColumnType("uuid");
 
@@ -1269,6 +1379,12 @@ namespace MuseSpace.Infrastructure.Migrations
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VolumesJson")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("WriterVisible")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -1431,6 +1547,9 @@ namespace MuseSpace.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Boundary")
+                        .HasColumnType("text");
+
                     b.Property<string>("Category")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -1438,11 +1557,23 @@ namespace MuseSpace.Infrastructure.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("text");
 
+                    b.Property<string>("Exceptions")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ForbiddenPhrases")
+                        .HasColumnType("text");
+
                     b.Property<bool>("IsHardConstraint")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsLocked")
                         .HasColumnType("boolean");
 
                     b.Property<int>("Priority")
                         .HasColumnType("integer");
+
+                    b.Property<string>("RuleKind")
+                        .HasColumnType("text");
 
                     b.Property<Guid?>("SourceNovelId")
                         .HasColumnType("uuid");
@@ -1454,6 +1585,9 @@ namespace MuseSpace.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("WriterVisible")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 

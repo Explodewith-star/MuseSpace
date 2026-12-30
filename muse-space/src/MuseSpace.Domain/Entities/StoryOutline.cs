@@ -26,9 +26,14 @@ public class StoryOutline
     public DivergencePolicy DivergencePolicy { get; set; } = DivergencePolicy.SoftCanon;
     public int? TargetChapterCount { get; set; }
     public string? OutlineSummary { get; set; }
+    /// <summary>大纲概要是否注入写手。新大纲默认可见，存量待作者确认（概要可能含后文真相）。</summary>
+    public bool WriterVisible { get; set; } = true;
 
     /// <summary>创作引导会话产出的完整结构化摘要（故事立意/欲望障碍/核心转折/章节方向）。</summary>
     public string? CreativeSessionSummary { get; set; }
+
+    /// <summary>卷结构 JSON（[{number,title,theme,chapterStart,chapterEnd}]），大纲导入/生成时落库，旧数据为空。</summary>
+    public string? VolumesJson { get; set; }
 
     public bool IsDefault { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -1,4 +1,6 @@
 using Hangfire;
+using Microsoft.EntityFrameworkCore;
+using MuseSpace.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Services.Story;
@@ -26,6 +28,10 @@ public sealed class StoryOutlinesController : ControllerBase
     private Guid? CurrentUserId =>
         Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
+    private Task<bool> ProtectedRoleProject(Guid project,CancellationToken ct) =>
+        HttpContext.RequestServices.GetRequiredService<MuseSpaceDbContext>().Chapters.AnyAsync(c=>c.StoryProjectId==project&&
+            c.IdentityPolicyJson!=null&&c.IdentityPolicyJson.StartsWith("{\"version\":2,"),ct);
+
     [HttpGet]
     public async Task<ActionResult<ApiResponse<List<StoryOutlineResponse>>>> GetAll(
         Guid projectId,
@@ -52,6 +58,7 @@ public sealed class StoryOutlinesController : ControllerBase
         [FromBody] CreateStoryOutlineRequest request,
         CancellationToken cancellationToken)
     {
+        if (await ProtectedRoleProject(projectId,cancellationToken)||await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken)) return Conflict(ApiResponse<StoryOutlineResponse>.Fail("首案仅允许本机专用单章入口。"));
         var result = await _service.CreateAsync(projectId, request, cancellationToken);
         return Ok(ApiResponse<StoryOutlineResponse>.Ok(result));
     }
@@ -63,6 +70,7 @@ public sealed class StoryOutlinesController : ControllerBase
         [FromBody] UpdateStoryOutlineRequest request,
         CancellationToken cancellationToken)
     {
+        if(await ProtectedRoleProject(projectId,cancellationToken))return Conflict(ApiResponse<StoryOutlineResponse>.Fail("角色线禁止更换大纲来源。"));
         var result = await _service.UpdateAsync(projectId, outlineId, request, cancellationToken);
         if (result is null) return NotFound(ApiResponse<StoryOutlineResponse>.Fail("Outline not found"));
         return Ok(ApiResponse<StoryOutlineResponse>.Ok(result));
@@ -74,6 +82,7 @@ public sealed class StoryOutlinesController : ControllerBase
         Guid outlineId,
         CancellationToken cancellationToken)
     {
+        if(await ProtectedRoleProject(projectId,cancellationToken))return Conflict(ApiResponse<bool>.Fail("角色线禁止更换大纲来源。"));
         var deleted = await _service.DeleteAsync(projectId, outlineId, cancellationToken);
         if (!deleted) return BadRequest(ApiResponse<bool>.Fail("默认大纲不可删除，或大纲不存在"));
         return Ok(ApiResponse<bool>.Ok(true));
@@ -81,11 +90,12 @@ public sealed class StoryOutlinesController : ControllerBase
 
     /// <summary>提交大纲调整任务（展开/合并指定章节）。</summary>
     [HttpPost("{outlineId:guid}/adjust")]
-    public ActionResult<ApiResponse<string>> Adjust(
+    public async Task<ActionResult<ApiResponse<string>>> Adjust(
         Guid projectId,
         Guid outlineId,
-        [FromBody] AdjustOutlineRequest request)
+        [FromBody] AdjustOutlineRequest request,CancellationToken cancellationToken)
     {
+        if(await ProtectedRoleProject(projectId,cancellationToken)||await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken)) return Conflict(ApiResponse<string>.Fail("首案禁止自动大纲调整。"));
         if (string.IsNullOrWhiteSpace(request.Instruction))
             return BadRequest(ApiResponse<string>.Fail("调整指令不能为空"));
         if (request.TargetChapterNumbers.Count == 0)
@@ -104,8 +114,9 @@ public sealed class StoryOutlinesController : ControllerBase
 
     /// <summary>批量为大纲下所有缺失计划字段的章节补充 Conflict / EmotionCurve / MustIncludePoints。</summary>
     [HttpPost("{outlineId:guid}/enrich-chapter-plans")]
-    public ActionResult<ApiResponse<string>> EnrichChapterPlans(Guid projectId, Guid outlineId)
+    public async Task<ActionResult<ApiResponse<string>>> EnrichChapterPlans(Guid projectId, Guid outlineId,CancellationToken ct)
     {
+        if(await ProtectedRoleProject(projectId,ct)||await MuseSpace.Api.Services.NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,ct)) return Conflict(ApiResponse<string>.Fail("首案禁止自动大纲扩展。"));
         var userId = CurrentUserId;
         _backgroundJobs.Enqueue<ChapterPlanEnrichJob>(
             job => job.ExecuteByOutlineAsync(projectId, outlineId, userId));

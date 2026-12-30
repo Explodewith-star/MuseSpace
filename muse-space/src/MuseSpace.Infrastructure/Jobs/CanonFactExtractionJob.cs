@@ -13,6 +13,7 @@ using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Jobs;
 
@@ -88,14 +89,27 @@ public sealed class CanonFactExtractionJob
             if (origin is not null && !origin.Matches(chapter, true)) return false;
             var sourceTextHash = ChapterStoryText.Fingerprint(text);
 
-            var characters = await _characterRepo.GetByProjectAsync(projectId);
+            var characters = NativeFirstCaseApproval.IsConfigured ? [] : await _characterRepo.GetByProjectAsync(projectId);
             var charsText = characters.Count == 0
                 ? "（暂无角色）"
                 : string.Join("\n", characters.Select(c => $"- {c.Id} | {c.Name}"));
 
+            var formalRows = NativeFirstCaseApproval.IsConfigured
+                ? await NativeFirstCaseApproval.SelectedRowsAsync<CanonFact>(_db,"facts",x=>x.Id) : null;
+            var formalIds=formalRows?.Select(x=>x.Id).ToHashSet();
+            if(formalRows is not null)
+            {
+                var live=await _db.CanonFacts.AsNoTracking().Where(x=>formalIds!.Contains(x.Id)).ToListAsync();
+                if(live.Count!=formalRows.Count || formalRows.Any(p=>!live.Any(x=>x.Id==p.Id && x.StoryProjectId==p.StoryProjectId &&
+                    x.StoryOutlineId==p.StoryOutlineId && x.FactType==p.FactType && x.FactKey==p.FactKey && x.FactValue==p.FactValue &&
+                    x.SourceChapterId==p.SourceChapterId && x.SourceTextHash==p.SourceTextHash && x.IsLocked==p.IsLocked &&
+                    x.InvalidatedByChapterId==p.InvalidatedByChapterId && x.SubjectId==p.SubjectId && x.ObjectId==p.ObjectId)))
+                    throw new LocalDotHoldException();
+            }
             var chapters = (await _chapterRepo.GetByOutlineAsync(projectId, chapter.StoryOutlineId))
                 .ToDictionary(item => item.Id);
-            var existingFacts = (await _factRepo.GetActiveByOutlineAsync(projectId, chapter.StoryOutlineId))
+            var existingFacts = (formalIds is null ? await _factRepo.GetActiveByOutlineAsync(projectId, chapter.StoryOutlineId)
+                : formalRows!)
                 .Where(fact => !fact.SourceChapterId.HasValue
                     || (chapters.TryGetValue(fact.SourceChapterId.Value, out var source)
                         && source.Number <= chapter.Number
@@ -123,6 +137,7 @@ public sealed class CanonFactExtractionJob
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
 
             var ctx = new AgentRunContext { UserId = userId, ProjectId = projectId };
+            LocalDotPhases.PinStructuralAgentContext(ctx, origin);
             var result = await _agentRunner.RunAsync(
                 CanonFactExtractionAgentDefinition.AgentName, prompt, ctx);
 
@@ -139,6 +154,36 @@ public sealed class CanonFactExtractionJob
                 _logger.LogWarning("[CanonFactExtract] Failed to parse output for chapter {ChapterId}", chapterId);
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "无法解析 AI 输出");
                 return false;
+            }
+
+            if (origin is not null && await StagedDerivedPublication.RequiresStagingAsync(_db, origin))
+            {
+                if (output.NewFacts is null || output.Invalidations is null || output.Invalidations.Count != 0) return false;
+                if (output.NewFacts.Any(f => string.IsNullOrWhiteSpace(f.FactType) ||
+                    string.IsNullOrWhiteSpace(f.FactKey) || string.IsNullOrWhiteSpace(f.FactValue))) return false;
+                // Rediscovering an identical established fact is a no-op; a conflicting assertion is not auto-published.
+                var candidates = new List<CanonFact>();
+                foreach (var f in output.NewFacts)
+                {
+                    var existing = await _factRepo.GetByKeyAsync(projectId, chapter.StoryOutlineId, f.FactType!, f.FactKey!);
+                    if (existing is not null)
+                    {
+                        if (formalIds is not null && !formalIds.Contains(existing.Id) || existing.InvalidatedByChapterId.HasValue || existing.FactValue != f.FactValue) return false;
+                        continue;
+                    }
+                    candidates.Add(new CanonFact
+                    {
+                        StoryProjectId = projectId, StoryOutlineId = chapter.StoryOutlineId,
+                        FactType = f.FactType!, FactKey = f.FactKey!, FactValue = f.FactValue!,
+                        SubjectId = Helpers.CharacterNameMatcher.FindBestMatch(f.SubjectName, characters.ToList()),
+                        ObjectId = Helpers.CharacterNameMatcher.FindBestMatch(f.ObjectName, characters.ToList()),
+                        SourceChapterId = chapterId, SourceTextHash = sourceTextHash, Notes = f.Notes,
+                        Confidence = Math.Clamp(f.Confidence ?? 1.0, 0.0, 1.0),
+                    });
+                }
+                var staged = await StagedDerivedPublication.StageAsync(_db, origin, "facts", candidates);
+                if (staged) await _progressNotifier.NotifyDoneAsync(projectId, TaskType, "事实候选待采用，尚未发布");
+                return staged;
             }
 
             await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "facts",

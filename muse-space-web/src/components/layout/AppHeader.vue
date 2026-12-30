@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import AppThemeToggle from './AppThemeToggle.vue'
 import UserMenu from './UserMenu.vue'
 
@@ -26,6 +26,7 @@ defineProps<Props>()
     </div>
     <div class="app-header__right">
       <slot name="right" />
+      <span class="app-header__bridge" title="当前生成经本地模型桥接应答，顶栏模型名为配置名">桥接模式</span>
       <UserMenu />
       <AppThemeToggle />
     </div>
@@ -81,6 +82,8 @@ defineProps<Props>()
   color: var(--color-text-primary);
   letter-spacing: -0.3px;
 }
+
+.app-header__bridge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--color-accent, #d97706); color: var(--color-accent, #d97706); white-space: nowrap; }
 
 .app-header__title {
   font-size: 15px;

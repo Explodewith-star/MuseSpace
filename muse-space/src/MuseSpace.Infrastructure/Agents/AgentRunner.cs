@@ -5,6 +5,7 @@ using MuseSpace.Application.Abstractions.Agents;
 using MuseSpace.Application.Abstractions.Llm;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Agents;
 
@@ -79,6 +80,27 @@ public sealed class AgentRunner : IAgentRunner
                 Success = false,
                 AgentName = agentName,
                 ErrorMessage = $"No agent registered with name '{agentName}'.",
+            };
+        }
+
+        // Private Dot structure stages retain the original same-task native receipt and staged
+        // publication evidence; do not duplicate the full manuscript in shared agent_runs.
+        // Flags and registered definitions above still apply. All other calls retain the ordinary audit.
+        if (LocalDotPhases.Enabled || LocalDotPhases.HasSession)
+        {
+            await LocalDotPhases.RequireStructuralAgentAsync(agentName, definition, context, cancellationToken);
+            var privateClock = Stopwatch.StartNew();
+            var privateSteps = new List<AgentStep>();
+            var answer = await RunSimpleAsync(definition, userInput, context, privateSteps, cancellationToken);
+            privateClock.Stop();
+            _logger.LogInformation("[PrivateDotStructure] {AgentName} RunId={RunId} Steps={Steps} Duration={DurationMs}ms Success={Success}",
+                agentName, context.RunId, privateSteps.Count, privateClock.ElapsedMilliseconds, answer.Success);
+            return new AgentRunResult
+            {
+                Success = answer.Success, Output = answer.Output, ErrorMessage = answer.ErrorMessage,
+                AgentName = answer.AgentName, Steps = answer.Steps,
+                DurationMs = privateClock.ElapsedMilliseconds,
+                TotalInputTokens = context.TotalInputTokens, TotalOutputTokens = context.TotalOutputTokens,
             };
         }
 

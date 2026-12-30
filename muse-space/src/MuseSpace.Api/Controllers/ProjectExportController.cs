@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Api.Authorization;
+using MuseSpace.Api.Services;
 using MuseSpace.Application.Abstractions.Export;
 using MuseSpace.Contracts.Common;
 using MuseSpace.Contracts.Export;
+using MuseSpace.Infrastructure.Persistence;
 
 namespace MuseSpace.Api.Controllers;
 
@@ -12,15 +14,9 @@ namespace MuseSpace.Api.Controllers;
 [ApiController]
 [Route("api/projects/{projectId:guid}/export")]
 [ProjectAccess]
-public sealed class ProjectExportController : ControllerBase
+public sealed class ProjectExportController(IChapterExportService exportService, MuseSpaceDbContext db,
+    IConfiguration configuration, IWebHostEnvironment host) : ControllerBase
 {
-    private readonly IChapterExportService _exportService;
-
-    public ProjectExportController(IChapterExportService exportService)
-    {
-        _exportService = exportService;
-    }
-
     /// <summary>
     /// 导出章节为 md / txt。返回 file stream。
     /// 查询参数：
@@ -68,7 +64,26 @@ public sealed class ProjectExportController : ControllerBase
             IncludeDraftFallback = includeDraft,
         };
 
-        var result = await _exportService.ExportAsync(projectId, options, cancellationToken);
+        AdoptedChapterExport? selection = null;
+        if (ProtectedAuthorAdmission.IsHost(host.EnvironmentName))
+        {
+            if (chapterId is not Guid selectedChapter)
+                return Conflict(ApiResponse<string>.Fail("此私有入口仅允许导出当前获准的单章采用版。"));
+            var manuscripts = new ProtectedAuthorManuscriptController(db, configuration, host)
+            {
+                ControllerContext = ControllerContext
+            };
+            var read = await manuscripts.ReadForExport(projectId, selectedChapter, cancellationToken);
+            if (read.Result is not OkObjectResult
+                {
+                    Value: ApiResponse<ProtectedAuthorManuscriptController.Manuscript>
+                        { Data: { Version: { } version, Adoption: { } adopted } }
+                })
+                return read.Result ?? Conflict(ApiResponse<string>.Fail("当前采用版本待核，无法导出。"));
+            selection = new(selectedChapter, adopted.Id, version.Content);
+        }
+
+        var result = await exportService.ExportAsync(projectId, options, cancellationToken, selection);
         if (result is null)
         {
             return NotFound(ApiResponse<string>.Fail("项目不存在"));

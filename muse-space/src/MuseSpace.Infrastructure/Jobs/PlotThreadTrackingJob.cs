@@ -13,6 +13,7 @@ using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 using MuseSpace.Infrastructure.Persistence;
+using MuseSpace.Infrastructure.Llm;
 
 namespace MuseSpace.Infrastructure.Jobs;
 
@@ -114,7 +115,19 @@ public sealed class PlotThreadTrackingJob
             }
 
             // 2. 当前线索清单
-            var threads = await _threadRepo.GetByProjectAsync(projectId);
+            var formalRows=NativeFirstCaseApproval.IsConfigured
+                ? await NativeFirstCaseApproval.SelectedRowsAsync<PlotThread>(_db,"threads",x=>x.Id) : null;
+            var formalIds=formalRows?.Select(x=>x.Id).ToHashSet();
+            if(formalRows is not null){
+                var live=await _db.PlotThreads.AsNoTracking().Where(x=>formalIds!.Contains(x.Id)).ToListAsync();
+                if(live.Count!=formalRows.Count || formalRows.Any(p=>!live.Any(x=>x.Id==p.Id && x.StoryProjectId==p.StoryProjectId &&
+                    x.OutlineId==p.OutlineId && x.ChainId==p.ChainId && x.Title==p.Title && x.Description==p.Description &&
+                    x.Status==p.Status && x.Importance==p.Importance && x.PlantedInChapterId==p.PlantedInChapterId &&
+                    x.ResolvedInChapterId==p.ResolvedInChapterId && x.ResolvedInOutlineId==p.ResolvedInOutlineId &&
+                    x.Visibility==p.Visibility))) throw new LocalDotHoldException();
+            }
+            var threads = formalIds is null ? await _threadRepo.GetByProjectAsync(projectId) :
+                formalRows!;
             var threadsText = threads.Count == 0
                 ? "（暂无）"
                 : string.Join("\n", threads.Select(t =>
@@ -133,6 +146,7 @@ public sealed class PlotThreadTrackingJob
             await _progressNotifier.NotifyGeneratingAsync(projectId, TaskType);
 
             var ctx = new AgentRunContext { UserId = userId, ProjectId = projectId };
+            LocalDotPhases.PinStructuralAgentContext(ctx, origin);
             var result = await _agentRunner.RunAsync(
                 PlotThreadTrackingAgentDefinition.AgentName, prompt, ctx);
 
@@ -152,6 +166,25 @@ public sealed class PlotThreadTrackingJob
                 _logger.LogWarning("[PlotThreadTracking] Failed to parse output for project {ProjectId}", projectId);
                 await _progressNotifier.NotifyFailedAsync(projectId, TaskType, "无法解析 AI 输出");
                 return false;
+            }
+
+            if (origin is not null && await StagedDerivedPublication.RequiresStagingAsync(_db, origin))
+            {
+                if (output.NewThreads is null || output.Updates is null ||
+                    output.NewThreads.Any(n => string.IsNullOrWhiteSpace(n.Title))) return false;
+                // Do not infer ownership or rewrite an existing thread in this narrow path.
+                if (output.Updates.Any(u => !Enum.TryParse<ForeshadowingStatus>(u.NewStatus, true, out var status)
+                    || !threads.Any(t => t.Id == u.Id && t.OutlineId == origin.OutlineId && t.Status == status))) return false;
+                var candidates = output.NewThreads.Select(n => new PlotThread
+                {
+                    StoryProjectId = origin.ProjectId, Title = n.Title!, Description = n.Description,
+                    Importance = string.IsNullOrWhiteSpace(n.Importance) ? "Medium" : n.Importance,
+                    Status = ForeshadowingStatus.Introduced, PlantedInChapterId = origin.ChapterId,
+                    OutlineId = origin.OutlineId, ChainId = currentChainId, Visibility = PlotThreadVisibility.ThisOutline,
+                }).ToList();
+                var staged = await StagedDerivedPublication.StageAsync(_db, origin, "threads", candidates);
+                if (staged) await _progressNotifier.NotifyDoneAsync(projectId, TaskType, "伏笔候选待采用，尚未发布");
+                return staged;
             }
 
             await using var write = await DraftOutputWrite.BeginAsync(_db, origin, "threads",

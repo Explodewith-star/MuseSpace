@@ -14,6 +14,7 @@ import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppModal from '@/components/base/AppModal.vue'
 import PendingSuggestionPanel from '@/components/base/PendingSuggestionPanel.vue'
+import RelationshipGraph from './RelationshipGraph.vue'
 import { initCharactersState } from './hooks'
 
 const route = useRoute()
@@ -221,8 +222,11 @@ function toggleExpand(id: string) {
       </div>
     </div>
 
+    <RelationshipGraph v-if="characters.length" :characters="characters" />
+
     <!-- 引导文案 -->
     <p class="page__guide">当前列表显示大纲内角色。可从本项目的角色池批量加入角色。</p>
+    <p class="page__guide">身份表幸存计数：存活 {{ characters.filter(c => c.lifeStatus === 'Alive').length }} · 死亡 {{ characters.filter(c => c.lifeStatus === 'Dead').length }} · 未标记 {{ characters.filter(c => !c.lifeStatus || c.lifeStatus === 'Unknown').length }}（状态变更经作者确认更新身份表后计数才变）</p>
     <p v-if="outlinesLoading" role="status">正在加载大纲…</p>
     <p v-else-if="outlinesError">大纲暂未加载。<button type="button" @click="loadOutlines">重试</button></p>
 
@@ -608,6 +612,18 @@ function toggleExpand(id: string) {
           placeholder="角色绝对不会做的事..."
           :rows="2"
         />
+        <label><input v-model="createForm.writerVisible" type="checkbox" /> 写手可见（角色卡注入写手；含秘密请取消，仅供评审）</label>
+          <AppInput v-model="createForm.identityType" label="身份表-身份类型" placeholder="如：入梦者 / 村民 / 其他" />
+          <AppInput v-model="createForm.lifeStatus" label="身份表-生死状态" placeholder="Alive / Dead / Unknown" />
+          <AppInput v-model="createForm.currentLocation" label="身份表-当前位置" />
+          <label><input v-model="createForm.identityLocked" type="checkbox" /> 锁定身份表（生成流程不得自动改）</label>
+          <AppInput v-model="createForm.relationships" label="状态机-关系" placeholder="如：与唐果互相提防" />
+          <AppInput v-model="createForm.injuryState" label="状态机-伤势" placeholder="如：掌心烫伤 / 重伤卧床" />
+          <AppInput v-model="createForm.bodyTemperature" label="状态机-体温" placeholder="如：持续下降，手凉无白雾" />
+          <AppInput v-model="createForm.stance" label="状态机-立场" placeholder="如：中立算账" />
+          <AppInput v-model="createForm.arcStage" label="状态机-弧光阶段" placeholder="如：功能化→有私心" />
+          <AppInput v-model="createForm.signatureActions" label="标志动作/标志物" placeholder="逗号分隔，如：贴着地面,笔记本（每人两次高光）" />
+          <AppInput v-model="createForm.valuesAnchor" label="价值观锚点（对手必填）" placeholder="如：账平村安，真相不如盼头" />
         <AppTextarea
           v-model="createForm.publicSecrets"
           label="公开秘密"
@@ -677,6 +693,18 @@ function toggleExpand(id: string) {
         <AppTextarea v-model="editForm.speakingStyle" label="说话风格" :rows="2" />
         <div class="form-section-title">约束与状态</div>
         <AppTextarea v-model="editForm.forbiddenBehaviors" label="禁止行为" :rows="2" />
+        <label><input v-model="editForm.writerVisible" type="checkbox" /> 写手可见（角色卡注入写手；含秘密请取消，仅供评审）</label>
+          <AppInput v-model="editForm.identityType" label="身份表-身份类型" placeholder="如：入梦者 / 村民 / 其他" />
+          <AppInput v-model="editForm.lifeStatus" label="身份表-生死状态" placeholder="Alive / Dead / Unknown" />
+          <AppInput v-model="editForm.currentLocation" label="身份表-当前位置" />
+          <label><input v-model="editForm.identityLocked" type="checkbox" /> 锁定身份表（生成流程不得自动改）</label>
+          <AppInput v-model="editForm.relationships" label="状态机-关系" placeholder="如：与唐果互相提防" />
+          <AppInput v-model="editForm.injuryState" label="状态机-伤势" placeholder="如：掌心烫伤 / 重伤卧床" />
+          <AppInput v-model="editForm.bodyTemperature" label="状态机-体温" placeholder="如：持续下降，手凉无白雾" />
+          <AppInput v-model="editForm.stance" label="状态机-立场" placeholder="如：中立算账" />
+          <AppInput v-model="editForm.arcStage" label="状态机-弧光阶段" placeholder="如：功能化→有私心" />
+          <AppInput v-model="editForm.signatureActions" label="标志动作/标志物" placeholder="逗号分隔，如：贴着地面,笔记本（每人两次高光）" />
+          <AppInput v-model="editForm.valuesAnchor" label="价值观锚点（对手必填）" placeholder="如：账平村安，真相不如盼头" />
         <AppInput v-model="editForm.currentState" label="当前状态" />
         <AppInput v-model="editForm.tags" label="标签" placeholder="多个标签用逗号分隔" />
       </div>

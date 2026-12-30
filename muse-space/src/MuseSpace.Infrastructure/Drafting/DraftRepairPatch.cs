@@ -28,7 +28,7 @@ public static partial class DraftRepairPatch
     private sealed record Edit(string? Before, string? After);
     private sealed record Patch(List<Edit?>? Edits);
 
-    public static (string? Text, string? Error) Apply(string source, string response, DraftParagraphAudit? scope = null)
+    public static (string? Text, string? Error) Apply(string source, string response, DraftParagraphAudit? scope = null, int? budgetOverride = null)
     {
         if (scope is not null && (!scope.Complete || scope.Total != scope.Reviewed || scope.TextHash != ChapterStoryText.Fingerprint(source)
             || scope.Issues.Count == 0 || scope.Issues.Any(i => i.Kind != "conflict")))
@@ -38,7 +38,7 @@ public static partial class DraftRepairPatch
             return (null, "修复没有提供 1 至 6 处有效的局部替换。");
         var spans = new List<(int Start, int End, string After)>();
         var pending = scope?.Issues.Select(i => i.Point).ToHashSet();
-        var budget = Math.Min(1200, Math.Max(120, source.Length / 3));
+        var budget = budgetOverride ?? Math.Min(1200, Math.Max(120, source.Length / 3));
         foreach (var edit in changes)
         {
             if (edit is null || string.IsNullOrWhiteSpace(edit.Before) || string.IsNullOrWhiteSpace(edit.After)

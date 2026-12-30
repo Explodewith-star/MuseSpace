@@ -17,8 +17,10 @@ public sealed class StoryOutlineResponse
     public string DivergencePolicy { get; init; } = "SoftCanon";
     public int? TargetChapterCount { get; init; }
     public string? OutlineSummary { get; init; }
+    public bool WriterVisible { get; init; }
     public bool IsDefault { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
     public int ChapterCount { get; init; }
+    public List<OutlineVolumeDto> Volumes { get; init; } = [];
 }

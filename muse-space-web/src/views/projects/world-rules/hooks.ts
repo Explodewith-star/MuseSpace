@@ -11,6 +11,8 @@ const emptyForm = (): CreateWorldRuleForm => ({
   category: '',
   priority: 5,
   isHardConstraint: false,
+  writerVisible: true,
+  ruleKind: 'World', boundary: '', exceptions: '', isLocked: false, forbiddenPhrases: '',
 })
 
 export function initWorldRulesState() {
@@ -59,8 +61,13 @@ export function initWorldRulesState() {
         category: createForm.category || undefined,
         priority: createForm.priority,
         isHardConstraint: createForm.isHardConstraint,
+        writerVisible: createForm.writerVisible,
+        ruleKind: createForm.ruleKind, boundary: createForm.boundary || undefined,
+        exceptions: createForm.exceptions || undefined, isLocked: createForm.isLocked,
+        forbiddenPhrases: createForm.forbiddenPhrases || undefined,
       })
       rules.value.push(rule)
+      await loadRules()
       drawerOpen.value = false
       toast.success('规则添加成功')
     } catch {
@@ -118,6 +125,8 @@ function useEditRule(
     category: '',
     priority: 5,
     isHardConstraint: false,
+  writerVisible: true,
+    ruleKind: 'World', boundary: '', exceptions: '', isLocked: false, forbiddenPhrases: '',
   })
   const editTrigger = ref(0)
   const editLoading = ref(false)
@@ -132,6 +141,9 @@ function useEditRule(
         category: r.category ?? '',
         priority: r.priority,
         isHardConstraint: r.isHardConstraint,
+        writerVisible: r.writerVisible,
+        ruleKind: r.ruleKind ?? 'World', boundary: r.boundary ?? '', exceptions: r.exceptions ?? '',
+        isLocked: r.isLocked ?? false, forbiddenPhrases: r.forbiddenPhrases ?? '',
       })
     }
     editDrawerOpen.value = true
@@ -152,6 +164,10 @@ function useEditRule(
         category: editForm.category || undefined,
         priority: editForm.priority,
         isHardConstraint: editForm.isHardConstraint,
+        writerVisible: editForm.writerVisible,
+        ruleKind: editForm.ruleKind, boundary: editForm.boundary || undefined,
+        exceptions: editForm.exceptions || undefined, isLocked: editForm.isLocked,
+        forbiddenPhrases: editForm.forbiddenPhrases || undefined,
       })
       const idx = (rules.value ?? []).findIndex((r) => r.id === updated.id)
       if (idx !== -1) rules.value!.splice(idx, 1, updated)
