@@ -300,3 +300,231 @@ public static class AntagonistDetector
         return warnings;
     }
 }
+
+/// <summary>2026-12-30 优化①规则预埋校验：规则显形（正文首次把规则说破）之前，
+/// 须先有物象埋点——规则锚点物象先以具体描写出现、且当时不解释。
+/// 锚点来源（可靠优先）：规则描述/边界中作者登记的「物象：X、Y」＞引号内术语＞标题分段。
+/// 显形句 = 含锚点且含解释标记（规则是/所谓/这意味着/必须/不能/一旦…）的句子，或标题原文出现。
+/// 埋点句 = 显形之前含锚点但不含解释标记的句子。全部建议级，不阻断。</summary>
+public static class RulePreembeddingDetector
+{
+    public sealed record RuleInput(string Title, string? Description, string? Boundary);
+    public sealed record Evaluation(string RuleTitle, IReadOnlyList<string> Anchors, int RevealChapter,
+        string RevealSentence, bool Planted, int? PlantedChapter, string? PlantedSentence, string Detail);
+
+    private static readonly string[] ExpositionMarkers =
+        ["规则是", "所谓", "这意味着", "也就是说", "换句话说", "原来", "记住", "必须", "不能", "不许",
+         "只有", "一旦", "否则", "才会", "就会", "只能", "代价是", "条件是", "说白了", "其实是"];
+    private static readonly HashSet<string> GenericAnchors = new(
+        ["规则", "世界", "设定", "代价", "条件", "限制", "边界", "例外", "机制", "系统", "能力", "力量"]);
+
+    public static IReadOnlyList<string> AnchorsOf(RuleInput rule)
+    {
+        var anchors = new List<string>();
+        void Add(string raw)
+        {
+            var term = raw.Trim().Trim('「', '」', '『', '』', '《', '》', '“', '”', '"', '\'', ' ');
+            if (term.Length is >= 2 and <= 8 && !GenericAnchors.Contains(term) && !anchors.Contains(term))
+                anchors.Add(term);
+        }
+        // 作者显式登记：物象：引魂烛、交接本 / 锚点:木牌
+        foreach (var text in new[] { rule.Description, rule.Boundary })
+        {
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                         text, @"(?:物象|锚点)\s*[:：]\s*([^\n。；;]+)"))
+                foreach (var part in m.Groups[1].Value.Split([',', '，', '、', '/', ' '],
+                             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    Add(part);
+            // 引号内术语
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                         text, @"[「『《“]([^」』》”]{2,8})[」』》”]"))
+                Add(m.Groups[1].Value);
+        }
+        if (anchors.Count == 0)
+        {
+            // 标题分段 + 子词锚点：如「安全区限时」→安全区/限时，「排期即生死簿」→排期/生死簿，
+            // 正文多以子词物象出现而非标题原文；作者登记物象/引号术语时不走此路（更可靠）。
+            foreach (var part in rule.Title.Split(
+                         ['：', ':', '，', ',', '、', '与', '和', '的', '即', '·', '-', '—', ' ', '（', '）', '(', ')'],
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                Add(part);
+                var seg = part.TrimStart('被', '借');
+                if (seg.Length >= 4) { Add(seg[..3]); Add(seg[..2]); Add(seg[^2..]); }
+                else if (seg.Length == 3) { Add(seg[..2]); Add(seg[^2..]); }
+            }
+        }
+        return anchors.Take(8).ToList();
+    }
+
+    private static bool IsExposition(string sentence) =>
+        ExpositionMarkers.Any(m => sentence.Contains(m, StringComparison.Ordinal));
+
+    /// <summary>对每条规则在有序语料（前章定稿+本章草稿，或全案定稿）中找首次显形并核埋点。
+    /// 未显形的规则不报（尚未说破，无需预埋结论）。</summary>
+    public static IReadOnlyList<Evaluation> Evaluate(IEnumerable<RuleInput> rules,
+        IReadOnlyList<(int Chapter, string Text)> corpus)
+    {
+        var ordered = corpus.OrderBy(c => c.Chapter).ToList();
+        var sentences = ordered
+            .SelectMany(c => RuleViolationDetector.SplitSentences(c.Text)
+                .Select(s => (c.Chapter, Sentence: s.Trim())))
+            .Where(x => x.Sentence.Length > 0).ToList();
+        var result = new List<Evaluation>();
+        foreach (var rule in rules)
+        {
+            var anchors = AnchorsOf(rule);
+            if (anchors.Count == 0) continue;
+            var revealIndex = sentences.FindIndex(x =>
+                (anchors.Any(a => x.Sentence.Contains(a, StringComparison.Ordinal)) && IsExposition(x.Sentence))
+                || (rule.Title.Length >= 4 && x.Sentence.Contains(rule.Title, StringComparison.Ordinal)));
+            if (revealIndex < 0) continue;
+            var reveal = sentences[revealIndex];
+            var planted = sentences.Take(revealIndex).FirstOrDefault(x =>
+                anchors.Any(a => x.Sentence.Contains(a, StringComparison.Ordinal)) && !IsExposition(x.Sentence));
+            var hasPlant = planted.Sentence is not null;
+            result.Add(new Evaluation(rule.Title, anchors, reveal.Chapter, Truncate(reveal.Sentence),
+                hasPlant, hasPlant ? planted.Chapter : null,
+                hasPlant ? Truncate(planted.Sentence!) : null,
+                hasPlant
+                    ? $"规则「{rule.Title}」第{reveal.Chapter}章显形，物象「{string.Join("、", anchors)}」已于第{planted.Chapter}章埋点"
+                    : $"规则「{rule.Title}」在第{reveal.Chapter}章显形，但显形前无物象埋点（锚点：{string.Join("、", anchors)}）；建议在显形前至少一章先让锚点物象以具体描写出现、不解释，显形时读者才有「原来如此」的回扣"));
+        }
+        return result;
+    }
+
+    internal static string Truncate(string s, int max = 90) =>
+        s.Length <= max ? s : s[..max] + "…";
+}
+
+/// <summary>2026-12-30 优化②解释对白检测：说明书式对白标记。
+/// 长对白（≥80字）/规则复述（对白内规则标记密集）/主题句（格言式总结）三类，附密度。
+/// 建议级：标记供作者改成动作/物象/冲突承载信息，不阻断。</summary>
+public static class ExpositoryDialogueDetector
+{
+    public sealed record Flag(int Chapter, string Snippet, int Length, IReadOnlyList<string> Reasons);
+    public sealed record ChapterReport(int Chapter, int DialogueCount, int DialogueChars,
+        int FlaggedCount, int FlaggedChars, double Density, IReadOnlyList<Flag> Flags);
+
+    public const int LongDialogueChars = 80;
+    private static readonly string[] RuleMarkers =
+        ["规则", "必须", "不能", "不许", "只有", "一旦", "否则", "这意味着", "也就是说", "所谓",
+         "记住", "条件", "代价", "因为", "所以", "换句话说", "说白了"];
+    private static readonly string[] ThemeMarkers =
+        ["说到底", "归根结底", "这世上", "人这一辈子", "从来都是", "终究", "不过是",
+         "活着的人", "死去的人", "放不下", "走不了", "人啊", "其实都"];
+
+    public static IReadOnlyList<string> DialoguesOf(string text)
+    {
+        var result = new List<string>();
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                     text, "“([^”]{2,})”|「([^」]{2,})」"))
+        {
+            var body = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            result.Add(body.Trim());
+        }
+        return result;
+    }
+
+    public static ChapterReport AnalyzeChapter(int chapter, string text)
+    {
+        var dialogues = DialoguesOf(text ?? "");
+        var flags = new List<Flag>();
+        foreach (var d in dialogues)
+        {
+            var reasons = new List<string>();
+            if (d.Length >= LongDialogueChars) reasons.Add($"长对白{d.Length}字");
+            var ruleHits = RuleMarkers.Count(m => d.Contains(m, StringComparison.Ordinal));
+            if (d.Length >= 40 && ruleHits >= 2) reasons.Add($"规则复述（标记{ruleHits}处）");
+            var themeHits = ThemeMarkers.Where(m => d.Contains(m, StringComparison.Ordinal)).ToList();
+            if (d.Length >= 25 && themeHits.Count > 0) reasons.Add($"主题句（{string.Join("、", themeHits)}）");
+            if (reasons.Count > 0)
+                flags.Add(new Flag(chapter, RulePreembeddingDetector.Truncate(d, 110), d.Length, reasons));
+        }
+        var totalChars = dialogues.Sum(d => d.Length);
+        var flaggedChars = flags.Sum(f => f.Length);
+        return new ChapterReport(chapter, dialogues.Count, totalChars, flags.Count, flaggedChars,
+            totalChars == 0 ? 0 : Math.Round((double)flaggedChars / totalChars, 3), flags);
+    }
+
+    /// <summary>章节是否值得提示：标记≥2条，或解释对白占对白字数&gt;35%。</summary>
+    public static bool NeedsAttention(ChapterReport report) =>
+        report.FlaggedCount >= 2 || report.Density > 0.35;
+}
+
+/// <summary>2026-12-30 优化③神秘压迫感检查清单（进评审，建议级）：
+/// 鬼神秘留白 / 压迫三源（环境·规则·人心）/ 退路封死 / 倒计时 / 代价可见。
+/// 确定性标记词核查并给出证据计数；恐怖场景才启用（有鬼物在场或压迫标记密集），
+/// 日常章不噪音。清单同时写入评审提示词供模型复核（不单独降分）。</summary>
+public static class MysteryPressureChecklist
+{
+    public sealed record Item(string Key, string Label, bool Passed, string Evidence, string Advice);
+    public sealed record Report(IReadOnlyList<Item> Items, int PassedCount, bool Applicable)
+    {
+        public int TotalCount => Items.Count;
+        public IReadOnlyList<Item> Failed => Items.Where(i => !i.Passed).ToList();
+    }
+
+    private static readonly string[] PresenceMarkers =
+        ["鬼", "亡魂", "魂", "影子", "脚步声", "哭声", "敲门声", "它站在", "它在", "那东西", "黑影"];
+    private static readonly string[] ExplanationMarkers =
+        ["原来是", "真相是", "其实它就是", "说白了就是", "谜底是", "解释得通"];
+    private static readonly string[] EnvironmentMarkers =
+        ["黑暗", "漆黑", "寒意", "冰冷", "雾", "死寂", "安静得", "滴水", "钟声", "霉味", "阴冷", "凉气", "熄灯", "灯灭", "停电", "冷气", "发冷"];
+    private static readonly string[] RulePressureMarkers =
+        ["不能", "必须", "不许", "一旦", "否则", "只剩", "规矩", "禁忌", "千万别"];
+    private static readonly string[] HumanPressureMarkers =
+        ["怀疑", "瞒着", "撒谎", "不信", "盯着", "质问", "防备", "试探", "心虚", "不敢说"];
+    private static readonly string[] RetreatSealedMarkers =
+        ["打不开", "出不去", "退路", "封死", "没信号", "信号全无", "回不去", "走不了", "电梯停",
+         "门锁死", "锁死了", "无路可退", "困在"];
+    private static readonly string[] CostMarkers =
+        ["体温", "流血", "代价", "折寿", "发抖", "脸色发白", "站不稳", "疼得"];
+
+    private static int DistinctHits(string text, string[] markers) =>
+        markers.Count(m => text.Contains(m, StringComparison.Ordinal));
+    private static string HitsText(string text, string[] markers)
+    {
+        var hits = markers.Where(m => text.Contains(m, StringComparison.Ordinal)).ToList();
+        return hits.Count == 0 ? "无标记" : string.Join("、", hits.Take(5));
+    }
+
+    public static Report Evaluate(string text)
+    {
+        text ??= "";
+        var presence = DistinctHits(text, PresenceMarkers);
+        var explanation = DistinctHits(text, ExplanationMarkers);
+        var environment = DistinctHits(text, EnvironmentMarkers);
+        var rulePressure = DistinctHits(text, RulePressureMarkers);
+        var humanPressure = DistinctHits(text, HumanPressureMarkers);
+        var countdown = System.Text.RegularExpressions.Regex.IsMatch(text,
+            @"还剩[^，。]{0,6}(分钟|小时|天)|天亮前|子时|倒计时|来不及|只剩[^，。]{0,6}(分钟|小时|天|时辰)|时辰一到|天一亮|截止|到期|限时|月底前");
+        var items = new List<Item>
+        {
+            new("ghost_mystery", "鬼神秘留白", presence >= 1 && explanation == 0,
+                $"鬼物在场标记{presence}类（{HitsText(text, PresenceMarkers)}），解释揭底标记{explanation}类",
+                "让鬼物只以物象/声响/后果在场，本章不解释其来历与全貌，留白到后续章"),
+            new("pressure_environment", "压迫源·环境", environment >= 2,
+                $"环境标记{environment}类（{HitsText(text, EnvironmentMarkers)}）",
+                "补至少两类环境压迫（光/温/声/味），且随场景推进加重而非一次铺满"),
+            new("pressure_rule", "压迫源·规则", rulePressure >= 1,
+                $"规则约束标记{rulePressure}类（{HitsText(text, RulePressureMarkers)}）",
+                "给本章一条可感知的约束（不能/必须/一旦…），让人物每个动作都有代价预期"),
+            new("pressure_human", "压迫源·人心", humanPressure >= 1,
+                $"人心标记{humanPressure}类（{HitsText(text, HumanPressureMarkers)}）",
+                "补一处人与人之间的不信任/隐瞒/试探，压迫不只来自鬼"),
+            new("retreat_sealed", "退路封死", DistinctHits(text, RetreatSealedMarkers) >= 1,
+                $"退路标记（{HitsText(text, RetreatSealedMarkers)}）",
+                "明确封死一条退路（门/信号/路/时间），人物只能向前处理"),
+            new("countdown", "倒计时", countdown,
+                countdown ? "有明确时限标记" : "无时限标记",
+                "给一个可计量的时限（天亮前/还剩X分钟/时辰），并在章内至少推进一次"),
+            new("cost_visible", "代价可见", DistinctHits(text, CostMarkers) >= 1,
+                $"代价标记（{HitsText(text, CostMarkers)}）",
+                "让代价落到身体/物件上可见（体温/伤/物件损耗），不只停留在口头警告"),
+        };
+        var applicable = presence >= 1 || environment + rulePressure >= 3;
+        return new Report(items, items.Count(i => i.Passed), applicable);
+    }
+}

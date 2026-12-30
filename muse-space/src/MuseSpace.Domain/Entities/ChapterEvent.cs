@@ -48,6 +48,13 @@ public class ChapterEvent
     public bool? AuthorManaged { get; set; }
     public string? SourceTextHash { get; set; }
 
+    /// <summary>因果链（round2-②）：导致本事件的前置事件 ID；null 且重要度高时断链预警。</summary>
+    public Guid? CauseEventId { get; set; }
+    /// <summary>起因陈述（无前置事件时的人工说明）。</summary>
+    public string? CauseText { get; set; }
+    /// <summary>后果陈述（本事件将导致什么）。</summary>
+    public string? EffectText { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

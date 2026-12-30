@@ -78,6 +78,8 @@ public sealed class DraftPipelineContext
 
     /// <summary>锁定规则（标题+硬违规短语），供评审确定性 rule_compliance 维度。</summary>
     public List<(string Title, string? ForbiddenPhrases)> LockedRules { get; } = [];
+    /// <summary>锁定/硬规则（标题/描述/边界），供评审规则预埋校验（显形前物象埋点）。</summary>
+    public List<(string Title, string? Description, string? Boundary)> RuleAnchors { get; } = [];
     /// <summary>本章出场人物状态（姓名/伤势/体温），供评审状态矛盾检测。</summary>
     public List<(string Name, string? InjuryState, string? BodyTemperature)> ParticipantStates { get; } = [];
     /// <summary>生产提示（伏笔应回收/逾期等建议级信息，进评审 ProgramChecks 不阻断）。</summary>

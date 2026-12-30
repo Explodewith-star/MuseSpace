@@ -11,6 +11,8 @@ import AppTextarea from '@/components/base/AppTextarea.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AppModal from '@/components/base/AppModal.vue'
 import ChapterExportDialog from './ChapterExportDialog.vue'
+import ProductionChecksPanel from './ProductionChecksPanel.vue'
+import Iteration2Panel from './Iteration2Panel.vue'
 import CreativeGuidanceDrawer from '../outline/components/CreativeGuidanceDrawer.vue'
 import { initChaptersState } from './hooks'
 import { triggerOutlinePlan } from '@/api/suggestions'
@@ -879,6 +881,8 @@ async function handleEnrichChapterPlans() {
 
 <template>
   <div class="page">
+    <ProductionChecksPanel :project-id="projectId" />
+    <Iteration2Panel :project-id="projectId" />
     <!-- Mode Tabs -->
     <div class="mode-tabs">
       <button

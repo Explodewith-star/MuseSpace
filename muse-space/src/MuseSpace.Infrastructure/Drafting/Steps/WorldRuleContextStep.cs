@@ -51,6 +51,8 @@ public sealed class WorldRuleContextStep : IDraftPipelineStep
             .ToList();
         foreach (var r in rules.Where(r => r.IsLocked))
             context.LockedRules.Add((r.Title, r.ForbiddenPhrases));
+        foreach (var r in rules.Where(r => r.IsLocked || r.IsHardConstraint))
+            context.RuleAnchors.Add((r.Title, r.Description, r.Boundary));
 
         context.PromptVariables["world_rules"] = string.Join("\n", worldRuleLines);
         // 作者标记写手可见的子集经 OriginalEvidence 注入写手；全量仍只进评审。

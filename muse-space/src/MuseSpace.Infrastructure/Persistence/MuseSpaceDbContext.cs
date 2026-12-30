@@ -53,6 +53,10 @@ public class MuseSpaceDbContext : DbContext
     public DbSet<BackgroundTaskRecord> BackgroundTasks => Set<BackgroundTaskRecord>();
     public DbSet<ChapterFinalVersion> ChapterFinalVersions => Set<ChapterFinalVersion>();
     public DbSet<ChapterDraftTrace> ChapterDraftTraces => Set<ChapterDraftTrace>();
+    // ── round2：知识台账 / 盲读评审 / 章节版本库 ──
+    public DbSet<KnowledgeEntry> KnowledgeEntries => Set<KnowledgeEntry>();
+    public DbSet<BlindReview> BlindReviews => Set<BlindReview>();
+    public DbSet<ChapterTextVersion> ChapterTextVersions => Set<ChapterTextVersion>();
 
     // ── memory schema：向量检索 ───────────────────────────────────────────────
     public DbSet<NovelChunkEmbedding> ChunkEmbeddings => Set<NovelChunkEmbedding>();
@@ -146,6 +150,23 @@ public class MuseSpaceDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.FinalText).HasColumnType("text");
             entity.HasIndex(e => new { e.StoryProjectId, e.ChapterId, e.ArchivedAt });
+        });
+
+        modelBuilder.Entity<KnowledgeEntry>(e =>
+        {
+            e.ToTable("knowledge_entries"); e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.StoryProjectId, x.FactKey, x.ValidFromChapter });
+        });
+        modelBuilder.Entity<BlindReview>(e =>
+        {
+            e.ToTable("blind_reviews"); e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.StoryProjectId, x.ChapterNumber, x.CreatedAt });
+        });
+        modelBuilder.Entity<ChapterTextVersion>(e =>
+        {
+            e.ToTable("chapter_text_versions"); e.HasKey(x => x.Id);
+            e.Property(x => x.Text).HasColumnType("text");
+            e.HasIndex(x => new { x.StoryProjectId, x.ChapterId, x.CreatedAt });
         });
 
         // ── Scene ─────────────────────────────────────────────────────────────
