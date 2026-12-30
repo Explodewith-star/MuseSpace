@@ -99,6 +99,10 @@ export interface ChapterResponse {
   keyCharacterIds: string[]
   keyCharacterNames?: Record<string, string>
   mustIncludePoints: string[]
+  planEventTags?: string | null
+  eventMechanism?: string | null
+  targetWordCountMin?: number | null
+  targetWordCountMax?: number | null
   sourceSuggestionId?: string
 }
 
@@ -112,6 +116,10 @@ export interface CreateChapterRequest {
   emotionCurve?: string
   keyCharacterIds?: string[]
   mustIncludePoints?: string[]
+  planEventTags?: string
+  eventMechanism?: string
+  targetWordCountMin?: number
+  targetWordCountMax?: number
   allowedRevealLevel?: number
 }
 
@@ -129,6 +137,10 @@ export interface UpdateChapterRequest {
   emotionCurve?: string
   keyCharacterIds?: string[]
   mustIncludePoints?: string[]
+  planEventTags?: string
+  eventMechanism?: string
+  targetWordCountMin?: number
+  targetWordCountMax?: number
 }
 
 // ---------- Character ----------
@@ -149,6 +161,19 @@ export interface CharacterResponse {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   currentState?: string
   tags?: string
 }
@@ -161,6 +186,19 @@ export interface CreateCharacterRequest {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   publicSecrets?: string
   privateSecrets?: string
   currentState?: string
@@ -175,6 +213,19 @@ export interface UpdateCharacterRequest {
   motivation?: string
   speakingStyle?: string
   forbiddenBehaviors?: string
+  writerVisible?: boolean
+  identityType?: string
+  lifeStatus?: string
+  currentLocation?: string
+  identityLocked?: boolean
+  relationships?: string
+  injuryState?: string
+  bodyTemperature?: string
+  stance?: string
+  arcStage?: string
+  lastAppearanceChapter?: number
+  signatureActions?: string
+  valuesAnchor?: string
   publicSecrets?: string
   privateSecrets?: string
   currentState?: string
@@ -203,6 +254,12 @@ export interface WorldRuleResponse {
   category?: string
   priority: number
   isHardConstraint: boolean
+  writerVisible: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 export interface CreateWorldRuleRequest {
@@ -211,6 +268,12 @@ export interface CreateWorldRuleRequest {
   category?: string
   priority?: number
   isHardConstraint?: boolean
+  writerVisible?: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 export interface UpdateWorldRuleRequest {
@@ -219,6 +282,12 @@ export interface UpdateWorldRuleRequest {
   category?: string
   priority?: number
   isHardConstraint?: boolean
+  writerVisible?: boolean
+  ruleKind?: string
+  boundary?: string
+  exceptions?: string
+  isLocked?: boolean
+  forbiddenPhrases?: string
 }
 
 // ---------- StyleProfile ----------
@@ -428,10 +497,20 @@ export interface StoryOutlineResponse {
   divergencePolicy: DivergencePolicy
   targetChapterCount?: number | null
   outlineSummary?: string | null
+  writerVisible?: boolean
   isDefault: boolean
   createdAt: string
   updatedAt: string
   chapterCount: number
+  volumes?: OutlineVolumeDto[]
+}
+
+export interface OutlineVolumeDto {
+  number: number
+  title: string
+  theme: string
+  chapterStart?: number | null
+  chapterEnd?: number | null
 }
 
 export interface CreateStoryOutlineRequest {
@@ -447,6 +526,7 @@ export interface CreateStoryOutlineRequest {
   divergencePolicy?: DivergencePolicy
   targetChapterCount?: number
   outlineSummary?: string
+  writerVisible?: boolean
 }
 
 // ---------- OutlineChain ----------
@@ -476,6 +556,7 @@ export interface UpdateStoryOutlineRequest {
   divergencePolicy?: DivergencePolicy
   targetChapterCount?: number
   outlineSummary?: string
+  writerVisible?: boolean
 }
 
 export interface ImportFromPoolRequest {

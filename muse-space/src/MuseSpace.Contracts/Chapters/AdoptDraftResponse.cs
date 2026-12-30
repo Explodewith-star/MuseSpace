@@ -29,3 +29,6 @@ public static class AdoptDraftFailureReasons
     public const string DraftEmpty = "DRAFT_EMPTY";
     public const string ExistingFinalConflict = "EXISTING_FINAL_CONFLICT";
 }
+
+/// <summary>旧定稿版本（采纳新草稿替换时归档）。</summary>
+public sealed record ChapterFinalVersionResponse(Guid Id, string FinalText, DateTime ArchivedAt);

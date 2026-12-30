@@ -454,8 +454,8 @@ public class ChaptersController : ControllerBase
                 return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("请求编号与原参数不符，请查询原请求。"));
             return Accepted(ApiResponse<ChapterDraftTaskResponse>.Ok(await _draftTasks.DescribeReceiptAsync(earlier, ct)));
         }
-        if (chapter.FinalText is not null || chapter.Status == ChapterStatus.Finalized)
-            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail("本章已有定稿，请保留并查看已采用版本。"));
+        // 定稿章可重新生成草稿：新草稿与现定稿并存对比，采纳才替换，旧定稿归档可读回。
+        // 受保护/角色原型通道已在上方各自拦截，不受此放行影响。
         var (task, created) = await _draftTasks.CreateAsync(chapter, CurrentUserId, request?.RequestId, ct,
             initialProvider: provider, submissionSha256: fingerprint);
         if (provider is not null && task.Provider != provider)
@@ -710,6 +710,36 @@ public class ChaptersController : ControllerBase
 
         return Ok(ApiResponse<ChapterDraftTaskResponse?>.Ok(
             task is null ? null : await _draftTasks.DescribeReceiptAsync(task, ct)));
+    }
+
+    /// <summary>作者放弃已失败的普通生成任务并解锁本章（游客项目同样可用，
+    /// 只需项目访问权）。先核对原任务回执再放弃；任务记录与追踪保留。
+    /// 受保护通道任务不可放弃。</summary>
+    [HttpPost("{chapterId:guid}/generate-draft/tasks/{taskId:guid}/abandon")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<ChapterDraftTaskResponse>>> AbandonDraftTask(
+        Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
+    {
+        var task = await _draftTasks.FindAsync(projectId, chapterId, taskId, ct);
+        if (task is null)
+            return NotFound(ApiResponse<ChapterDraftTaskResponse>.Fail("生成任务不存在"));
+        if (!await _draftTasks.AbandonFailedTaskAsync(projectId, chapterId, taskId, ct))
+            return Conflict(ApiResponse<ChapterDraftTaskResponse>.Fail(
+                "只有已失败的普通生成任务可以放弃；运行中或受保护通道任务请先核对原任务。"));
+        var refreshed = await _draftTasks.FindAsync(projectId, chapterId, taskId, ct) ?? task;
+        return Ok(ApiResponse<ChapterDraftTaskResponse>.Ok(await _draftTasks.DescribeReceiptAsync(refreshed, ct)));
+    }
+
+    /// <summary>旧定稿版本历史（采纳新草稿替换定稿时归档）。</summary>
+    [HttpGet("{chapterId:guid}/final-versions")]
+    [ProjectAccess]
+    [SkipLlmPreference]
+    public async Task<ActionResult<ApiResponse<List<ChapterFinalVersionResponse>>>> ListFinalVersions(
+        Guid projectId, Guid chapterId, CancellationToken ct)
+    {
+        var versions = await _service.ListFinalVersionsAsync(projectId, chapterId, ct);
+        return Ok(ApiResponse<List<ChapterFinalVersionResponse>>.Ok(versions));
     }
 
     [HttpGet("{chapterId:guid}/generate-draft/checks")]

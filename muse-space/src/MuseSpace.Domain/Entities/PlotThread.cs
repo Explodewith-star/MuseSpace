@@ -68,6 +68,12 @@ public class PlotThread
     /// </summary>
     public Guid? ResolvedInOutlineId { get; set; }
 
+    /// <summary>埋设章号（与 PlantedInChapterId 互补，便于逾期计算）。</summary>
+    public int? PlantedChapterNumber { get; set; }
+
+    /// <summary>回收证据原文摘录；状态 PaidOff 时必填（防假回收）。</summary>
+    public string? PayoffEvidence { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

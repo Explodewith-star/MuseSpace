@@ -111,7 +111,7 @@ async function loadOutlines() {
     outlines.value = await getStoryOutlines(projectId)
     if (!selectedOutlineId.value || !outlines.value.some((o) => o.id === selectedOutlineId.value)) {
       // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
-      const stored = projectStore.activeOutlineId
+      const stored = projectStore.restoreActiveOutline(projectId)
       const matched = stored ? outlines.value.find((o) => o.id === stored) : undefined
       const populated = outlines.value.filter(o => o.chapterCount > 0)
       const fallback = populated.find(o => o.isDefault) ?? populated[0]
@@ -182,6 +182,7 @@ async function submitOutline() {
     })
     outlines.value.push(outline)
     selectedOutlineId.value = outline.id
+    projectStore.setActiveOutline(outline.id)  // 新建大纲默认选中并同步为当前大纲（角色页跟随）
     outlineModalOpen.value = false
 
     if (outlineForm.withAiPlan) {
@@ -251,6 +252,26 @@ const STATUS_LABELS: Record<number, string> = {
   4: '草稿待复核',
   5: '后处理未完成',
 }
+
+// ── 章节管理增强：状态筛选 / 字数 / 整案通读 ──
+const statusFilter = ref<number | -1>(-1)
+const readModeOpen = ref(false)
+function chapterWordCount(c: { finalText?: string; draftText?: string }): number {
+  const text = c.finalText || c.draftText || ''
+  return text.replace(/\s/g, '').length
+}
+function wordCountDeviation(c: { finalText?: string; draftText?: string; targetWordCountMin?: number | null; targetWordCountMax?: number | null }): boolean {
+  const n = chapterWordCount(c)
+  if (!n) return false
+  if (c.targetWordCountMin && n < c.targetWordCountMin) return true
+  if (c.targetWordCountMax && n > c.targetWordCountMax) return true
+  return false
+}
+const filteredChapters = computed(() =>
+  statusFilter.value === -1 ? chapters.value : chapters.value.filter(c => c.status === statusFilter.value))
+const totalWordCount = computed(() => chapters.value.reduce((s, c) => s + chapterWordCount(c), 0))
+const readModeChapters = computed(() =>
+  [...chapters.value].sort((a, b) => a.number - b.number).filter(c => c.finalText || c.draftText))
 
 function goDetail(chapterId: string) {
   router.push(`/projects/${route.params.id}/chapters/${chapterId}`)
@@ -768,6 +789,7 @@ async function submitChainPlan() {
     })
     outlines.value.push(outline)
     selectedOutlineId.value = outline.id
+    projectStore.setActiveOutline(outline.id)  // 新建大纲默认选中并同步为当前大纲（角色页跟随）
     chainPlanModalOpen.value = false
     await triggerOutlinePlan(projectId, {
       storyOutlineId: outline.id,
@@ -1237,10 +1259,29 @@ async function handleEnrichChapterPlans() {
       </template>
     </AppEmpty>
 
+    <!-- 章节筛选与通读 -->
+    <div v-if="chapters.length" class="chapter-toolbar">
+      <button type="button" class="filter-chip" :class="{ active: statusFilter === -1 }" @click="statusFilter = -1">
+        全部 {{ chapters.length }}
+      </button>
+      <button
+        v-for="(label, code) in STATUS_LABELS" :key="code" type="button" class="filter-chip"
+        :class="{ active: statusFilter === Number(code) }"
+        @click="statusFilter = Number(code)"
+      >
+        {{ label }} {{ chapters.filter(c => c.status === Number(code)).length }}
+      </button>
+      <span class="chapter-toolbar__total">总字数（去空白）{{ totalWordCount.toLocaleString() }}</span>
+      <AppButton size="sm" variant="ghost" @click="readModeOpen = true">
+        <i class="i-lucide-book-open" /> 整案通读
+      </AppButton>
+    </div>
+
     <!-- 章节列表 -->
-    <div v-else class="chapter-list">
+    <p v-if="chapters.length && !filteredChapters.length" class="empty-hint">该状态下暂无章节。</p>
+    <div v-if="chapters.length && filteredChapters.length" class="chapter-list">
       <div
-        v-for="chapter in chapters"
+        v-for="chapter in filteredChapters"
         :key="chapter.id"
         class="chapter-row"
         :class="{ 'chapter-row--selected': editMode && selectedChapterIds.has(chapter.id) }"
@@ -1257,6 +1298,9 @@ async function handleEnrichChapterPlans() {
         <span class="chapter-num">第 {{ chapter.number }} 章</span>
         <span class="chapter-title">{{ chapter.title || '未命名' }}</span>
         <span class="chapter-summary">{{ chapter.summary || '—' }}</span>
+        <span class="chapter-words" :class="{ 'is-deviation': wordCountDeviation(chapter) }" :title="chapter.targetWordCountMin ? `目标 ${chapter.targetWordCountMin}–${chapter.targetWordCountMax ?? '∞'} 字` : ''">
+          {{ chapterWordCount(chapter) ? chapterWordCount(chapter).toLocaleString() + ' 字' : '—' }}
+        </span>
         <AppBadge :variant="STATUS_VARIANTS[chapter.status] as any" size="sm">
           {{ STATUS_LABELS[chapter.status] }}
         </AppBadge>
@@ -1271,6 +1315,21 @@ async function handleEnrichChapterPlans() {
       </div>
     </div>
 
+    <!-- 整案通读 -->
+    <AppModal v-model="readModeOpen" title="整案通读" width="860px">
+      <div class="read-mode">
+        <p class="read-mode__meta">共 {{ readModeChapters.length }} 章有正文 · 总字数 {{ totalWordCount.toLocaleString() }}（定稿优先，无定稿显示草稿）</p>
+        <article v-for="c in readModeChapters" :key="c.id" class="read-mode__chapter">
+          <h3>第 {{ c.number }} 章 {{ c.title || '' }}
+            <AppBadge size="sm" :variant="STATUS_VARIANTS[c.status] as any">{{ STATUS_LABELS[c.status] }}</AppBadge>
+            <span class="chapter-words" :class="{ 'is-deviation': wordCountDeviation(c) }">{{ chapterWordCount(c).toLocaleString() }} 字</span>
+          </h3>
+          <p v-for="(para, i) in (c.finalText || c.draftText || '').split(/\n+/).filter(Boolean)" :key="i">{{ para }}</p>
+        </article>
+        <p v-if="!readModeChapters.length">暂无正文。</p>
+      </div>
+    </AppModal>
+
     <!-- 添加章节抽屉 -->
     <AppDrawer v-model="drawerOpen" title="添加章节" :clear-handler="openCreate" :open-trigger="createTrigger">
       <p v-if="createScopeLost" role="status">当前大纲已变化。请关闭此窗口，再从目标大纲重新添加。</p>
@@ -1281,7 +1340,7 @@ async function handleEnrichChapterPlans() {
           placeholder="如：1"
           type="number"
         />
-        <AppInput v-model="createForm.title" label="章节标题" placeholder="如：序章·暗涌" />
+        <AppInput v-model="createForm.title" label="章节标题 *" placeholder="必填，如：守望者（留空将生成未命名章）" />
         <AppTextarea
           v-model="createForm.summary"
           label="章节摘要"
@@ -1290,8 +1349,8 @@ async function handleEnrichChapterPlans() {
         />
         <AppTextarea
           v-model="createForm.goal"
-          label="章节目标"
-          placeholder="本章希望达成的叙事目的..."
+          label="章节目标 *"
+          placeholder="必填：本章希望达成的叙事目的，如：立规并完成第一次问答"
           :rows="3"
         />
       </div>
@@ -2697,4 +2756,14 @@ async function handleEnrichChapterPlans() {
   margin: 0;
   line-height: 1.5;
 }
+.chapter-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.filter-chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--color-border); background: var(--color-bg-surface); color: var(--color-text-muted); cursor: pointer; }
+.filter-chip.active { color: var(--color-primary); border-color: var(--color-primary); font-weight: 600; }
+.chapter-toolbar__total { font-size: 12px; color: var(--color-text-muted); margin-left: auto; }
+.chapter-words { font-size: 12px; color: var(--color-text-muted); white-space: nowrap; }
+.chapter-words.is-deviation { color: var(--color-danger, #dc2626); font-weight: 700; }
+.read-mode { max-height: 70vh; overflow-y: auto; line-height: 1.9; }
+.read-mode__meta { font-size: 12px; color: var(--color-text-muted); }
+.read-mode__chapter h3 { margin: 20px 0 8px; }
+.read-mode__chapter p { text-indent: 2em; margin: 0 0 6px; }
 </style>

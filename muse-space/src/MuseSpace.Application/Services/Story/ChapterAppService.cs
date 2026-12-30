@@ -3,6 +3,8 @@ using Mapster;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Drafting.Pipeline;
 using MuseSpace.Contracts.Chapters;
+using MuseSpace.Contracts.Suggestions;
+using MuseSpace.Domain.Enums;
 using MuseSpace.Domain.Entities;
 using MuseSpace.Domain.Enums;
 namespace MuseSpace.Application.Services.Story;
@@ -13,12 +15,15 @@ public sealed class ChapterAppService
     private readonly IChapterRepository _repository;
     private readonly IStoryOutlineRepository _outlineRepository;
     private readonly ICharacterRepository _characterRepository;
+    private readonly IAgentSuggestionRepository? _suggestionRepository;
 
-    public ChapterAppService(IChapterRepository repository, IStoryOutlineRepository outlineRepository, ICharacterRepository characterRepository)
+    public ChapterAppService(IChapterRepository repository, IStoryOutlineRepository outlineRepository,
+        ICharacterRepository characterRepository, IAgentSuggestionRepository? suggestionRepository = null)
     {
         _repository = repository;
         _outlineRepository = outlineRepository;
         _characterRepository = characterRepository;
+        _suggestionRepository = suggestionRepository;
     }
 
     public async Task<ChapterResponse> CreateAsync(Guid projectId, CreateChapterRequest request, CancellationToken cancellationToken = default)
@@ -155,6 +160,9 @@ public sealed class ChapterAppService
             existing.ContractSnapshot = null;
             existing.LastDraftTaskId = null;
         }
+        var manualFinalChanged = request.FinalText is not null
+            && !string.IsNullOrWhiteSpace(request.FinalText)
+            && request.FinalText != existing.FinalText;
         if (request.FinalText is not null) existing.FinalText = request.FinalText;
         if (request.Status.HasValue) existing.Status = (MuseSpace.Domain.Enums.ChapterStatus)request.Status.Value;
         if (request.AllowedRevealLevel.HasValue)
@@ -163,9 +171,57 @@ public sealed class ChapterAppService
         if (request.EmotionCurve is not null) existing.EmotionCurve = request.EmotionCurve;
         if (request.KeyCharacterIds is not null) existing.KeyCharacterIds = request.KeyCharacterIds;
         if (request.MustIncludePoints is not null) existing.MustIncludePoints = request.MustIncludePoints;
+        if (request.PlanEventTags is not null) existing.PlanEventTags = request.PlanEventTags;
+        if (request.EventMechanism is not null) existing.EventMechanism = request.EventMechanism;
+        if (request.TargetWordCountMin.HasValue) existing.TargetWordCountMin = request.TargetWordCountMin;
+        if (request.TargetWordCountMax.HasValue) existing.TargetWordCountMax = request.TargetWordCountMax;
 
         await _repository.SaveAsync(projectId, existing, cancellationToken);
+        if (manualFinalChanged) await QueueManualFinalExtractionAsync(projectId, existing, cancellationToken);
         return await ToDetailResponseAsync(existing, cancellationToken);
+    }
+
+    /// <summary>P1-3 手工定稿保存后生成待确认抽取清单（事件/Canon/伏笔候选），
+    /// 作者在建议页确认才落表；同稿重复保存不重复生成。</summary>
+    private async Task QueueManualFinalExtractionAsync(Guid projectId, Chapter chapter, CancellationToken ct)
+    {
+        if (_suggestionRepository is null || _characterRepository is null) return;
+        try
+        {
+            var characters = await _characterRepository.GetByOutlineAsync(chapter.StoryOutlineId, ct);
+            var extraction = ManualFinalExtractor.Extract(chapter.FinalText!, characters);
+            if (extraction.Events.Count == 0 && extraction.Facts.Count == 0 && extraction.Threads.Count == 0)
+                return;
+            var hash = ChapterStoryText.Fingerprint(chapter.FinalText!);
+            var pending = await _suggestionRepository.GetByProjectAsync(projectId,
+                SuggestionCategories.ManualFinalExtraction, SuggestionStatus.Pending, null, ct);
+            if (pending.Any(p => p.SourceChapterId == chapter.Id && p.SourceTextHash == hash)) return;
+            var payload = new
+            {
+                chapterId = chapter.Id,
+                outlineId = chapter.StoryOutlineId,
+                chapterNumber = chapter.Number,
+                events = extraction.Events.Select(e => new
+                    { eventType = e.EventType, eventText = e.EventText, isIrreversible = e.IsIrreversible }),
+                facts = extraction.Facts.Select(f => new
+                    { factType = f.FactType, factKey = f.FactKey, factValue = f.FactValue, notes = f.Notes }),
+                threads = extraction.Threads.Select(t => new { title = t.Title, description = t.Description }),
+            };
+            await _suggestionRepository.AddAsync(new AgentSuggestion
+            {
+                AgentRunId = Guid.Empty,
+                StoryProjectId = projectId,
+                Category = SuggestionCategories.ManualFinalExtraction,
+                Title = $"第{chapter.Number}章手工定稿抽取待确认（事件{extraction.Events.Count}/事实{extraction.Facts.Count}/伏笔{extraction.Threads.Count}）",
+                ContentJson = JsonSerializer.Serialize(payload, SnapshotJson),
+                SourceChapterId = chapter.Id,
+                SourceTextHash = hash,
+            }, ct);
+        }
+        catch
+        {
+            // 抽取失败不阻断定稿保存；作者仍可手工录入资料
+        }
     }
 
     /// <summary>
@@ -174,6 +230,11 @@ public sealed class ChapterAppService
     /// - 定稿已有内容且未指定覆盖 → 返回 (null, ExistingFinalConflict)，前端弹二次确认。
     /// - 否则写入 FinalText，状态升至 Finalized（若未到此级），保留 DraftText 用于对照。
     /// </summary>
+    public async Task<List<ChapterFinalVersionResponse>> ListFinalVersionsAsync(
+        Guid projectId, Guid chapterId, CancellationToken cancellationToken = default) =>
+        (await _repository.ListFinalVersionsAsync(projectId, chapterId, cancellationToken))
+            .Select(v => new ChapterFinalVersionResponse(v.Id, v.FinalText, v.ArchivedAt)).ToList();
+
     public async Task<(AdoptDraftResponse? Response, string? FailureReason)> AdoptDraftAsync(
         Guid projectId,
         Guid chapterId,
@@ -204,6 +265,8 @@ public sealed class ChapterAppService
                 AdoptDraftFailureReasons.ExistingFinalConflict);
         }
 
+        if (previousFinalLength > 0 && existing.FinalText != existing.DraftText)
+            await _repository.ArchiveFinalVersionAsync(projectId, chapterId, existing.FinalText!, cancellationToken);
         existing.FinalText = existing.DraftText;
         existing.Status = ChapterStatus.Finalized;
 

@@ -1,6 +1,7 @@
 import { ref, computed, watch } from 'vue'
 import { getStoryOutlines } from '@/api/outlines'
 import type { StoryOutlineResponse, GenerationMode } from '@/types/models'
+import { useProjectStore } from '@/store/modules/project'
 
 export const ALL_GEN_MODES: GenerationMode[] = [
   'Original',
@@ -57,24 +58,34 @@ export function useOutlineSelector(projectId: string) {
     return counts
   })
 
+  const projectStore = useProjectStore()
+
   async function loadOutlines(): Promise<void> {
     outlines.value = await getStoryOutlines(projectId)
     if (outlines.value.length > 0 && !currentOutlineId.value) {
-      // 优先选 isDefault，否则选第一个
-      const defaultOutline = outlines.value.find((o) => o.isDefault) ?? outlines.value[0]
-      selectedMode.value = defaultOutline.mode
-      currentOutlineId.value = defaultOutline.id
+      // 默认跟随当前创作大纲（跨页共享+持久化）；无记录时优先有章节的大纲，
+      // 避免落到内置空大纲「原创主线」录错资料
+      const stored = projectStore.restoreActiveOutline(projectId)
+      const matched = stored ? outlines.value.find((o) => o.id === stored) : undefined
+      const populated = outlines.value.filter((o) => (o.chapterCount ?? 0) > 0)
+      const chosen = matched ?? populated.find((o) => o.isDefault) ?? populated[0]
+        ?? outlines.value.find((o) => o.isDefault) ?? outlines.value[0]
+      selectedMode.value = chosen.mode
+      currentOutlineId.value = chosen.id
+      projectStore.setActiveOutline(chosen.id)
     }
   }
 
   function switchOutline(id: string): void {
     currentOutlineId.value = id
+    if (id) projectStore.setActiveOutline(id)
   }
 
   function selectMode(mode: GenerationMode): void {
     selectedMode.value = mode
     const first = modeOutlines.value[0]
     currentOutlineId.value = first?.id ?? ''
+    if (first) projectStore.setActiveOutline(first.id)
   }
 
   // 大纲加载后，确保 selectedMode 与当前选中大纲一致

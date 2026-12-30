@@ -259,6 +259,24 @@ function goAssetDetail(s: AgentSuggestionResponse) {
   router.push(`/projects/${projectId}/suggestions/asset/${s.id}`)
 }
 
+// 定位原文：跳到来源章节详情并展开正文滚动高亮摘录
+function locateChapterId(s: AgentSuggestionResponse): string | undefined {
+  const content = getContent(s)
+  return s.sourceChapterId ?? (typeof content.chapterId === 'string' ? content.chapterId : undefined)
+}
+function locateSource(s: AgentSuggestionResponse) {
+  const chapterId = locateChapterId(s)
+  if (!chapterId) return
+  const content = getContent(s)
+  const excerpt = typeof content.excerpt === 'string'
+    ? content.excerpt
+    : typeof content.conflictSnippet === 'string' ? content.conflictSnippet : ''
+  router.push({
+    path: `/projects/${projectId}/chapters/${chapterId}`,
+    query: excerpt ? { locate: excerpt.slice(0, 120) } : { locate: '1' },
+  })
+}
+
 function getCategoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? category
 }
@@ -742,6 +760,15 @@ function toggleGroupExpanded(key: string) {
               </template>
 
               <div class="card-actions">
+                <AppButton
+                  v-if="locateChapterId(s)"
+                  variant="ghost"
+                  size="sm"
+                  @click="locateSource(s)"
+                >
+                  <i class="i-lucide-crosshair" />
+                  定位原文
+                </AppButton>
                 <AppButton
                   v-if="isExtractedAsset(s)"
                   variant="ghost"

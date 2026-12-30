@@ -133,6 +133,32 @@ export function getChapterDraftRequest(projectId: string, chapterId: string, req
   })
 }
 
+export function abandonChapterDraftTask(projectId: string, chapterId: string, taskId: string) {
+  return request.post<ChapterDraftTask>(
+    `/projects/${projectId}/chapters/${chapterId}/generate-draft/tasks/${taskId}/abandon`, {}, { silent: true })
+}
+
+export interface TaskRecovery {
+  taskId: string; newTaskId?: string; state: string; stateLabel: string
+  attemptNumber: number; rowVersion: number; idempotencyKey?: string; hasSavedResult: boolean
+  canRecheck: boolean; canSafeRetry: boolean; canRestoreSaved: boolean; canConfirmFailedRegenerate: boolean
+  message: string; traceJson?: string
+}
+const recoveryBase = (p: string, c: string, t: string) => `/projects/${p}/chapters/${c}/generate-draft/tasks/${t}/recovery`
+export function recheckTaskRecovery(p: string, c: string, t: string) {
+  return request.get<TaskRecovery>(recoveryBase(p, c, t), { silent: true })
+}
+export function taskRecoveryAction(p: string, c: string, t: string, action: 'safe-retry' | 'restore-saved' | 'confirm-failed-regenerate', rowVersion?: number) {
+  return request.post<TaskRecovery>(`${recoveryBase(p, c, t)}/${action}`,
+    { expectedRowVersion: rowVersion, confirm: action === 'confirm-failed-regenerate' }, { silent: true })
+}
+
+export interface ChapterFinalVersion { id: string; finalText: string; archivedAt: string }
+
+export function listChapterFinalVersions(projectId: string, chapterId: string) {
+  return request.get<ChapterFinalVersion[]>(`/projects/${projectId}/chapters/${chapterId}/final-versions`, { silent: true })
+}
+
 export interface DraftRecoveryRequest {
   requestId: string
   expectedFailedTaskId: string

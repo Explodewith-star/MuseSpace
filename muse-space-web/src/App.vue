@@ -10,7 +10,9 @@ const showChangelog = ref(false)
 
 onMounted(() => {
   const seen = localStorage.getItem(STORAGE_KEY)
-  if (seen !== CHANGELOG_VERSION) {
+  // 深链直达项目页时不遮整页打断工作；回到首页再提示一次并记住已读
+  const isHome = window.location.pathname === '/' || window.location.pathname === '/projects'
+  if (seen !== CHANGELOG_VERSION && isHome) {
     showChangelog.value = true
   }
 })

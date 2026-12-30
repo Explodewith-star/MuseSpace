@@ -15,6 +15,12 @@ const emptyForm = (): CreateCharacterForm => ({
   motivation: '',
   speakingStyle: '',
   forbiddenBehaviors: '',
+  writerVisible: true,
+  identityType: '',
+  lifeStatus: '',
+  currentLocation: '',
+  identityLocked: false,
+  relationships: '', injuryState: '', bodyTemperature: '', stance: '', arcStage: '', signatureActions: '', valuesAnchor: '',
   publicSecrets: '',
   privateSecrets: '',
   currentState: '',
@@ -51,9 +57,10 @@ export function initCharactersState() {
     }
     if (outlines.value.length > 0 && !currentOutlineId.value) {
       // 优先恢复跨页面共享的上次激活大纲；找不到时回退到 isDefault 或第一条
-      const stored = projectStore.activeOutlineId
+      const stored = projectStore.restoreActiveOutline(projectId)
       const matched = stored ? outlines.value.find(o => o.id === stored) : undefined
-      const fallback = outlines.value.find(o => o.isDefault) ?? outlines.value[0]
+      const populated = outlines.value.filter(o => o.chapterCount > 0)
+      const fallback = populated.find(o => !o.isDefault) ?? populated[0] ?? outlines.value.find(o => o.isDefault) ?? outlines.value[0]
       currentOutlineId.value = (matched ?? fallback).id
     }
   }
@@ -100,6 +107,9 @@ export function initCharactersState() {
         motivation: result.motivation ?? '',
         speakingStyle: result.speakingStyle ?? '',
         forbiddenBehaviors: result.forbiddenBehaviors ?? '',
+        writerVisible: true,
+        identityType: '', lifeStatus: '', currentLocation: '', identityLocked: false,
+        relationships: '', injuryState: '', bodyTemperature: '', stance: '', arcStage: '', signatureActions: '', valuesAnchor: '',
         currentState: result.currentState ?? '',
       })
       editDrawerOpen.value = false
@@ -157,6 +167,16 @@ export function initCharactersState() {
         motivation: createForm.motivation || undefined,
         speakingStyle: createForm.speakingStyle || undefined,
         forbiddenBehaviors: createForm.forbiddenBehaviors || undefined,
+        writerVisible: createForm.writerVisible,
+        identityType: createForm.identityType || undefined,
+        lifeStatus: createForm.lifeStatus || undefined,
+        currentLocation: createForm.currentLocation || undefined,
+        identityLocked: createForm.identityLocked,
+        relationships: createForm.relationships || undefined, injuryState: createForm.injuryState || undefined,
+        bodyTemperature: createForm.bodyTemperature || undefined, stance: createForm.stance || undefined,
+        arcStage: createForm.arcStage || undefined,
+        signatureActions: createForm.signatureActions || undefined,
+        valuesAnchor: createForm.valuesAnchor || undefined,
         publicSecrets: createForm.publicSecrets || undefined,
         privateSecrets: createForm.privateSecrets || undefined,
         currentState: createForm.currentState || undefined,
@@ -216,6 +236,13 @@ export function initCharactersState() {
         motivation: c.motivation ?? '',
         speakingStyle: c.speakingStyle ?? '',
         forbiddenBehaviors: c.forbiddenBehaviors ?? '',
+        writerVisible: c.writerVisible ?? false,
+        identityType: c.identityType ?? '',
+        lifeStatus: c.lifeStatus ?? '',
+        currentLocation: c.currentLocation ?? '',
+        identityLocked: c.identityLocked ?? false,
+        relationships: c.relationships ?? '', injuryState: c.injuryState ?? '',
+        bodyTemperature: c.bodyTemperature ?? '', stance: c.stance ?? '', arcStage: c.arcStage ?? '', signatureActions: c.signatureActions ?? '', valuesAnchor: c.valuesAnchor ?? '',
         publicSecrets: '',
         privateSecrets: '',
         currentState: c.currentState ?? '',
@@ -242,6 +269,16 @@ export function initCharactersState() {
         motivation: editForm.motivation || undefined,
         speakingStyle: editForm.speakingStyle || undefined,
         forbiddenBehaviors: editForm.forbiddenBehaviors || undefined,
+        writerVisible: editForm.writerVisible,
+        identityType: editForm.identityType || undefined,
+        lifeStatus: editForm.lifeStatus || undefined,
+        currentLocation: editForm.currentLocation || undefined,
+        identityLocked: editForm.identityLocked,
+        relationships: editForm.relationships || undefined, injuryState: editForm.injuryState || undefined,
+        bodyTemperature: editForm.bodyTemperature || undefined, stance: editForm.stance || undefined,
+        arcStage: editForm.arcStage || undefined,
+        signatureActions: editForm.signatureActions || undefined,
+        valuesAnchor: editForm.valuesAnchor || undefined,
         publicSecrets: editForm.publicSecrets || undefined,
         privateSecrets: editForm.privateSecrets || undefined,
         currentState: editForm.currentState || undefined,

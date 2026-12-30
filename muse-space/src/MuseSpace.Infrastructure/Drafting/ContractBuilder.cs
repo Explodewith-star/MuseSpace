@@ -49,12 +49,14 @@ public static class ContractBuilder
             ChapterNumber = chapter.Number,
             ChapterTitle = chapter.Title,
 
-            SceneGoal = chapter.Goal,
+            SceneGoal = chapter.TargetWordCountMin is null ? chapter.Goal : $"{chapter.Goal}（目标字数 {chapter.TargetWordCountMin}-{chapter.TargetWordCountMax} 字，写满区间下限，不要满足要点即收尾）",
             Conflict = chapter.Conflict,
             EmotionCurve = chapter.EmotionCurve,
             IdentityPolicy = ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson),
             MustIncludePoints = (chapter.MustIncludePoints?.Where(p => !string.IsNullOrWhiteSpace(p)) ?? Enumerable.Empty<string>()).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredActions ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredIdentityChecks() ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredRoleActionChecks() ?? []).ToList(),
             PlanSummary = chapter.Summary,
+            TargetWordCountMin = chapter.TargetWordCountMin,
+            TargetWordCountMax = chapter.TargetWordCountMax,
 
             RequiredCharacterIds = chapter.KeyCharacterIds ?? [],
 

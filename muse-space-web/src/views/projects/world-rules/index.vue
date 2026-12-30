@@ -161,6 +161,17 @@ function priorityVariant(p: number): 'danger' | 'accent' | 'muted' {
                 />
                 {{ createForm.isHardConstraint ? '硬约束' : '软约束' }}
               </button>
+              <button
+                :class="['toggle-btn', { 'toggle-btn--active': createForm.writerVisible }]"
+                @click="createForm.writerVisible = !createForm.writerVisible"
+              >
+                {{ createForm.writerVisible ? '写手可见' : '仅供评审' }}
+              </button>
+          <label><input v-model="createForm.isLocked" type="checkbox" /> 锁定规则（每章优先注入、评审逐条核对）</label>
+          <AppInput v-model="createForm.ruleKind" label="规则类型" placeholder="World=世界规则 / Truth=真相规则（仅供评审）" />
+          <AppInput v-model="createForm.boundary" label="规则边界" placeholder="适用范围与不可逾越的界限" />
+          <AppInput v-model="createForm.exceptions" label="例外情形" placeholder="作者确认的合法例外" />
+          <AppInput v-model="createForm.forbiddenPhrases" label="硬违规短语" placeholder="逗号分隔，正文命中即评审拦截" />
             </div>
           </div>
         </div>
@@ -212,6 +223,17 @@ function priorityVariant(p: number): 'danger' | 'accent' | 'muted' {
                 />
                 {{ editForm.isHardConstraint ? '硬约束' : '软约束' }}
               </button>
+              <button
+                :class="['toggle-btn', { 'toggle-btn--active': editForm.writerVisible }]"
+                @click="editForm.writerVisible = !editForm.writerVisible"
+              >
+                {{ editForm.writerVisible ? '写手可见' : '仅供评审' }}
+              </button>
+          <label><input v-model="editForm.isLocked" type="checkbox" /> 锁定规则（每章优先注入、评审逐条核对）</label>
+          <AppInput v-model="editForm.ruleKind" label="规则类型" placeholder="World=世界规则 / Truth=真相规则（仅供评审）" />
+          <AppInput v-model="editForm.boundary" label="规则边界" placeholder="适用范围与不可逾越的界限" />
+          <AppInput v-model="editForm.exceptions" label="例外情形" placeholder="作者确认的合法例外" />
+          <AppInput v-model="editForm.forbiddenPhrases" label="硬违规短语" placeholder="逗号分隔，正文命中即评审拦截" />
             </div>
           </div>
         </div>

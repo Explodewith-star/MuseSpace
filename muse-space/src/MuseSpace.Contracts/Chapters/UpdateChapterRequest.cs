@@ -15,4 +15,8 @@ public sealed class UpdateChapterRequest
     public string? EmotionCurve { get; init; }
     public List<Guid>? KeyCharacterIds { get; init; }
     public List<string>? MustIncludePoints { get; init; }
+    public string? PlanEventTags { get; init; }
+    public string? EventMechanism { get; init; }
+    public int? TargetWordCountMin { get; init; }
+    public int? TargetWordCountMax { get; init; }
 }

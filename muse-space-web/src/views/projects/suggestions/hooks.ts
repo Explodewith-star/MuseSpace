@@ -121,9 +121,12 @@ export function initSuggestionsState() {
   async function accept(id: string): Promise<void> {
     actionLoadingIds.value.add(id)
     try {
-      const updated = await acceptSuggestion(projectId, id)
+      let updated = await acceptSuggestion(projectId, id)
+      // 手工定稿抽取清单：一键确认落表（接受+应用一步完成）
+      if (updated.category === 'ManualFinalExtraction')
+        updated = await applySuggestion(projectId, id)
       updateSuggestionInList(updated)
-      toast.success('已接受建议')
+      toast.success(updated.category === 'ManualFinalExtraction' ? '抽取清单已确认落表' : '已接受建议')
     } catch {
       // handled
     } finally {

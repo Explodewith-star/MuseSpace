@@ -31,6 +31,13 @@ public class Chapter
 
     /// <summary>本章必须命中的要点</summary>
     public List<string> MustIncludePoints { get; set; } = new();
+    /// <summary>章纲事件标签（逗号分隔：死亡/高潮/清算/真相/试错/入局等），供节奏预警。</summary>
+    public string? PlanEventTags { get; set; }
+    /// <summary>事件机制（如死亡方式「顶梁压身」），供同构机制查重。</summary>
+    public string? EventMechanism { get; set; }
+    /// <summary>目标字数区间（章计划，可校验；null=不强制）。</summary>
+    public int? TargetWordCountMin { get; set; }
+    public int? TargetWordCountMax { get; set; }
 
     /// <summary>
     /// 草稿生成后由 LLM 自动填写的"实际内容摘要"（一句话）。
