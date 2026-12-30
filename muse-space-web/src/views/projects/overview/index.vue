@@ -6,6 +6,7 @@ import AppBadge from '@/components/base/AppBadge.vue'
 import AppSkeleton from '@/components/base/AppSkeleton.vue'
 import AgentLauncher from '@/components/base/AgentLauncher.vue'
 import PendingSuggestionPanel from '@/components/base/PendingSuggestionPanel.vue'
+import ReadinessPanel from './ReadinessPanel.vue'
 import { useProjectStore } from '@/store/modules/project'
 import { getProjectGenerationStats, type ProjectGenerationStats } from '@/api/projects'
 
@@ -66,6 +67,8 @@ onMounted(async () => {
         { label: '生成项目摘要', agentType: 'project-summary', icon: 'i-lucide-clipboard-list' },
       ]"
     />
+
+    <ReadinessPanel :project-id="projectId" />
 
     <PendingSuggestionPanel
       :project-id="projectId"

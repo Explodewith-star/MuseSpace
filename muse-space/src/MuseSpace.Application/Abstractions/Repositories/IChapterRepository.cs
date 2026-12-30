@@ -10,6 +10,11 @@ public interface IChapterRepository
     Task<Chapter?> GetSnapshotAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
         => GetByIdAsync(projectId, chapterId, cancellationToken);
     Task SaveAsync(Guid projectId, Chapter chapter, CancellationToken cancellationToken = default);
+    /// <summary>归档被替换的旧定稿（默认实现为空，EF 实现落库）。</summary>
+    Task ArchiveFinalVersionAsync(Guid projectId, Guid chapterId, string finalText, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+    Task<List<ChapterFinalVersion>> ListFinalVersionsAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default)
+        => Task.FromResult(new List<ChapterFinalVersion>());
     Task DeleteAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default);
     /// <summary>批量删除指定 ID 的章节（级联删除关联 Scene）。</summary>
     Task<int> BatchDeleteAsync(Guid projectId, IEnumerable<Guid> chapterIds, CancellationToken cancellationToken = default);

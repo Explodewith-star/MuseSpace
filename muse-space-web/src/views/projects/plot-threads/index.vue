@@ -260,8 +260,18 @@ function listByStatus(s: PlotThreadStatus) {
                 </span>
               </div>
               <p v-if="t.description" class="card-desc">{{ t.description }}</p>
-              <div v-if="t.expectedResolveByChapterNumber" class="card-meta">
-                预期回收于第 {{ t.expectedResolveByChapterNumber }} 章
+              <div class="card-lifecycle">
+                <span>{{ t.plantedChapterNumber ? `第 ${t.plantedChapterNumber} 章埋设` : t.plantedInChapterId ? '已埋设' : '埋设章未记' }}</span>
+                <span class="lifecycle-arrow">→</span>
+                <span>{{ t.status === 'PaidOff' ? '已回收' : t.expectedResolveByChapterNumber ? `预期第 ${t.expectedResolveByChapterNumber} 章回收` : '回收章未定' }}</span>
+                <span v-if="maxChapterNumber" class="lifecycle-now">当前最新第 {{ maxChapterNumber }} 章</span>
+              </div>
+              <div v-if="t.expectedResolveByChapterNumber && maxChapterNumber" class="lifecycle-bar">
+                <div
+                  class="lifecycle-fill"
+                  :class="{ 'is-overdue': isStale(t), 'is-done': t.status === 'PaidOff' }"
+                  :style="{ width: Math.min(100, Math.round((maxChapterNumber / t.expectedResolveByChapterNumber) * 100)) + '%' }"
+                />
               </div>
               <div class="card-actions">
                 <AppSelect
@@ -907,4 +917,11 @@ function listByStatus(s: PlotThreadStatus) {
   color: var(--color-text-muted);
   font-size: 14px;
 }
+.card-lifecycle { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--color-text-muted); margin-top: 6px; }
+.lifecycle-arrow { opacity: 0.6; }
+.lifecycle-now { margin-left: auto; }
+.lifecycle-bar { height: 5px; border-radius: 3px; background: var(--color-bg-elevated); margin-top: 4px; overflow: hidden; }
+.lifecycle-fill { height: 100%; background: var(--color-primary); }
+.lifecycle-fill.is-overdue { background: var(--color-danger, #dc2626); }
+.lifecycle-fill.is-done { background: var(--color-success, #16a34a); }
 </style>

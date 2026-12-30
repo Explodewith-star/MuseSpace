@@ -83,7 +83,7 @@ const editing = ref<CanonFactResponse | null>(null)
 const selectedFact = ref<CanonFactResponse | null>(null)
 const detailOpen = ref(false)
 const form = ref<UpsertCanonFactRequest>({
-  factType: 'Relationship',
+  factType: '',
   factKey: '',
   factValue: '',
 })
@@ -238,7 +238,7 @@ function openCreate() {
   }
   editing.value = null
   form.value = {
-    factType: 'Relationship',
+    factType: '',
     factKey: '',
     factValue: '',
     confidence: 1,
@@ -273,7 +273,7 @@ function openDetail(f: CanonFactResponse) {
 
 async function save() {
   if (!form.value.factType || !form.value.factKey.trim() || !form.value.factValue.trim()) {
-    toast.error('类型 / Key / Value 不能为空')
+    toast.error('事实类型 / 事实标识 / 事实取值不能为空')
     return
   }
   if (editing.value) {
@@ -292,6 +292,14 @@ async function toggleLock(f: CanonFactResponse) {
   toast.success(newLocked ? '已锁定' : '已解锁')
   const idx = facts.value.findIndex((item) => item.id === f.id)
   if (idx !== -1) facts.value[idx] = { ...facts.value[idx], isLocked: newLocked }
+}
+
+async function toggleWriterVisible(f: CanonFactResponse) {
+  const next = !f.writerVisible
+  await patchCanonFact(projectId.value, f.id, { writerVisible: next })
+  toast.success(next ? '已标记写手可见（生成时注入写手）' : '已改为仅供评审')
+  const idx = facts.value.findIndex((item) => item.id === f.id)
+  if (idx !== -1) facts.value[idx] = { ...facts.value[idx], writerVisible: next }
 }
 
 async function removeOne(f: CanonFactResponse) {
@@ -620,6 +628,13 @@ async function batchDeleteSelected() {
                     >
                       <i :class="f.isLocked ? 'i-lucide-lock-keyhole' : 'i-lucide-lock-open'" />
                     </button>
+                    <button
+                      class="row-action"
+                      :title="f.writerVisible ? '写手可见（点击改为仅供评审）' : '仅供评审（点击标记写手可见，含真相请勿标记）'"
+                      @click="toggleWriterVisible(f)"
+                    >
+                      <i :class="f.writerVisible ? 'i-lucide-eye' : 'i-lucide-eye-off'" />
+                    </button>
                     <button class="row-action" title="编辑事实" @click="openEdit(f)">
                       <i class="i-lucide-pencil" />
                     </button>
@@ -744,16 +759,17 @@ async function batchDeleteSelected() {
             v-model="form.factType"
             label="类型 *"
             :options="FACT_TYPE_OPTIONS.filter((o) => o.value)"
+            placeholder="请选择事实类型（勿默认关系）"
           />
           <AppInput
             v-model="form.factKey"
-            label="FactKey *"
-            placeholder="如 Relationship:A-B、Identity:A、UniqueEvent:proposal:A-B"
+            label="事实标识 *（系统内部键名，作者可直接写中文）"
+            placeholder="如：沈默与唐果关系 / 余陈氏身份 / 拆信事件（也兼容 Relationship:A-B 等英文键名）"
           />
           <AppInput
             v-model="form.factValue"
-            label="FactValue *"
-            placeholder="如 Engaged / Exposed / Alive / Happened"
+            label="事实取值 *"
+            placeholder="如：存活 / 死亡 / 已发生 / 已婚（英文 Alive / Dead / Happened 亦可，列表自动译中文）"
           />
           <label class="field">
             置信度 (0-1)

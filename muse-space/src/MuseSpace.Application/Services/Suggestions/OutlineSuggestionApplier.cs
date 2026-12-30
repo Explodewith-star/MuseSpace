@@ -1,6 +1,8 @@
 using System.Text.Json;
 using MuseSpace.Application.Abstractions.Repositories;
 using MuseSpace.Application.Abstractions.Suggestions;
+using MuseSpace.Application.Services.Story;
+using MuseSpace.Contracts.Outlines;
 using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 
@@ -31,13 +33,26 @@ public sealed class OutlineSuggestionApplier : ISuggestionApplier
 
         // 优先解析为分卷结构 { volumes: [{ chapters: [...] }] }
         var chapters = new List<OutlineChapterPayload>();
+        var volumeDtos = new List<OutlineVolumeDto>();
         try
         {
             var payload = JsonSerializer.Deserialize<OutlinePayload>(suggestion.ContentJson, opts);
             if (payload?.Volumes is { Count: > 0 } volumes)
             {
-                foreach (var vol in volumes)
+                for (var vi = 0; vi < volumes.Count; vi++)
+                {
+                    var vol = volumes[vi];
                     chapters.AddRange(vol.Chapters ?? []);
+                    // 卷信息保留：卷序/标题/theme/起止章落库，不再导入即丢
+                    volumeDtos.Add(new OutlineVolumeDto
+                    {
+                        Number = vol.Number > 0 ? vol.Number : vi + 1,
+                        Title = vol.Title ?? string.Empty,
+                        Theme = vol.Theme ?? string.Empty,
+                        ChapterStart = vol.Chapters is { Count: > 0 } ? vol.Chapters.Min(c => c.Number) : null,
+                        ChapterEnd = vol.Chapters is { Count: > 0 } ? vol.Chapters.Max(c => c.Number) : null,
+                    });
+                }
             }
         }
         catch
@@ -70,6 +85,12 @@ public sealed class OutlineSuggestionApplier : ISuggestionApplier
             : null;
         outline ??= await _outlineRepository.GetOrCreateDefaultAsync(
             suggestion.StoryProjectId, cancellationToken);
+
+        if (volumeDtos.Count > 0)
+        {
+            outline.VolumesJson = StoryOutlineAppService.SerializeVolumes(volumeDtos);
+            await _outlineRepository.SaveAsync(suggestion.StoryProjectId, outline, cancellationToken);
+        }
 
         foreach (var item in chapters)
         {

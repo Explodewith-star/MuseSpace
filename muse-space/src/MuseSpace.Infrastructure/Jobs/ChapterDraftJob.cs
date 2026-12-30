@@ -258,7 +258,7 @@ public sealed class ChapterDraftJob(
                 var chapter = await tasks.ReadChapterAsync(projectId, chapterId, ct);
                 if (chapter is null)
                     return await FailAsync(task, trace, "CHAPTER_NOT_FOUND", "章节已删除。");
-                if (chapter.Version != task.ChapterVersion || chapter.FinalText is not null || chapter.Status == ChapterStatus.Finalized)
+                if (chapter.Version != task.ChapterVersion)
                     return await FailAsync(task, trace, "CHAPTER_CHANGED", "章节已修改，请在当前版本上重试。");
 
                 var outline = await outlines.GetByIdAsync(projectId, chapter.StoryOutlineId, ct)

@@ -43,14 +43,25 @@ export function initPlotThreadsState() {
     }
     loading.value = true
     try {
+      // 看板是管理视图：须含已回收/已放弃四列全状态。带 storyOutlineId 的
+      // 可见性接口为写手上下文语义（排除 PaidOff/Abandoned、Chain 无链时
+      // 全滤），不能用于看板。改取全量后按作用域在客户端过滤：
+      // ThisOutline 限本大纲、Chain 限同链（无链数据归本大纲）、
+      // Project 全书可见、历史无归属数据不过滤。
       const [list, chapters] = await Promise.all([
-        getPlotThreads(projectId, {
-          storyOutlineId: currentOutlineId.value,
-          chainId: currentOutline.value?.chainId ?? undefined,
-        }),
+        getPlotThreads(projectId),
         getChapters(projectId).catch(() => []),
       ])
-      threads.value = list
+      const outlineId = currentOutlineId.value
+      const chainId = currentOutline.value?.chainId ?? null
+      threads.value = list.filter((t) => {
+        if (!t.outlineId && !t.chainId) return true
+        if (t.visibility === 'Project') return true
+        if (t.visibility === 'ThisOutline') return t.outlineId === outlineId
+        // Chain：同链可见；大纲无链时，本大纲埋设的 Chain 伏笔仍归本看板
+        if (chainId) return !t.chainId || t.chainId === chainId
+        return t.outlineId === outlineId
+      })
       maxChapterNumber.value =
         chapters.length === 0 ? 0 : Math.max(...chapters.map((c) => c.number))
     } finally {

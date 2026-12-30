@@ -17,6 +17,7 @@ public sealed class WorldRuleAppService
         var rule = request.Adapt<WorldRule>();
         rule.Id = Guid.NewGuid();
         rule.StoryProjectId = projectId;
+        if (rule.RuleKind == "Truth") rule.WriterVisible = false; // 真相规则仅供评审
         await _repository.SaveAsync(projectId, rule, cancellationToken);
         return rule.Adapt<WorldRuleResponse>();
     }
@@ -51,6 +52,13 @@ public sealed class WorldRuleAppService
         if (request.Category is not null) existing.Category = request.Category;
         if (request.Priority.HasValue) existing.Priority = request.Priority.Value;
         if (request.IsHardConstraint.HasValue) existing.IsHardConstraint = request.IsHardConstraint.Value;
+        if (request.WriterVisible.HasValue) existing.WriterVisible = request.WriterVisible.Value;
+        if (request.RuleKind is not null) existing.RuleKind = request.RuleKind;
+        if (request.Boundary is not null) existing.Boundary = request.Boundary;
+        if (request.Exceptions is not null) existing.Exceptions = request.Exceptions;
+        if (request.IsLocked.HasValue) existing.IsLocked = request.IsLocked.Value;
+        if (request.ForbiddenPhrases is not null) existing.ForbiddenPhrases = request.ForbiddenPhrases;
+        if (existing.RuleKind == "Truth") existing.WriterVisible = false;
 
         await _repository.SaveAsync(projectId, existing, cancellationToken);
         return existing.Adapt<WorldRuleResponse>();

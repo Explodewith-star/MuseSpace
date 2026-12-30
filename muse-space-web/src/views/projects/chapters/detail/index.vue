@@ -11,6 +11,7 @@ import AppConfirm from '@/components/base/AppConfirm.vue'
 import AppModal from '@/components/base/AppModal.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import ChapterExportDialog from '../ChapterExportDialog.vue'
+import GenerationProgress from '@/components/base/GenerationProgress.vue'
 import ChapterEventsPanel from './ChapterEventsPanel.vue'
 import ChapterDraftTracePanel from './ChapterDraftTracePanel.vue'
 import ChapterDraftRecoveryPanel from './ChapterDraftRecoveryPanel.vue'
@@ -28,6 +29,7 @@ import { useAuthStore } from '@/store/modules/auth'
 import { useProjectStore } from '@/store/modules/project'
 import { initChapterDetailState, CHAPTER_STATUS_LABELS, CHAPTER_STATUS_VARIANTS } from './hooks'
 import { nativeIdentityConfirmed, nativeRoleEvidenceEnabled } from './roleContinuation'
+import { failureGuidance } from './failureGuidance'
 
 const router = useRouter()
 const route = useRoute()
@@ -35,6 +37,59 @@ const route = useRoute()
 const draftExpanded = ref(false)
 const finalExpanded = ref(false)
 const exportModalOpen = ref(false)
+
+// ── 字数目标区间与偏差 ──
+function countWords(text?: string | null): number {
+  return (text ?? '').replace(/\s/g, '').length
+}
+const draftWordCount = computed(() => countWords(chapter.value?.draftText))
+const finalWordCount = computed(() => countWords(chapter.value?.finalText))
+const wordTargetLabel = computed(() => {
+  const min = chapter.value?.targetWordCountMin
+  const max = chapter.value?.targetWordCountMax
+  if (!min && !max) return '未设置字数目标（在章节计划中设置目标区间）'
+  return `目标 ${min ?? 0}–${max ?? '∞'} 字`
+})
+function wordDeviation(n: number): boolean {
+  if (!n) return false
+  const min = chapter.value?.targetWordCountMin
+  const max = chapter.value?.targetWordCountMax
+  return (!!min && n < min) || (!!max && n > max)
+}
+
+// ── 检测报告：忽略/确认（本地持久化，按建议 id） ──
+const DISMISS_KEY = 'musespace-dismissed-checks'
+const dismissedChecks = ref<Record<string, 'ignored' | 'confirmed'>>(
+  (() => { try { return JSON.parse(localStorage.getItem(DISMISS_KEY) ?? '{}') } catch { return {} } })(),
+)
+const showDismissed = ref(false)
+function setCheckState(id: string, state: 'ignored' | 'confirmed' | null) {
+  const next = { ...dismissedChecks.value }
+  if (state) next[id] = state
+  else delete next[id]
+  dismissedChecks.value = next
+  try { localStorage.setItem(DISMISS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+}
+const visibleConsistency = computed(() =>
+  consistencySuggestions.value.filter(s => showDismissed.value || !dismissedChecks.value[s.id]))
+const dismissedCount = computed(() =>
+  consistencySuggestions.value.filter(s => dismissedChecks.value[s.id]).length)
+function locateExcerpt(excerpt?: string) {
+  draftExpanded.value = true
+  finalExpanded.value = true
+  requestAnimationFrame(() => {
+    const draftEl = document.getElementById('draft-text-content')
+    const finalEl = document.getElementById('final-text-content')
+    const el = excerpt && finalEl?.textContent?.includes(excerpt) && !draftEl?.textContent?.includes(excerpt)
+      ? finalEl
+      : draftEl ?? finalEl
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (el) {
+      el.classList.add('text-content--flash')
+      setTimeout(() => el.classList.remove('text-content--flash'), 2400)
+    }
+  })
+}
 
 const {
   chapter,
@@ -70,6 +125,14 @@ const {
   pendingDraftRequestId, draftRequestChecking, recoverDraftRequest, draftRetryBlocked,
   draftStatusError,
   refreshDraftTask,
+  abandoningTask,
+  abandonFailedDraftTask,
+  taskRecovery,
+  recoveryBusy,
+  refreshTaskRecovery,
+  runRecoveryAction,
+  finalVersions,
+  loadFinalVersions,
   slowLoading,
   chapterLoadError,
   chapterReadFresh,
@@ -101,6 +164,17 @@ const {
   adoptDraftConfirmInfo,
   statusLabel,
 } = initChapterDetailState()
+
+// 建议中心「定位原文」跳转：?locate=<摘录> 到达后展开正文滚动高亮
+let locateHandledFor = ''
+watch(chapter, (ch) => {
+  const locate = route.query.locate
+  if (!ch || typeof locate !== 'string' || !locate) return
+  const key = `${ch.id}:${locate}`
+  if (locateHandledFor === key) return
+  locateHandledFor = key
+  setTimeout(() => locateExcerpt(locate === '1' ? undefined : locate), 350)
+})
 
 const statusAuth = useAuthStore()
 const statusProjects = useProjectStore()
@@ -271,6 +345,11 @@ const validationLabels: Record<string, string> = {
   temporal_boundary: '时间线边界',
   continuity: '前章衔接',
   reveal_compliance: '揭示等级',
+  rule_compliance: '规则锁表',
+  identity_compliance: '身份表',
+  state_compliance: '人物状态',
+  length_adequacy: '篇幅',
+  must_include_points: '必中要点',
 }
 </script>
 
@@ -332,8 +411,8 @@ const validationLabels: Record<string, string> = {
               {{ statusLabel }}
             </AppBadge>
           </div>
-          <AppButton v-if="!nativeRoleEvidence && editingSection !== 'meta' && (!rolePrototype || (!rolePrototypeLocked && chapter.rolePrototypeConfigurable === true))" variant="ghost" size="sm" @click="startEdit('meta')">
-            <i class="i-lucide-pencil" /> 编辑
+          <AppButton v-if="!nativeRoleEvidence && editingSection !== 'meta' && (!rolePrototype || (!rolePrototypeLocked && chapter.rolePrototypeConfigurable === true))" variant="ghost" size="sm" aria-label="编辑目标与概要" @click="startEdit('meta')">
+            <i class="i-lucide-pencil" /> 编辑目标概要
           </AppButton>
         </div>
 
@@ -397,9 +476,9 @@ const validationLabels: Record<string, string> = {
               v-if="!rolePrototype && editingSection !== 'plan'"
               variant="ghost"
               size="sm"
-              @click="startEdit('plan')"
+              aria-label="编辑章节计划" @click="startEdit('plan')"
             >
-              <i class="i-lucide-pencil" /> 编辑
+              <i class="i-lucide-pencil" /> 编辑章节计划
             </AppButton>
           </div>
         </div>
@@ -428,6 +507,11 @@ const validationLabels: Record<string, string> = {
             </ul>
           </div>
           <div class="field-block">
+            <span class="field-label">目标字数区间（低于下限触发续写修复）</span>
+            <label>下限 <input v-model.number="planForm.targetWordCountMin" type="number" placeholder="如 2200" /></label>
+            <label>上限 <input v-model.number="planForm.targetWordCountMax" type="number" placeholder="如 2800" /></label>
+          </div>
+          <div class="field-block">
             <span class="field-label">揭示等级</span>
             <p class="field-value">
               {{ chapter.allowedRevealLevel == null ? '自动推断' : REVEAL_LEVEL_LABELS[chapter.allowedRevealLevel] }}
@@ -454,6 +538,16 @@ const validationLabels: Record<string, string> = {
             label="核心冲突"
             placeholder="本章对立面与张力来源..."
             :rows="2"
+          />
+          <AppInput
+            v-model="planForm.planEventTags"
+            label="事件标签（节奏预警）"
+            placeholder="逗号分隔：死亡/高潮/清算/真相/试错"
+          />
+          <AppInput
+            v-model="planForm.eventMechanism"
+            label="事件机制（同构查重）"
+            placeholder="如：顶梁压身 / 火帘封门"
           />
           <AppTextarea
             v-model="planForm.emotionCurve"
@@ -493,7 +587,7 @@ const validationLabels: Record<string, string> = {
               <li v-for="(p, i) in planForm.mustIncludePoints" :key="i">
                 <span class="point-text">{{ p }}</span>
                 <button class="point-remove" :aria-label="'移除第 ' + (i + 1) + ' 条要点'" @click="removePlanPoint(i)">
-                  <i class="i-lucide-x" />
+                  <i class="i-lucide-x" />删除
                 </button>
               </li>
             </ul>
@@ -502,6 +596,7 @@ const validationLabels: Record<string, string> = {
                 <option value="">语义核对</option>
                 <option value="【逐字】">逐字出现</option>
                 <option value="【章末逐字】">章末逐字</option>
+                <option value="【否定约束】">否定约束（本章不出现）</option>
               </select>
               <AppInput
                 v-model="planForm.pointInput"
@@ -542,7 +637,7 @@ const validationLabels: Record<string, string> = {
               :disabled="chapter.identityPolicyStale === true || rolePrototypeGenerationBlocked || saving || recoveryPathActive || !!originalDraftReceiptState || !!pendingDraftRequestId || draftRetryBlocked || generateDraftLoading || privateSubmitLatched || !!editingSection || autoPlanLoading"
               @click="triggerGenerateDraft"
             >
-              <i class="i-lucide-wand-2" /> 生成本章草稿
+              <i class="i-lucide-wand-2" /> {{ chapter.finalText ? '重新生成草稿' : '生成本章草稿' }}
             </AppButton>
             <AppButton
               v-if="!firstCaseNative && !rolePrototype && editingSection !== 'draft' && chapter.draftText"
@@ -552,7 +647,7 @@ const validationLabels: Record<string, string> = {
               :disabled="chapter.managedPublication"
               @click="showRevisionModal = true"
             >
-              <i class="i-lucide-pencil-line" /> 修改草稿
+              <i class="i-lucide-pencil-line" /> AI改稿
             </AppButton>
             <AppButton
               v-if="(firstCaseNative ? (nativeRoleEvidence ? nativeCanAdopt : !rolePrototype) : (!rolePrototype || (roleContinuation && roleCanAdopt))) && editingSection !== 'draft' && chapter.draftText"
@@ -577,11 +672,24 @@ const validationLabels: Record<string, string> = {
                 !['published', 'savedUnpublished'].includes(chapter.managedPublicationState ?? '') && editingSection !== 'draft'"
               variant="ghost"
               size="sm"
-              @click="startEdit('draft')"
+              aria-label="手动编辑草稿" @click="startEdit('draft')"
             >
-              <i class="i-lucide-pencil" /> 编辑
+              <i class="i-lucide-pencil" /> 手动编辑草稿
             </AppButton>
           </div>
+        </div>
+        <p class="word-target" role="status">
+          {{ wordTargetLabel }}
+          <template v-if="draftWordCount"> · 草稿 <span :class="{ 'is-deviation': wordDeviation(draftWordCount) }">{{ draftWordCount.toLocaleString() }} 字{{ wordDeviation(draftWordCount) ? '（偏离目标）' : '' }}</span></template>
+          <template v-if="finalWordCount"> · 定稿 <span :class="{ 'is-deviation': wordDeviation(finalWordCount) }">{{ finalWordCount.toLocaleString() }} 字{{ wordDeviation(finalWordCount) ? '（偏离目标）' : '' }}</span></template>
+        </p>
+        <GenerationProgress v-if="draftTask" :task="draftTask" />
+        <div v-if="draftTask && taskRecovery" class="recovery-actions" aria-label="任务恢复操作">
+          <span>任务状态：{{ taskRecovery.stateLabel }}（第 {{ taskRecovery.attemptNumber }} 次尝试）</span>
+          <AppButton size="sm" variant="ghost" :disabled="!taskRecovery.canRecheck || recoveryBusy" @click="refreshTaskRecovery">重查状态</AppButton>
+          <AppButton size="sm" variant="secondary" :disabled="!taskRecovery.canSafeRetry || recoveryBusy" @click="runRecoveryAction('safe-retry')">安全重试</AppButton>
+          <AppButton size="sm" variant="secondary" :disabled="!taskRecovery.canRestoreSaved || recoveryBusy" @click="runRecoveryAction('restore-saved')">恢复已存结果</AppButton>
+          <AppButton size="sm" variant="secondary" :disabled="!taskRecovery.canConfirmFailedRegenerate || recoveryBusy" @click="runRecoveryAction('confirm-failed-regenerate')">确认失败后重生成</AppButton>
         </div>
         <p v-if="rolePrototype && !roleContinuation && !nativeRoleEvidence" role="status">角色 ID 原型仅供隔离验证：页面只读展示渲染正文，不允许采用、自动修订、手工补稿或正式推进；原任务提交后只查询，不重新发起。</p>
         <p v-else-if="nativeRoleEvidence && !roleContinuation" role="status">首案角色与摘要证据：请按本章专用授权生成或核查同一原任务；采用须核对首案候选版本和原任务，不走普通生成。</p>
@@ -648,6 +756,10 @@ const validationLabels: Record<string, string> = {
               : draftTask.status === 'Completed' ? (chapter?.lastDraftTaskId === draftTask.id ? '当前草稿已保存' : '曾保存，非当前稿') : draftTask.stage }}</strong>
             <span v-if="draftTask.durationMs != null"> · {{ Math.round(draftTask.durationMs / 1000) }} 秒</span>
             <p v-if="draftTask.errorMessage" class="draft-error">{{ draftTask.errorMessage }}</p>
+            <template v-if="draftTask.status === 'Failed' && failureGuidance(draftTask.failureCode)">
+              <p class="draft-error">原因：{{ failureGuidance(draftTask.failureCode)!.cause }}</p>
+              <p>怎么办：{{ failureGuidance(draftTask.failureCode)!.remedy }}</p>
+            </template>
             <p v-if="draftTask.receiptState === 'saved' && draftTask.status === 'Running'">正文可查看，原任务的结束确认仍待核。</p>
             <p v-if="draftTask.receiptState === 'received' && draftTask.status !== 'Completed'">已保存原始回执。请从本任务的记录核对可用内容。</p>
             <p v-else-if="draftTask.receiptState === 'expired'">结果已超过接收时限。</p>
@@ -658,6 +770,11 @@ const validationLabels: Record<string, string> = {
             </p>
             <p v-else-if="draftTask.costState === 'usageRecorded' && draftTask.status === 'Failed'">已记录写手用量，请核对原任务。用量记录不代表费用已结清。</p>
             <p v-if="draftTask.status === 'Failed' && draftTask.canSubmitNewRequest === true">已确认本次未向模型发出请求，可以重新提交。</p>
+            <div v-if="draftTask.status === 'Failed' && draftTask.canSubmitNewRequest !== true && !firstCaseNative && !rolePrototype">
+              <p>原任务结果或费用待核。先核对原任务；确认不再等待后可放弃此任务解锁本章，失败记录会保留在生成历史中。</p>
+              <AppButton size="sm" variant="ghost" @click="refreshDraftTask(draftTask.id)">核对原任务</AppButton>
+              <AppButton size="sm" variant="secondary" :loading="abandoningTask" @click="abandonFailedDraftTask">放弃此任务并解锁</AppButton>
+            </div>
             <ul v-if="draftTask.validation.length">
               <li v-for="item in draftTask.validation" :key="item.dimension">
                 <strong>{{ validationLabels[item.dimension] ?? item.dimension }}</strong> {{ item.evidence }}
@@ -770,7 +887,7 @@ const validationLabels: Record<string, string> = {
             <span class="field-label">草稿摘要</span>
             <p class="field-value">{{ chapter.draftSummary }}</p>
           </div>
-          <div v-if="chapter.draftText" :class="['text-content', { 'text-content--collapsed': !draftExpanded }]">{{ chapter.draftText }}</div>
+          <div v-if="chapter.draftText" id="draft-text-content" :class="['text-content', { 'text-content--collapsed': !draftExpanded }]">{{ chapter.draftText }}</div>
           <button v-if="chapter.draftText" class="expand-toggle" @click="draftExpanded = !draftExpanded">
             <i :class="draftExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
             {{ draftExpanded ? '收起' : '展开全文' }}
@@ -806,6 +923,7 @@ const validationLabels: Record<string, string> = {
         <p>无法确认属于当前正文，以下摘录仅供历史核对。</p>
         <p v-for="s in unattributed" :key="s.id">{{ s.title }} · {{ parseConsistency(s.contentJson).issue ?? parseConsistency(s.contentJson).explanation }}
           <span v-if="parseConsistency(s.contentJson).excerpt"> · 模型摘录 {{ parseConsistency(s.contentJson).excerpt }}</span>
+          <AppButton size="sm" variant="ghost" @click="locateExcerpt(parseConsistency(s.contentJson).excerpt ?? parseConsistency(s.contentJson).conflictSnippet)">定位原文</AppButton>
         </p>
       </details>
       <!-- 一致性审查结果卡片 -->
@@ -813,12 +931,15 @@ const validationLabels: Record<string, string> = {
         <div class="section-header">
           <h2 class="section-title">
             <i class="i-lucide-shield-alert" /> 当前草稿一致性建议 · {{ chapter?.lastDraftTaskId?.slice(0, 8) }}
-            <span class="count-badge">{{ consistencySuggestions.length }}</span>
+            <span class="count-badge">{{ visibleConsistency.length }}/{{ consistencySuggestions.length }}</span>
           </h2>
+          <label v-if="dismissedCount" class="dismissed-toggle">
+            <input v-model="showDismissed" type="checkbox" /> 显示已处理（{{ dismissedCount }}）
+          </label>
         </div>
         <div class="consistency-list">
           <div
-            v-for="s in consistencySuggestions"
+            v-for="s in visibleConsistency"
             :key="s.id"
             class="consistency-item"
           >
@@ -832,6 +953,20 @@ const validationLabels: Record<string, string> = {
                 {{ severityLabel(parseConsistency(s.contentJson).severity) }}
               </AppBadge>
               <AppBadge size="sm" variant="muted">{{ s.status }}</AppBadge>
+              <AppBadge v-if="dismissedChecks[s.id]" size="sm" variant="success">
+                {{ dismissedChecks[s.id] === 'ignored' ? '已忽略' : '已确认' }}
+              </AppBadge>
+              <span class="consistency-actions">
+                <AppButton
+                  size="sm" variant="ghost"
+                  @click="locateExcerpt(parseConsistency(s.contentJson).excerpt ?? parseConsistency(s.contentJson).conflictSnippet)"
+                >定位原文</AppButton>
+                <template v-if="!dismissedChecks[s.id]">
+                  <AppButton size="sm" variant="ghost" @click="setCheckState(s.id, 'confirmed')">确认</AppButton>
+                  <AppButton size="sm" variant="ghost" @click="setCheckState(s.id, 'ignored')">忽略</AppButton>
+                </template>
+                <AppButton v-else size="sm" variant="ghost" @click="setCheckState(s.id, null)">恢复</AppButton>
+              </span>
             </div>
             <div
               v-if="parseConsistency(s.contentJson).excerpt || parseConsistency(s.contentJson).conflictSnippet"
@@ -864,8 +999,8 @@ const validationLabels: Record<string, string> = {
             <i class="i-lucide-book-open" /> 定稿
           </h2>
           <AppButton v-if="!firstCaseNative && !rolePrototype && !chapter.protectedDraftWithheld &&
-              !['published', 'savedUnpublished'].includes(chapter.managedPublicationState ?? '') && editingSection !== 'final'" variant="ghost" size="sm" @click="startEdit('final')">
-            <i class="i-lucide-pencil" /> 编辑
+              !['published', 'savedUnpublished'].includes(chapter.managedPublicationState ?? '') && editingSection !== 'final'" variant="ghost" size="sm" aria-label="手动编辑定稿" @click="startEdit('final')">
+            <i class="i-lucide-pencil" /> 手动编辑定稿
           </AppButton>
         </div>
 
@@ -873,12 +1008,21 @@ const validationLabels: Record<string, string> = {
           <p v-if="chapter.managedPublicationState === 'published' && chapter.finalText" class="field-label">
             已采用定稿。原请求状态见上方。
           </p>
-          <div v-if="chapter.finalText" :class="['text-content', 'final-text', { 'text-content--collapsed': !finalExpanded }]">{{ chapter.finalText }}</div>
+          <div v-if="chapter.finalText" id="final-text-content" :class="['text-content', 'final-text', { 'text-content--collapsed': !finalExpanded }]">{{ chapter.finalText }}</div>
+          <details v-if="chapter.finalText" @toggle="loadFinalVersions">
+            <summary>定稿版本历史（采纳新草稿替换时旧定稿归档于此）</summary>
+            <p v-if="!finalVersions.length" class="empty-hint">暂无被替换的旧定稿。</p>
+            <div v-for="v in finalVersions" :key="v.id">
+              <p class="empty-hint">{{ new Date(v.archivedAt).toLocaleString() }} · {{ v.finalText.length }} 字</p>
+              <div class="text-content">{{ v.finalText }}</div>
+            </div>
+          </details>
           <button v-if="chapter.finalText" class="expand-toggle" @click="finalExpanded = !finalExpanded">
             <i :class="finalExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
             {{ finalExpanded ? '收起' : '展开全文' }}
           </button>
           <div v-else class="empty-hint">暂无定稿内容</div>
+          <p class="empty-hint">手工编辑定稿保存后，系统会自动抽取事件/事实/伏笔候选到「建议」页，确认后才落表。</p>
         </template>
 
         <div v-else class="edit-form">
@@ -946,7 +1090,7 @@ const validationLabels: Record<string, string> = {
     <AppModal
       v-if="!firstCaseNative && !rolePrototype"
       v-model="showRevisionModal"
-      title="修改草稿"
+      title="AI改稿"
       width="540px"
     >
       <div class="revision-modal-body">
@@ -1561,4 +1705,9 @@ const validationLabels: Record<string, string> = {
   width: 100%; box-sizing: border-box; border: 1px solid var(--color-border); border-radius: 8px;
   padding: 8px 10px; color: var(--color-text-primary); background: var(--color-bg-surface); font: inherit;
 }
+.word-target { font-size: 12px; color: var(--color-text-muted); margin: 4px 0; }
+.word-target .is-deviation { color: var(--color-danger, #dc2626); font-weight: 700; }
+.dismissed-toggle { font-size: 12px; color: var(--color-text-muted); display: inline-flex; gap: 4px; align-items: center; }
+.consistency-actions { margin-left: auto; display: inline-flex; gap: 2px; }
+.text-content--flash { outline: 2px solid var(--color-accent, #d97706); outline-offset: 4px; transition: outline-color 0.3s; }
 </style>

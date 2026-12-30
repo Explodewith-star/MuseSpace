@@ -97,6 +97,7 @@ export interface CanonFactResponse {
   sourceChapterId?: string
   confidence: number
   isLocked: boolean
+  writerVisible: boolean
   invalidatedByChapterId?: string
   notes?: string
   createdAt: string
@@ -112,6 +113,7 @@ export interface UpsertCanonFactRequest {
   sourceChapterId?: string
   confidence?: number
   isLocked?: boolean
+  writerVisible?: boolean
   invalidatedByChapterId?: string
   notes?: string
   storyOutlineId?: string
@@ -120,6 +122,7 @@ export interface UpsertCanonFactRequest {
 export interface PatchCanonFactRequest {
   factValue?: string
   isLocked?: boolean
+  writerVisible?: boolean
   invalidatedByChapterId?: string
   notes?: string
 }

@@ -20,6 +20,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   // 通知类
   ProjectSummary: '项目摘要',
   PlotThread: '伏笔追踪',
+  ManualFinalExtraction: '手工定稿抽取',
   // 历史遗留（数据迁移前）
   Consistency: '一致性（旧）',
 }
@@ -35,6 +36,7 @@ export const CATEGORY_ICONS: Record<string, string> = {
   OutlineConsistency: 'i-lucide-git-branch',
   ProjectSummary: 'i-lucide-clipboard-list',
   PlotThread: 'i-lucide-spline',
+  ManualFinalExtraction: 'i-lucide-list-checks',
   Consistency: 'i-lucide-shield-alert',
 }
 

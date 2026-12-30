@@ -42,9 +42,12 @@ public sealed class StructuralValidateStep : IDraftPipelineStep
                 return Task.FromResult(false);
             }
         }
-        // 1. 最小字数
-        if (draft.Length < MinDraftLength)
-            issues.Add($"草稿长度不足: {draft.Length} < {MinDraftLength}");
+        // 1. 最小字数：章计划目标区间下限优先（语义评审篇幅维度据此拦截并触发续写修复）
+        var minLength = contract.TargetWordCountMin ?? MinDraftLength;
+        if (draft.Length < minLength)
+            issues.Add($"草稿长度不足: {draft.Length} < {minLength}（目标区间 {contract.TargetWordCountMin}-{contract.TargetWordCountMax}）");
+        if (contract.TargetWordCountMax is { } maxLength && draft.Length > maxLength)
+            issues.Add($"草稿长度超上限: {draft.Length} > {maxLength}");
 
         // 2. scene_text 非空（已由 LlmGenerateStep 保证，双重保险）
         if (string.IsNullOrWhiteSpace(draft))

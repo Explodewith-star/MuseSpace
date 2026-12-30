@@ -76,6 +76,21 @@ public sealed class DraftPipelineContext
     /// <summary>Never forward this material or model-generated explanations to a scoped repair.</summary>
     public string? ReviewContext { get; set; }
 
+    /// <summary>锁定规则（标题+硬违规短语），供评审确定性 rule_compliance 维度。</summary>
+    public List<(string Title, string? ForbiddenPhrases)> LockedRules { get; } = [];
+    /// <summary>本章出场人物状态（姓名/伤势/体温），供评审状态矛盾检测。</summary>
+    public List<(string Name, string? InjuryState, string? BodyTemperature)> ParticipantStates { get; } = [];
+    /// <summary>生产提示（伏笔应回收/逾期等建议级信息，进评审 ProgramChecks 不阻断）。</summary>
+    public List<string> ProductionNotes { get; } = [];
+    /// <summary>前章定稿（章号+正文），供评审跨章复用/标志动作统计。</summary>
+    public List<(int Number, string Text)> PriorFinals { get; } = [];
+    /// <summary>本大纲人物名（复用检测白名单，人名不误报）。</summary>
+    public List<string> CharacterNames { get; } = [];
+    /// <summary>登记了标志动作的人物（姓名+逗号分隔短语），供评审超频提示。</summary>
+    public List<(string Name, string SignatureActions)> SignatureOwners { get; } = [];
+    /// <summary>身份表行（姓名/身份类型/生死），供评审身份硬冲突阻断检测。</summary>
+    public List<(string Name, string? IdentityType, string? LifeStatus)> IdentityRows { get; } = [];
+
     public int WriterInputTokens { get; set; }
     public int WriterOutputTokens { get; set; }
 

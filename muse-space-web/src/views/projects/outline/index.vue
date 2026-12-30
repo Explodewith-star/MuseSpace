@@ -11,7 +11,7 @@ import AppInput from '@/components/base/AppInput.vue'
 import AppSelect from '@/components/base/AppSelect.vue'
 import CreativeGuidanceDrawer from './components/CreativeGuidanceDrawer.vue'
 import { getChapters, deleteChapter, batchDeleteChapters } from '@/api/chapters'
-import { getStoryOutlines } from '@/api/outlines'
+import { getStoryOutlines, updateStoryOutline } from '@/api/outlines'
 import {
   getSuggestions,
   triggerOutlinePlan,
@@ -22,6 +22,7 @@ import {
 import { getCharacters } from '@/api/characters'
 import { getWorldRules } from '@/api/worldRules'
 import { useToast } from '@/composables/useToast'
+import { useProjectStore } from '@/store/modules/project'
 import { useAgentProgress } from '@/composables/useAgentProgress'
 import { parseOutlineVolumes, parseOutlineChapters } from '../suggestions/utils'
 import type { ChapterResponse, AgentSuggestionResponse, GenerationMode, StoryOutlineResponse } from '@/types/models'
@@ -29,6 +30,7 @@ import type { ChapterResponse, AgentSuggestionResponse, GenerationMode, StoryOut
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
+const projectStore = useProjectStore()
 const projectId = route.params.id as string
 const { latestEvent, joinProject, stop } = useAgentProgress()
 
@@ -55,8 +57,25 @@ function outlineModeToPlanMode(mode?: GenerationMode): 'new' | 'continue' | 'ext
 async function loadStoryOutlines() {
   storyOutlines.value = await getStoryOutlines(projectId)
   if (!selectedOutlineId.value || !storyOutlines.value.some((o) => o.id === selectedOutlineId.value)) {
-    selectedOutlineId.value = storyOutlines.value.find((o) => o.isDefault)?.id ?? storyOutlines.value[0]?.id ?? ''
+    // 默认跟随当前创作大纲（跨页共享+持久化），无记录时优先有章节的大纲
+    const stored = projectStore.restoreActiveOutline(projectId)
+    const matched = stored ? storyOutlines.value.find((o) => o.id === stored) : undefined
+    const populated = storyOutlines.value.filter((o) => (o.chapterCount ?? 0) > 0)
+    selectedOutlineId.value = (matched ?? populated.find((o) => o.isDefault) ?? populated[0]
+      ?? storyOutlines.value.find((o) => o.isDefault) ?? storyOutlines.value[0])?.id ?? ''
   }
+}
+
+async function toggleOutlineWriterVisible() {
+  const o = selectedOutline.value
+  if (!o) return
+  const next = !(o.writerVisible ?? false)
+  try {
+    const updated = await updateStoryOutline(projectId, o.id, { writerVisible: next })
+    const idx = storyOutlines.value.findIndex((x) => x.id === o.id)
+    if (idx !== -1) storyOutlines.value.splice(idx, 1, updated)
+    toast.success(next ? '大纲概要已设为写手可见' : '大纲概要已设为仅供评审')
+  } catch { /* handled */ }
 }
 
 async function loadChapters() {
@@ -299,7 +318,8 @@ watch(outlineStage, (e) => {
   }
 })
 
-watch(selectedOutlineId, () => {
+watch(selectedOutlineId, (id) => {
+  if (id) projectStore.setActiveOutline(id)
   void Promise.all([loadChapters(), loadSuggestions()])
 })
 
@@ -369,6 +389,12 @@ onUnmounted(() => stop())
           大纲草案
         </h3>
         <span class="section-hint">当前选中「{{ selectedOutline?.name ?? '默认大纲' }}」</span>
+        <div v-if="selectedOutline?.volumes?.length" class="volume-list">
+          <span v-for="v in selectedOutline.volumes" :key="v.number" class="volume-chip">
+            第{{ v.number }}卷 {{ v.title }}<template v-if="v.theme"> · {{ v.theme }}</template><template v-if="v.chapterStart">（第{{ v.chapterStart }}–{{ v.chapterEnd }}章）</template>
+          </span>
+        </div>
+        <label v-if="selectedOutline"><input type="checkbox" :checked="selectedOutline.writerVisible ?? false" @change="toggleOutlineWriterVisible" /> 大纲概要写手可见（注入写手；含后文真相请取消，仅供评审）</label>
       </div>
 
       <div v-if="suggestionsLoading" class="skeleton-grid">
@@ -713,6 +739,8 @@ onUnmounted(() => stop())
   font-size: 12px;
   color: var(--color-text-muted);
 }
+.volume-list{display:flex;flex-wrap:wrap;gap:6px}
+.volume-chip{font-size:12px;padding:2px 8px;border:1px solid var(--color-border,#ddd);border-radius:999px}
 .section-action {
   margin-left: auto;
 }

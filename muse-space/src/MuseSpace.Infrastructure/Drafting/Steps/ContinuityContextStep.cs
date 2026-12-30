@@ -189,7 +189,16 @@ public sealed partial class ContinuityContextStep : IDraftPipelineStep
         {
             var outlineSummary = BuildOutlineSummary(outline);
             if (!string.IsNullOrWhiteSpace(outlineSummary))
+            {
                 context.PromptVariables["outline_summary"] = outlineSummary;
+                if (outline.WriterVisible && contract.GenerationMode == GenerationMode.Original && contract.Disclosures is null)
+                {
+                    context.OriginalEvidence["outline_summary"] = outlineSummary.Length > 2000
+                        ? outlineSummary[..2000] : outlineSummary;
+                    context.Trace?.MaterialNotes.Add("已注入作者标记写手可见的大纲概要" +
+                        (outlineSummary.Length > 2000 ? "（超预算截断至 2000 字）" : "") + "。");
+                }
+            }
         }
 
         _logger.LogDebug("连贯性上下文注入: summaries={SumCount}, hasTail={HasTail}",

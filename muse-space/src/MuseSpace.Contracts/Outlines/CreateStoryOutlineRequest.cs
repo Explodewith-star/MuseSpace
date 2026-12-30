@@ -14,4 +14,6 @@ public sealed class CreateStoryOutlineRequest
     public string? DivergencePolicy { get; init; }
     public int? TargetChapterCount { get; init; }
     public string? OutlineSummary { get; init; }
+    public bool WriterVisible { get; init; } = true;
+    public List<OutlineVolumeDto>? Volumes { get; init; }
 }

@@ -16,6 +16,20 @@ public sealed class EfChapterRepository : IChapterRepository
     private readonly MuseSpaceDbContext _db;
     public EfChapterRepository(MuseSpaceDbContext db) => _db = db;
 
+    public async Task ArchiveFinalVersionAsync(Guid projectId, Guid chapterId, string finalText, CancellationToken cancellationToken = default)
+    {
+        _db.ChapterFinalVersions.Add(new ChapterFinalVersion
+        {
+            StoryProjectId = projectId, ChapterId = chapterId, FinalText = finalText,
+        });
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    public Task<List<ChapterFinalVersion>> ListFinalVersionsAsync(Guid projectId, Guid chapterId, CancellationToken cancellationToken = default) =>
+        _db.ChapterFinalVersions.AsNoTracking()
+            .Where(v => v.StoryProjectId == projectId && v.ChapterId == chapterId)
+            .OrderByDescending(v => v.ArchivedAt).ToListAsync(cancellationToken);
+
     public async Task<List<Chapter>> GetByProjectAsync(Guid projectId, CancellationToken cancellationToken = default)
     {
         var list = await _db.Chapters
@@ -94,7 +108,7 @@ public sealed class EfChapterRepository : IChapterRepository
             $"SELECT \"Id\" FROM chapters WHERE \"Id\" = {chapter.Id} FOR UPDATE", ct);
         if (startedAt + ChapterDraftTracker.RunTimeout <= DateTime.UtcNow) return false;
         var saved = await _db.Chapters.Where(c => c.Id == chapter.Id && c.StoryProjectId == chapter.StoryProjectId &&
-            c.Version == expectedVersion && c.FinalText == null && c.Status != ChapterStatus.Finalized)
+            c.Version == expectedVersion)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.DraftText, chapter.DraftText)
                 .SetProperty(c => c.DraftSummary, chapter.DraftSummary)
                 .SetProperty(c => c.StoryOutlineId, chapter.StoryOutlineId)

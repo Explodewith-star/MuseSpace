@@ -31,6 +31,14 @@ public sealed class CharacterContextStep : IDraftPipelineStep
 
         // 按大纲隔离角色
         var characters = await _characterRepo.GetByOutlineAsync(contract.OutlineId, ct);
+        context.CharacterNames.AddRange(characters.Select(c => c.Name).Where(n => !string.IsNullOrWhiteSpace(n)));
+        context.IdentityRows.AddRange(characters.Select(c => (c.Name, c.IdentityType, c.LifeStatus)));
+        context.SignatureOwners.AddRange(characters
+            .Where(c => !string.IsNullOrWhiteSpace(c.SignatureActions))
+            .Select(c => (c.Name, c.SignatureActions!)));
+        // P0-3 反派持续性：价值观未立/久未出场建议级提示
+        foreach (var warning in AntagonistDetector.Detect(characters, contract.ChapterNumber))
+            context.ProductionNotes.Add($"【反派持续性】{warning.Detail}");
 
         // 原创模式排除原著提取的角色
         if (contract.GenerationMode == GenerationMode.Original)
@@ -62,8 +70,18 @@ public sealed class CharacterContextStep : IDraftPipelineStep
                     context.ReviewOnlyConstraints.Add($"【{person.Name}】行为限制：{person.ForbiddenBehaviors}");
                 context.Trace?.MaterialNotes.Add($"请核对【{person.Name}】的角色禁令。旧卡仅供评审，必要的限制请写在章计划或角色边界中。");
             }
+            foreach (var person in participants)
+                context.ParticipantStates.Add((person.Name, person.InjuryState, person.BodyTemperature));
+            var stateLines = participants.Select(CharacterStateDetector.SnapshotLine).OfType<string>().ToList();
+            if (stateLines.Count > 0)
+                context.Trace?.MaterialNotes.Add($"已注入本章出场人物状态快照 {stateLines.Count} 条（关系/伤势/体温/立场/弧光）。");
+            var writerCards = participants.Where(c => c.WriterVisible).Take(8).Select(FormatBrief)
+                .Concat(stateLines).ToList();
             context.OriginalEvidence["character_cards"] = names.Count == 0 ? "" :
-                "计划涉及角色（不代表同时在场或互相认识）：" + string.Join("、", names);
+                "计划涉及角色（不代表同时在场或互相认识）：" + string.Join("、", names) +
+                (writerCards.Count == 0 ? "" : "\n作者标记写手可见的角色卡：\n" + string.Join("\n", writerCards));
+            if (writerCards.Count > 0)
+                context.Trace?.MaterialNotes.Add($"已注入作者标记写手可见的角色卡 {writerCards.Count} 张；未标记角色卡仅供评审。");
         }
 
         var cards = new List<string>();
@@ -111,9 +129,21 @@ public sealed class CharacterContextStep : IDraftPipelineStep
     private static string FormatBrief(Character c)
     {
         var parts = new List<string> { $"【{c.Name}】" };
+        var identity = IdentityLine(c);
+        if (identity is not null) parts.Add(identity);
         if (!string.IsNullOrWhiteSpace(c.Role)) parts.Add(c.Role);
         if (!string.IsNullOrWhiteSpace(c.ForbiddenBehaviors)) parts.Add($"禁止：{c.ForbiddenBehaviors}");
         return string.Join(" ‖ ", parts);
+    }
+
+    /// <summary>身份表行：身份类型/生死/位置，写手不得翻转。</summary>
+    internal static string? IdentityLine(Character c)
+    {
+        var bits = new List<string>();
+        if (!string.IsNullOrWhiteSpace(c.IdentityType)) bits.Add($"身份={c.IdentityType}");
+        if (!string.IsNullOrWhiteSpace(c.LifeStatus)) bits.Add($"生死={c.LifeStatus}");
+        if (!string.IsNullOrWhiteSpace(c.CurrentLocation)) bits.Add($"位置={c.CurrentLocation}");
+        return bits.Count == 0 ? null : "身份表（不得翻转）：" + string.Join("，", bits);
     }
 
     private static string FormatMinimal(Character c)

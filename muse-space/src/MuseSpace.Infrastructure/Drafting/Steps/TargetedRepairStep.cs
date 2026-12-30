@@ -56,6 +56,7 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 "continuity" => "核对前章衔接",
                 "reveal_compliance" => "删除超出读者上限的解释",
                 "must_include_points" => "核对必写要点",
+                "length_adequacy" => $"正文篇幅不足，续写扩充场景细节至 {contract.TargetWordCountMin}-{contract.TargetWordCountMax} 字（增补动作对话环境，不新增人物不改变结局）",
                 _ => null
             }).OfType<string>();
             return "对照作者允许的言行，限于原稿中的局部偏差。" + string.Join("。", issues);
@@ -110,7 +111,9 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                     await context.SaveTraceAsync(ct);
             }
             var result = await _llmClient.ChatAsync(systemPrompt, userPrompt, ct);
-            var (updated, error) = DraftRepairPatch.Apply(source, result.Content, context.ParagraphReview);
+            var lengthBudget = context.RepairDimensions.Contains("length_adequacy")
+                ? Math.Min(4000, (contract.TargetWordCountMax ?? contract.TargetWordCountMin ?? 2000) + 200) : (int?)null;
+            var (updated, error) = DraftRepairPatch.Apply(source, result.Content, context.ParagraphReview, lengthBudget);
             if (updated is null || source != context.DraftText)
             {
                 failureReason = (error ?? "待修复正文已变化。") + "已保留修改前的候选稿，请人工复核。";

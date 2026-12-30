@@ -51,6 +51,7 @@ public class MuseSpaceDbContext : DbContext
 
     // ── 后台任务跟踪 ─────────────────────────────────────────────────────────
     public DbSet<BackgroundTaskRecord> BackgroundTasks => Set<BackgroundTaskRecord>();
+    public DbSet<ChapterFinalVersion> ChapterFinalVersions => Set<ChapterFinalVersion>();
     public DbSet<ChapterDraftTrace> ChapterDraftTraces => Set<ChapterDraftTrace>();
 
     // ── memory schema：向量检索 ───────────────────────────────────────────────
@@ -83,6 +84,7 @@ public class MuseSpaceDbContext : DbContext
             entity.Property(e => e.DivergencePolicy).HasConversion<int>();
             entity.Property(e => e.OutlineSummary).HasColumnType("text");
             entity.Property(e => e.CreativeSessionSummary).HasColumnType("text");
+            entity.Property(e => e.VolumesJson).HasColumnType("text");
             entity.HasIndex(e => e.StoryProjectId);
             entity.HasIndex(e => new { e.StoryProjectId, e.IsDefault })
                   .IsUnique()
@@ -136,6 +138,14 @@ public class MuseSpaceDbContext : DbContext
                   .OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<StoryOutline>().WithMany().HasForeignKey(e => e.StoryOutlineId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ChapterFinalVersion>(entity =>
+        {
+            entity.ToTable("chapter_final_versions");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.FinalText).HasColumnType("text");
+            entity.HasIndex(e => new { e.StoryProjectId, e.ChapterId, e.ArchivedAt });
         });
 
         // ── Scene ─────────────────────────────────────────────────────────────

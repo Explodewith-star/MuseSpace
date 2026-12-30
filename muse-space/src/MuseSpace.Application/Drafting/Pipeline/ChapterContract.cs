@@ -24,6 +24,8 @@ public sealed record ChapterContract
     public string? EmotionCurve { get; init; }
     public IReadOnlyList<string> MustIncludePoints { get; init; } = [];
     public string? PlanSummary { get; init; }
+    public int? TargetWordCountMin { get; init; }
+    public int? TargetWordCountMax { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? ApprovedStyleRules { get; init; }
 

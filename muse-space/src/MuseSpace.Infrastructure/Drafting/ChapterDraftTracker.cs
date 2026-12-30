@@ -138,8 +138,9 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
             : notSent || task.Status == BackgroundTaskStatus.Pending ? "missing"
             : "unconfirmed";
         var cost = UsageRecorded(task, trace) ? "usageRecorded" : notSent ? "notStarted" : "unknown";
+        // 定稿章允许重新生成草稿：新草稿与现定稿并存，采纳才替换（旧定稿归档）。
         bool? canSubmit = ordinary
-            ? chapter is { FinalText: null } && chapter.Status != ChapterStatus.Finalized &&
+            ? chapter is not null &&
               await FindAdmissionBlockerAsync(task.StoryProjectId.Value, task.ChapterId.Value, null, ct) is null
             : null;
         return response with { ReceiptState = receipt, CostState = cost, CanSubmitNewRequest = canSubmit };
@@ -414,7 +415,7 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
         if (live is not null) return live;
 
         var past = await ForChapter(projectId, chapterId)
-            .Where(t => t.TaskType == BackgroundTaskType.ChapterDraftGeneration
+            .Where(t => t.TaskType == BackgroundTaskType.ChapterDraftGeneration && !t.AbandonedByAuthor
                 && (t.Status == BackgroundTaskStatus.Failed || t.Status == BackgroundTaskStatus.Completed && t.StartedAt != null))
             .OrderByDescending(t => t.CreatedAt).ToListAsync(ct);
         foreach (var task in past)
@@ -493,6 +494,23 @@ public sealed class ChapterDraftTracker(MuseSpaceDbContext db)
     public Task<BackgroundTaskRecord?> FindLocalOriginalAsync(Guid project, Guid chapter, CancellationToken ct)
         => db.BackgroundTasks.AsNoTracking().Where(t => t.StoryProjectId == project && t.ChapterId == chapter
             && t.Provider == "DotCloud").OrderBy(t => t.CreatedAt).FirstOrDefaultAsync(ct);
+
+    /// <summary>作者放弃一个已失败的普通生成任务：记录与追踪保留，不再拦截新生成。
+    /// 受保护通道任务不可放弃（防绕过回执核对）。返回是否成功标记。</summary>
+    public async Task<bool> AbandonFailedTaskAsync(Guid projectId, Guid chapterId, Guid taskId, CancellationToken ct)
+    {
+        var task = await db.BackgroundTasks.SingleOrDefaultAsync(t => t.Id == taskId
+            && t.StoryProjectId == projectId && t.ChapterId == chapterId
+            && t.TaskType == BackgroundTaskType.ChapterDraftGeneration
+            && t.Provider != "DotCloud"
+            && t.Status == BackgroundTaskStatus.Failed && !t.AbandonedByAuthor, ct);
+        if (task is null) return false;
+        task.AbandonedByAuthor = true;
+        task.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        db.Entry(task).State = EntityState.Detached;
+        return true;
+    }
 
     public Task SetJobIdAsync(Guid taskId, string jobId, CancellationToken ct) =>
         db.BackgroundTasks.Where(t => t.Id == taskId)

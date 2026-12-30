@@ -7,6 +7,12 @@ import {
   generateChapterDraft,
   getChapterDraftRequest,
   getChapterDraftTask,
+  abandonChapterDraftTask,
+  recheckTaskRecovery,
+  taskRecoveryAction,
+  type TaskRecovery,
+  listChapterFinalVersions,
+  type ChapterFinalVersion,
   type ChapterDraftTask,
   adoptChapterDraft,
   adoptManagedChapterDraft,
@@ -317,6 +323,10 @@ export function initChapterDetailState() {
     emotionCurve: '',
     keyCharacterIds: [] as string[],
     mustIncludePoints: [] as string[],
+    planEventTags: '',
+    eventMechanism: '',
+    targetWordCountMin: undefined as number | undefined,
+    targetWordCountMax: undefined as number | undefined,
     allowedRevealLevel: undefined as number | undefined,
     pointInput: '',
     pointPrefix: '',
@@ -427,6 +437,10 @@ export function initChapterDetailState() {
       planForm.emotionCurve = chapter.value.emotionCurve ?? ''
       planForm.keyCharacterIds = [...(chapter.value.keyCharacterIds ?? [])]
       planForm.mustIncludePoints = [...(chapter.value.mustIncludePoints ?? [])]
+      planForm.planEventTags = chapter.value.planEventTags ?? ''
+      planForm.eventMechanism = chapter.value.eventMechanism ?? ''
+      planForm.targetWordCountMin = chapter.value.targetWordCountMin ?? undefined
+      planForm.targetWordCountMax = chapter.value.targetWordCountMax ?? undefined
       planForm.allowedRevealLevel = chapter.value.allowedRevealLevel
       planForm.pointInput = ''
       planForm.pointPrefix = ''
@@ -454,6 +468,10 @@ export function initChapterDetailState() {
     const point = planForm.pointPrefix + v
     if (/^【(?:章末)?逐字】\s*(?:【(?:章末)?逐字】|$)/.test(point)) {
       toast.error('逐字要求请只填写原句，核验方式选择一次即可。')
+      return false
+    }
+    if (!planForm.pointPrefix && /^(本章)?(无|不|未|禁止|不要)/.test(v)) {
+      toast.error('这条像否定要求，请先在左侧选择「否定约束（本章不出现）」再添加，否则评审会要求正面引文。')
       return false
     }
     if (point.startsWith('【章末逐字】') && planForm.mustIncludePoints.some(p => p.trimStart().startsWith('【章末逐字】'))) {
@@ -491,6 +509,10 @@ export function initChapterDetailState() {
       payload.emotionCurve = planForm.emotionCurve
       payload.keyCharacterIds = [...planForm.keyCharacterIds]
       payload.mustIncludePoints = [...planForm.mustIncludePoints]
+      payload.planEventTags = planForm.planEventTags
+      payload.eventMechanism = planForm.eventMechanism
+      payload.targetWordCountMin = planForm.targetWordCountMin
+      payload.targetWordCountMax = planForm.targetWordCountMax
       payload.allowedRevealLevel = planForm.allowedRevealLevel
     } else if (editingSection.value === 'draft') {
       payload.draftText = draftForm.draftText
@@ -595,6 +617,46 @@ export function initChapterDetailState() {
           draftStatusError.value || draftTask.value?.status === 'Completed' ? 5000 : 2000)
       }
     }
+  }
+
+  const abandoningTask = ref(false)
+  async function abandonFailedDraftTask() {
+    if (!draftTask.value || abandoningTask.value) return
+    abandoningTask.value = true
+    try {
+      draftTask.value = await abandonChapterDraftTask(projectId.value, chapterId.value, draftTask.value.id)
+      toast.success('已放弃失败任务，本章可重新生成；失败记录保留在生成历史中。')
+    } catch {
+      toast.error('放弃失败，请先核对原任务状态。')
+      void refreshDraftTask(draftTask.value.id)
+    } finally { abandoningTask.value = false }
+  }
+
+  const taskRecovery = ref<TaskRecovery | null>(null)
+  const recoveryBusy = ref(false)
+  async function refreshTaskRecovery() {
+    if (!draftTask.value) { taskRecovery.value = null; return }
+    try { taskRecovery.value = await recheckTaskRecovery(projectId.value, chapterId.value, draftTask.value.id) }
+    catch { taskRecovery.value = null }
+  }
+  async function runRecoveryAction(action: 'safe-retry' | 'restore-saved' | 'confirm-failed-regenerate') {
+    if (!draftTask.value || recoveryBusy.value) return
+    if (action === 'confirm-failed-regenerate' && !window.confirm('确认旧任务失败并重新生成？旧结果会归档保留，定稿不会被覆盖。')) return
+    recoveryBusy.value = true
+    try {
+      taskRecovery.value = await taskRecoveryAction(projectId.value, chapterId.value, draftTask.value.id, action, taskRecovery.value?.rowVersion)
+      toast.success(taskRecovery.value.message)
+      await refreshDraftTask(taskRecovery.value.newTaskId ?? draftTask.value.id)
+      await load()
+    } catch { toast.error('操作未完成，状态可能已变化，请先重查。'); await refreshTaskRecovery() }
+    finally { recoveryBusy.value = false }
+  }
+  watch(draftTask, () => { void refreshTaskRecovery() })
+
+  const finalVersions = ref<ChapterFinalVersion[]>([])
+  async function loadFinalVersions() {
+    try { finalVersions.value = await listChapterFinalVersions(projectId.value, chapterId.value) }
+    catch { finalVersions.value = [] }
   }
 
   function refreshDraftTaskOnVisible() {
@@ -993,6 +1055,14 @@ export function initChapterDetailState() {
     draftTask,
     draftStatusError,
     refreshDraftTask,
+    abandoningTask,
+    abandonFailedDraftTask,
+    taskRecovery,
+    recoveryBusy,
+    refreshTaskRecovery,
+    runRecoveryAction,
+    finalVersions,
+    loadFinalVersions,
     revisionLoading,
     showRevisionModal,
     revisionForm,

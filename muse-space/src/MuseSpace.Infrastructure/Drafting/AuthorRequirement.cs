@@ -7,6 +7,15 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
 {
     public const string Exact = "【逐字】";
     public const string Ending = "【章末逐字】";
+    /// <summary>否定约束要点：要求某事不在本章出现。天然无正面引文，
+    /// 评审以 basis=absence + 核查范围声明证明，证据门单独核验。</summary>
+    public const string Negative = "【否定约束】";
+
+    public static bool IsNegative(string point) =>
+        point.TrimStart().StartsWith(Negative, StringComparison.Ordinal);
+
+    public static string NegativeText(string point) =>
+        IsNegative(point) ? point.Trim()[Negative.Length..].Trim() : point.Trim();
 
     public static AuthorRequirement? Parse(string point)
     {
@@ -48,7 +57,9 @@ public sealed partial record AuthorRequirement(string Phrase, bool AtEnd)
     internal static string? RequiredAlias(string point) =>
         AliasDeclaration().Match(point.Trim()) is { Success: true } match ? match.Groups["alias"].Value : null;
 
-    public static string ForWriter(string point) => Parse(point) switch
+    public static string ForWriter(string point) => IsNegative(point)
+        ? $"本章禁止出现以下内容，不要写出、暗示或提前揭示：{NegativeText(point)}"
+        : Parse(point) switch
     {
         { AtEnd: true } rule => $"正文必须以以下原文结束，保留标点，之后不再续写：{rule.Phrase}",
         { } rule => $"正文必须连续逐字包含以下原文，保留标点：{rule.Phrase}",

@@ -52,5 +52,9 @@ public sealed class ChapterResponse
     public List<Guid> KeyCharacterIds { get; init; } = new();
     public Dictionary<Guid, string> KeyCharacterNames { get; set; } = new();
     public List<string> MustIncludePoints { get; init; } = new();
+    public string? PlanEventTags { get; init; }
+    public string? EventMechanism { get; init; }
+    public int? TargetWordCountMin { get; init; }
+    public int? TargetWordCountMax { get; init; }
     public Guid? SourceSuggestionId { get; init; }
 }
