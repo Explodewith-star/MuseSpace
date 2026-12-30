@@ -44,7 +44,13 @@ public class IterationRound2Controller : ControllerBase
             evolution = IterationRound2Logic.EvolutionTimeline(knowledge)
                 .Select(x => new { factKey = x.FactKey, versions = x.Versions.Select(ToKnowledge) }),
             causalityWarnings = IterationRound2Logic.CausalityWarnings(events, numberById)
-                .Select(w => new { w.EventId, chapter = w.ChapterNumber, w.EventText, w.Reason }),
+                .Select(w => new { w.EventId, chapter = w.ChapterNumber, w.EventText, w.Reason, w.Level }),
+            events = events.OrderBy(e => numberById.GetValueOrDefault(e.ChapterId, 0))
+                .Select(e => new
+                {
+                    e.Id, chapter = numberById.GetValueOrDefault(e.ChapterId, 0), e.EventText,
+                    e.Importance, e.IsIrreversible, e.CauseEventId, e.CauseText, e.EffectText
+                }),
             eventCount = events.Count,
             foreshadowWarnings = IterationRound2Logic.ForeshadowWarnings(threads, latestFinal)
                 .Select(w => new { w.ThreadId, w.Title, w.Level, w.Detail }),
@@ -222,9 +228,17 @@ public class IterationRound2Controller : ControllerBase
             added++;
         }
         await _db.SaveChangesAsync(ct);
+        var message = added > 0
+            ? $"回写完成：新增 {added} 条待确认台账，请在①知识台账确认/驳回（确认后才参与触发注入）。"
+            : candidates.Count > 0
+                ? $"回写完成：抽到 {candidates.Count} 条状态句，但均已登记过（幂等去重），无新增待确认条目。"
+                : appeared.Count > 0
+                    ? $"回写完成：识别出场角色 {string.Join("、", appeared)}，但定稿中未命中状态词（受伤/体温/发现等），无新增待确认条目；如需登记请用①手工登记。"
+                    : "回写完成：定稿中未识别到已登记角色出场，也未命中状态词，无新增待确认条目；请先在角色库登记角色，或用①手工登记台账。";
         return Ok(ApiResponse<object>.Ok(new
         {
             chapter = chapter.Number, appeared, pendingAdded = added,
+            candidatesFound = candidates.Count, message,
             note = "回写条目为 Pending，作者确认后才参与触发注入"
         }));
     }

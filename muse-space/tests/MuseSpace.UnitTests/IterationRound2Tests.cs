@@ -61,6 +61,10 @@ public sealed class IterationRound2Tests
         Assert.Contains(warnings, w => w.Reason.Contains("未登记起因"));
         Assert.Contains(warnings, w => w.Reason.Contains("悬空"));
         Assert.Contains(warnings, w => w.Reason.Contains("倒置"));
+        // 降噪分级：存量未登记与结构错误分开，UI 分组展示
+        Assert.Equal("unregistered", warnings.Single(w => w.Reason.Contains("未登记起因")).Level);
+        Assert.All(warnings.Where(w => !w.Reason.Contains("未登记起因")),
+            w => Assert.Equal("structural", w.Level));
     }
 
     [Theory] // ③ 重写采纳门槛
