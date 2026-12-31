@@ -17,6 +17,7 @@ import {
   updateCanonFact,
   patchCanonFact,
   deleteCanonFact,
+  backfillCanonFacts,
   type CanonFactResponse,
   type UpsertCanonFactRequest,
 } from '@/api/canonFacts'
@@ -44,14 +45,20 @@ const {
   loadOutlines,
 } = useOutlineSelector(projectId.value)
 
+const outlinesReady = ref(false)
 onMounted(async () => {
-  await loadOutlines()
+  try {
+    await loadOutlines()
+  } finally {
+    outlinesReady.value = true
+    if (!currentOutlineId.value) loading.value = false
+  }
 })
 
 watch(currentOutlineId, () => void refresh())
 
 const facts = ref<CanonFactResponse[]>([])
-const loading = ref(false)
+const loading = ref(true)
 const selectedIds = ref(new Set<string>())
 const batchDeleting = ref(false)
 const guideVisible = ref(true)
@@ -143,6 +150,8 @@ watch(totalPages, (value) => {
 async function refresh() {
   if (!currentOutlineId.value) {
     facts.value = []
+    // 大纲未加载完时保持 loading，避免空态闪现；加载完仍无大纲才结束
+    if (outlinesReady.value) loading.value = false
     return
   }
   loading.value = true
@@ -157,7 +166,23 @@ async function refresh() {
   }
 }
 
-onMounted(refresh)
+const backfilling = ref(false)
+const backfillMessage = ref('')
+const backfillCreated = ref(0)
+async function runBackfill() {
+  if (backfilling.value) return
+  backfilling.value = true
+  try {
+    const r = await backfillCanonFacts(projectId.value, currentOutlineId.value || undefined)
+    backfillMessage.value = r.message
+    backfillCreated.value = r.createdSuggestions
+    toast.success(r.message)
+  } catch {
+    // handled by interceptor
+  } finally {
+    backfilling.value = false
+  }
+}
 
 function factTypeLabel(t: string): string {
   return FACT_TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t
@@ -393,7 +418,7 @@ async function batchDeleteSelected() {
 
     <!-- 未选大纲时的引导 -->
     <AppEmpty
-      v-if="!currentOutlineId && outlines.length === 0"
+      v-if="outlinesReady && !currentOutlineId && outlines.length === 0"
       icon="i-lucide-book-open"
       title="暂无大纲"
       description="请先在「创作」页新建大纲，才能管理剧情记忆"
@@ -561,8 +586,25 @@ async function batchDeleteSelected() {
         </div>
 
         <div v-if="loading" class="loading">加载中...</div>
-        <div v-else-if="filtered.length === 0" class="empty">
-          没有符合条件的事实。可以调整筛选，或等待 AI 从章节中抽取新的剧情记忆。
+        <div v-else-if="!loading && filtered.length === 0" class="empty">
+          <template v-if="facts.length === 0">
+            <p>暂无剧情记忆。若已有定稿章，可从定稿回填抽取，生成待确认清单。</p>
+            <AppButton size="sm" :loading="backfilling" data-testid="canon-backfill" @click="runBackfill">
+              从定稿章回填抽取
+            </AppButton>
+            <p v-if="backfillMessage" role="status">
+              {{ backfillMessage }}
+              <RouterLink
+                v-if="backfillCreated > 0"
+                :to="`/projects/${projectId}/suggestions?category=ManualFinalExtraction&status=Pending`"
+              >
+                去建议页确认
+              </RouterLink>
+            </p>
+          </template>
+          <template v-else>
+            没有符合条件的事实。可以调整筛选，或等待 AI 从章节中抽取新的剧情记忆。
+          </template>
         </div>
         <div v-else class="fact-table-wrap">
           <table class="fact-table">

@@ -37,6 +37,24 @@ public sealed class UpsertCanonFactRequest
     public string? Notes { get; set; }
 }
 
+/// <summary>从定稿章回填抽取建议：可选限定大纲，空则遍历项目全部定稿章。</summary>
+public sealed class BackfillCanonFactsRequest
+{
+    public Guid? StoryOutlineId { get; set; }
+}
+
+/// <summary>回填结果：只生成待确认建议（ManualFinalExtraction），不直接落 Canon 表。</summary>
+public sealed class BackfillCanonFactsResponse
+{
+    public int ScannedChapters { get; set; }
+    public int CreatedSuggestions { get; set; }
+    public int SkippedChapters { get; set; }
+    public int EventCandidates { get; set; }
+    public int FactCandidates { get; set; }
+    public int ThreadCandidates { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
 /// <summary>PATCH 用：仅更新指定字段（锁定 / 解锁 / 修正取值）。</summary>
 public sealed class PatchCanonFactRequest
 {

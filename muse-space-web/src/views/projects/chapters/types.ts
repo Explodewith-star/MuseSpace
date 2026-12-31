@@ -3,4 +3,6 @@ export interface CreateChapterForm {
   title: string
   summary: string
   goal: string
+  targetWordCountMin: string
+  targetWordCountMax: string
 }

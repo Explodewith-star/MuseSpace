@@ -26,7 +26,7 @@ import {
 const props = defineProps<{ projectId: string }>()
 const loading = ref(true)
 const error = ref('')
-const expanded = ref(false)
+const expanded = ref(true)
 const data = ref<Iteration2Overview | null>(null)
 const chapters = ref<ChapterResponse[]>([])
 const selectedChapterId = ref('')
@@ -59,6 +59,7 @@ const summary = computed(() =>
 )
 
 async function load() {
+  loading.value = true
   try {
     const [overview, chapterList] = await Promise.all([
       getIteration2Overview(props.projectId),
@@ -233,6 +234,13 @@ const rewriteResult = ref('')
 watch(selectedChapterId, () => {
   paragraphIndex.value = 0
   contextPreview.value = null
+  // 切章清掉上一章的版本对比选择与结果，避免 diff 串章
+  diffA.value = ''
+  diffB.value = ''
+  diffResult.value = null
+  versionResult.value = ''
+  confirmFinalRollback.value = false
+  versions.value = []
   void loadVersions()
 })
 async function runParagraphRewrite() {
@@ -258,6 +266,8 @@ async function runParagraphRewrite() {
 
 // ⑦ 版本库：快照 / 列表 / diff / 回滚
 const versions = ref<VersionItem[]>([])
+const versionsLoading = ref(false)
+let versionsLoadSeq = 0
 const versionSource = ref<'Draft' | 'Final'>('Draft')
 const versionLabel = ref('')
 const diffA = ref('')
@@ -267,14 +277,26 @@ const rollbackTarget = ref<'Draft' | 'Final'>('Draft')
 const confirmFinalRollback = ref(false)
 const versionResult = ref('')
 async function loadVersions() {
-  if (!selectedChapterId.value) {
+  const seq = ++versionsLoadSeq
+  const chapterId = selectedChapterId.value
+  if (!chapterId) {
     versions.value = []
+    versionsLoading.value = false
     return
   }
+  versionsLoading.value = true
   try {
-    versions.value = await listVersions(props.projectId, selectedChapterId.value)
+    const list = await listVersions(props.projectId, chapterId)
+    // 竞态守卫：切章后旧请求晚到不得覆盖新章版本列表
+    if (seq === versionsLoadSeq && selectedChapterId.value === chapterId) {
+      versions.value = list
+    }
   } catch {
-    versions.value = []
+    if (seq === versionsLoadSeq && selectedChapterId.value === chapterId) {
+      versions.value = []
+    }
+  } finally {
+    if (seq === versionsLoadSeq) versionsLoading.value = false
   }
 }
 async function runCreateVersion() {
@@ -330,7 +352,14 @@ async function runRollback(version: VersionItem) {
       <span class="iteration2__summary">{{ loading ? '加载中…' : error || summary }}</span>
       <span>{{ expanded ? '收起' : '展开' }}</span>
     </button>
-    <div v-if="expanded && data" class="iteration2__body">
+    <div v-if="expanded && loading && !data" class="iteration2__body iteration2__empty" role="status" data-testid="iteration2-loading">
+      创作台账加载中…
+    </div>
+    <div v-else-if="expanded && error && !data" class="iteration2__body iteration2__empty" role="alert" data-testid="iteration2-error">
+      {{ error }}
+      <button type="button" @click="load">重试</button>
+    </div>
+    <div v-else-if="expanded && data" class="iteration2__body">
       <p class="iteration2__toolbar">
         <label>
           操作章节
@@ -504,7 +533,8 @@ async function runRollback(version: VersionItem) {
             <input v-model="versionLabel" placeholder="快照标签（如 微调前）" data-testid="version-label" />
             <button type="submit" :disabled="busy === 'snapshot'" data-testid="version-create">创建快照（所选章节）</button>
           </form>
-          <p v-if="versions.length === 0" class="iteration2__empty">所选章节暂无版本快照</p>
+          <p v-if="versionsLoading" class="iteration2__empty" role="status" data-testid="version-loading">版本列表加载中…</p>
+          <p v-else-if="versions.length === 0" class="iteration2__empty">所选章节暂无版本快照</p>
           <article v-for="v in versions" :key="v.id" class="iteration2__item" data-testid="version-item">
             <strong>{{ v.label || '未命名快照' }}</strong>
             <p>

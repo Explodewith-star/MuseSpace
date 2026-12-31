@@ -78,10 +78,19 @@ async function toggleOutlineWriterVisible() {
   } catch { /* handled */ }
 }
 
+let chaptersLoadSeq = 0
 async function loadChapters() {
+  const seq = ++chaptersLoadSeq
+  const outlineId = selectedOutlineId.value || undefined
   chaptersLoading.value = true
-  try { chapters.value = await getChapters(projectId, selectedOutlineId.value || undefined) } catch { /* */ }
-  finally { chaptersLoading.value = false }
+  try {
+    const list = await getChapters(projectId, outlineId)
+    // 竞态守卫：切大纲后旧请求晚到不得覆盖新大纲章节
+    if (seq === chaptersLoadSeq && (selectedOutlineId.value || undefined) === outlineId) {
+      chapters.value = list
+    }
+  } catch { /* */ }
+  finally { if (seq === chaptersLoadSeq) chaptersLoading.value = false }
 }
 
 async function loadSuggestions() {

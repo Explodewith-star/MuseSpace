@@ -41,7 +41,9 @@ export function initChaptersState(options?: {
     !createOutlineId.value || currentCreateOutline() !== createOutlineId.value || drawerScopeEpoch.value !== scopeEpoch.value
   ))
   const canSubmitCreate = computed(() => drawerOpen.value && !createLoading.value && !createScopeLost.value && !roleOrdinaryMutationBlocked.value)
-  const createForm = reactive<CreateChapterForm>({ number: '', title: '', summary: '', goal: '' })
+  const createForm = reactive<CreateChapterForm>({
+    number: '', title: '', summary: '', goal: '', targetWordCountMin: '', targetWordCountMax: '',
+  })
 
   const deleteTarget = ref<ChapterResponse | null>(null)
   const deleteLoading = ref(false)
@@ -84,7 +86,9 @@ export function initChaptersState(options?: {
       }
       createOutlineId.value = outlineId
       drawerScopeEpoch.value = scopeEpoch.value
-      Object.assign(createForm, { number: '', title: '', summary: '', goal: '' })
+      Object.assign(createForm, {
+        number: '', title: '', summary: '', goal: '', targetWordCountMin: '', targetWordCountMax: '',
+      })
     }
     drawerOpen.value = true
     createTrigger.value++
@@ -93,6 +97,20 @@ export function initChaptersState(options?: {
   async function submitCreate(openPlan = false): Promise<void> {
     const num = parseInt(createForm.number)
     if (disposed || !num || num < 1 || !canSubmitCreate.value || !createOutlineId.value) return
+    const wordMin = createForm.targetWordCountMin.trim()
+      ? parseInt(createForm.targetWordCountMin)
+      : undefined
+    const wordMax = createForm.targetWordCountMax.trim()
+      ? parseInt(createForm.targetWordCountMax)
+      : undefined
+    if (
+      (wordMin !== undefined && (!Number.isFinite(wordMin) || wordMin < 1)) ||
+      (wordMax !== undefined && (!Number.isFinite(wordMax) || wordMax < 1)) ||
+      (wordMin !== undefined && wordMax !== undefined && wordMin > wordMax)
+    ) {
+      toast.warning('目标字数区间无效：下限须为正数且不大于上限（留空用默认 2000–3000）')
+      return
+    }
     const outlineId = createOutlineId.value
     const requestScopeEpoch = drawerScopeEpoch.value
     const isCurrentRequestScope = () =>
@@ -105,6 +123,8 @@ export function initChaptersState(options?: {
         title: createForm.title || undefined,
         summary: createForm.summary || undefined,
         goal: createForm.goal || undefined,
+        targetWordCountMin: wordMin,
+        targetWordCountMax: wordMax,
       })
       // The save already sent to its original outline is not undone or submitted again.
       if (!drawerOpen.value || !isCurrentRequestScope()) return

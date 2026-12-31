@@ -1,8 +1,11 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using MuseSpace.Api.Authorization;
 using MuseSpace.Application.Abstractions.Repositories;
+using MuseSpace.Application.Services.Story;
 using MuseSpace.Contracts.CanonFacts;
 using MuseSpace.Contracts.Common;
+using MuseSpace.Contracts.Suggestions;
 using MuseSpace.Domain.Entities;
 
 namespace MuseSpace.Api.Controllers;
@@ -15,8 +18,23 @@ namespace MuseSpace.Api.Controllers;
 [Route("api/projects/{projectId:guid}/canon-facts")]
 public class CanonFactsController : ControllerBase
 {
+    private static readonly JsonSerializerOptions PayloadJson = new(JsonSerializerDefaults.Web);
     private readonly ICanonFactRepository _repo;
-    public CanonFactsController(ICanonFactRepository repo) => _repo = repo;
+    private readonly IChapterRepository _chapters;
+    private readonly ICharacterRepository _characters;
+    private readonly IAgentSuggestionRepository _suggestions;
+
+    public CanonFactsController(
+        ICanonFactRepository repo,
+        IChapterRepository chapters,
+        ICharacterRepository characters,
+        IAgentSuggestionRepository suggestions)
+    {
+        _repo = repo;
+        _chapters = chapters;
+        _characters = characters;
+        _suggestions = suggestions;
+    }
 
     /// <summary>查询项目事实，支持 ?onlyActive=true 或 ?onlyLocked=true。</summary>
     [HttpGet]
@@ -116,6 +134,87 @@ public class CanonFactsController : ControllerBase
 
         await _repo.UpdateAsync(item, ct);
         return Ok(ApiResponse<CanonFactResponse>.Ok(ToResp(item)));
+    }
+
+    /// <summary>
+    /// 回填：遍历定稿章（有 FinalText），复用 ManualFinalExtractor 生成待确认抽取建议
+    /// （与手工定稿保存时同一清单格式，作者在建议页确认后才落事件/Canon/伏笔表）。
+    /// 同章同稿已有任一状态的抽取建议则跳过，重复调用幂等、不复活已驳回清单。
+    /// </summary>
+    [HttpPost("backfill")]
+    public async Task<ActionResult<ApiResponse<BackfillCanonFactsResponse>>> Backfill(
+        Guid projectId, [FromBody] BackfillCanonFactsRequest? req, CancellationToken ct)
+    {
+        var all = req?.StoryOutlineId is { } outlineId
+            ? await _chapters.GetByOutlineAsync(projectId, outlineId, ct)
+            : await _chapters.GetByProjectAsync(projectId, ct);
+        var finalized = all
+            .Where(c => !string.IsNullOrWhiteSpace(c.FinalText))
+            .OrderBy(c => c.StoryOutlineId).ThenBy(c => c.Number)
+            .ToList();
+
+        var existing = await _suggestions.GetByProjectAsync(
+            projectId, SuggestionCategories.ManualFinalExtraction, null, null, ct);
+        var seen = existing
+            .Where(s => s.SourceChapterId.HasValue && s.SourceTextHash is not null)
+            .Select(s => (s.SourceChapterId!.Value, s.SourceTextHash!))
+            .ToHashSet();
+
+        var charactersByOutline = new Dictionary<Guid, List<Character>>();
+        var result = new BackfillCanonFactsResponse { ScannedChapters = finalized.Count };
+        foreach (var chapter in finalized)
+        {
+            var hash = ChapterStoryText.Fingerprint(chapter.FinalText!);
+            if (seen.Contains((chapter.Id, hash)))
+            {
+                result.SkippedChapters++;
+                continue;
+            }
+            if (!charactersByOutline.TryGetValue(chapter.StoryOutlineId, out var characters))
+            {
+                characters = await _characters.GetByOutlineAsync(chapter.StoryOutlineId, ct);
+                charactersByOutline[chapter.StoryOutlineId] = characters;
+            }
+            var extraction = ManualFinalExtractor.Extract(chapter.FinalText!, characters);
+            if (extraction.Events.Count == 0 && extraction.Facts.Count == 0 && extraction.Threads.Count == 0)
+            {
+                result.SkippedChapters++;
+                continue;
+            }
+            var payload = new
+            {
+                chapterId = chapter.Id,
+                outlineId = chapter.StoryOutlineId,
+                chapterNumber = chapter.Number,
+                events = extraction.Events.Select(e => new
+                    { eventType = e.EventType, eventText = e.EventText, isIrreversible = e.IsIrreversible }),
+                facts = extraction.Facts.Select(f => new
+                    { factType = f.FactType, factKey = f.FactKey, factValue = f.FactValue, notes = f.Notes }),
+                threads = extraction.Threads.Select(t => new { title = t.Title, description = t.Description }),
+            };
+            await _suggestions.AddAsync(new AgentSuggestion
+            {
+                AgentRunId = Guid.Empty,
+                StoryProjectId = projectId,
+                Category = SuggestionCategories.ManualFinalExtraction,
+                Title = $"第{chapter.Number}章定稿抽取待确认（回填：事件{extraction.Events.Count}/事实{extraction.Facts.Count}/伏笔{extraction.Threads.Count}）",
+                ContentJson = JsonSerializer.Serialize(payload, PayloadJson),
+                SourceChapterId = chapter.Id,
+                SourceTextHash = hash,
+            }, ct);
+            seen.Add((chapter.Id, hash));
+            result.CreatedSuggestions++;
+            result.EventCandidates += extraction.Events.Count;
+            result.FactCandidates += extraction.Facts.Count;
+            result.ThreadCandidates += extraction.Threads.Count;
+        }
+
+        result.Message = result.CreatedSuggestions > 0
+            ? $"已扫描 {result.ScannedChapters} 章定稿，生成 {result.CreatedSuggestions} 份待确认抽取清单（事件{result.EventCandidates}/事实{result.FactCandidates}/伏笔{result.ThreadCandidates}），请到建议页确认后落表。"
+            : result.ScannedChapters == 0
+                ? "暂无定稿章可回填，请先完成章节定稿。"
+                : $"已扫描 {result.ScannedChapters} 章定稿，未生成新清单（同稿已抽取或无可抽取候选）。";
+        return Ok(ApiResponse<BackfillCanonFactsResponse>.Ok(result));
     }
 
     [HttpDelete("{id:guid}")]
