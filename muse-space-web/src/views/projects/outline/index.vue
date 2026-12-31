@@ -400,7 +400,7 @@ onUnmounted(() => stop())
         <span class="section-hint">当前选中「{{ selectedOutline?.name ?? '默认大纲' }}」</span>
         <div v-if="selectedOutline?.volumes?.length" class="volume-list">
           <span v-for="v in selectedOutline.volumes" :key="v.number" class="volume-chip">
-            第{{ v.number }}卷 {{ v.title }}<template v-if="v.theme"> · {{ v.theme }}</template><template v-if="v.chapterStart">（第{{ v.chapterStart }}–{{ v.chapterEnd }}章）</template>
+            第{{ v.number }}卷《{{ v.title }}》<template v-if="v.theme"> · {{ v.theme }}</template><template v-if="v.chapterStart">（第{{ v.chapterStart }}–{{ v.chapterEnd }}章）</template><template v-for="c in v.cases ?? []" :key="c.number"> · 第{{ c.number }}案《{{ c.title }}》{{ c.chapterStart }}–{{ c.chapterEnd }}</template>
           </span>
         </div>
         <label v-if="selectedOutline"><input type="checkbox" :checked="selectedOutline.writerVisible ?? false" @change="toggleOutlineWriterVisible" /> 大纲概要写手可见（注入写手；含后文真相请取消，仅供评审）</label>

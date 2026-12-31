@@ -59,6 +59,16 @@ public class StoryProjectsController : ControllerBase
         return Ok(ApiResponse<StoryProjectResponse>.Ok(result));
     }
 
+    [HttpPatch("{id:guid}")]
+    [ProjectAccess("id")]
+    public async Task<ActionResult<ApiResponse<StoryProjectResponse>>> Update(
+        Guid id, [FromBody] UpdateStoryProjectRequest request, CancellationToken cancellationToken)
+    {
+        var result = await _service.UpdateAsync(id, request, cancellationToken);
+        if (result is null) return NotFound(ApiResponse<StoryProjectResponse>.Fail("Project not found"));
+        return Ok(ApiResponse<StoryProjectResponse>.Ok(result));
+    }
+
     [HttpDelete("{id:guid}")]
     public async Task<ActionResult<ApiResponse<bool>>> Delete(Guid id, CancellationToken cancellationToken)
     {

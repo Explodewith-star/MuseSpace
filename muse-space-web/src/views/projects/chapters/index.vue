@@ -13,6 +13,7 @@ import AppModal from '@/components/base/AppModal.vue'
 import ChapterExportDialog from './ChapterExportDialog.vue'
 import ProductionChecksPanel from './ProductionChecksPanel.vue'
 import Iteration2Panel from './Iteration2Panel.vue'
+import VolumeCasePanel from './VolumeCasePanel.vue'
 import CreativeGuidanceDrawer from '../outline/components/CreativeGuidanceDrawer.vue'
 import { initChaptersState } from './hooks'
 import { triggerOutlinePlan } from '@/api/suggestions'
@@ -302,6 +303,50 @@ function wordCountDeviation(c: { finalText?: string; draftText?: string; targetW
 const filteredChapters = computed(() =>
   statusFilter.value === -1 ? chapters.value : chapters.value.filter(c => c.status === statusFilter.value))
 const totalWordCount = computed(() => chapters.value.reduce((s, c) => s + chapterWordCount(c), 0))
+// 卷 → 案 → 章分组行（无卷结构时平铺，保持旧行为）
+type ChapterRow =
+  | { type: 'volume'; key: string; label: string; meta: string }
+  | { type: 'case'; key: string; label: string; meta: string }
+  | { type: 'chapter'; key: string; chapter: (typeof filteredChapters.value)[number] }
+const groupedRows = computed<ChapterRow[]>(() => {
+  const vols = selectedOutline.value?.volumes ?? []
+  const sorted = [...filteredChapters.value].sort((a, b) => a.number - b.number)
+  if (!vols.length) return sorted.map((chapter) => ({ type: 'chapter' as const, key: chapter.id, chapter }))
+  const rows: ChapterRow[] = []
+  let curVol = ''
+  let curCase = ''
+  const inR = (n: number, a?: number | null, b?: number | null) =>
+    (a == null && b == null) ? false : n >= (a ?? 1) && n <= (b ?? Number.MAX_SAFE_INTEGER)
+  for (const chapter of sorted) {
+    const vol = vols.find((v) => inR(chapter.number, v.chapterStart, v.chapterEnd))
+    const kase = vol?.cases?.find((c) => inR(chapter.number, c.chapterStart, c.chapterEnd))
+    const volKey = vol ? `v${vol.number}` : 'v-none'
+    const caseKey = kase ? `${volKey}-c${kase.number}` : `${volKey}-c-none`
+    if (volKey !== curVol) {
+      curVol = volKey
+      curCase = ''
+      rows.push({
+        type: 'volume', key: volKey,
+        label: vol ? `第${vol.number}卷《${vol.title}》` : '未归卷',
+        meta: vol ? `第 ${vol.chapterStart ?? '?'}–${vol.chapterEnd ?? '?'} 章${vol.theme ? ' · ' + vol.theme : ''}` : '',
+      })
+    }
+    if (caseKey !== curCase) {
+      curCase = caseKey
+      if (kase) rows.push({
+        type: 'case', key: caseKey,
+        label: `第${kase.number}案《${kase.title}》`,
+        meta: `第 ${kase.chapterStart ?? '?'}–${kase.chapterEnd ?? '?'} 章${kase.theme ? ' · ' + kase.theme : ''}`,
+      })
+    }
+    rows.push({ type: 'chapter', key: chapter.id, chapter })
+  }
+  return rows
+})
+function onOutlineUpdated(updated: StoryOutlineResponse) {
+  const idx = outlines.value.findIndex((o) => o.id === updated.id)
+  if (idx >= 0) outlines.value[idx] = { ...outlines.value[idx], ...updated }
+}
 const readModeChapters = computed(() =>
   [...chapters.value].sort((a, b) => a.number - b.number).filter(c => c.finalText || c.draftText))
 
@@ -1057,6 +1102,14 @@ async function handleEnrichChapterPlans() {
       </template>
     </div>
 
+    <VolumeCasePanel
+      v-if="selectedOutline"
+      :project-id="projectId"
+      :outline="selectedOutline"
+      :chapters="chapters"
+      @updated="onOutlineUpdated"
+    />
+
     <!-- Agent 进度条：大纲规划 -->
     <div v-if="outlineStage && outlineStage.stage !== 'done'" class="agent-progress-bar">
       <div class="progress-indicator" :class="outlineStage.stage">
@@ -1253,8 +1306,16 @@ async function handleEnrichChapterPlans() {
     <!-- 章节列表 -->
     <p v-if="chapters.length && !filteredChapters.length" class="empty-hint">该状态下暂无章节。</p>
     <div v-if="chapters.length && filteredChapters.length" class="chapter-list">
+      <template v-for="row in groupedRows" :key="row.key">
+      <div v-if="row.type === 'volume'" class="group-header group-header--volume">
+        <span>{{ row.label }}</span><span class="group-header__meta">{{ row.meta }}</span>
+      </div>
+      <div v-else-if="row.type === 'case'" class="group-header group-header--case">
+        <span>{{ row.label }}</span><span class="group-header__meta">{{ row.meta }}</span>
+      </div>
       <div
-        v-for="chapter in filteredChapters"
+        v-else
+        v-for="chapter in [row.chapter]"
         :key="chapter.id"
         class="chapter-row"
         :class="{ 'chapter-row--selected': editMode && selectedChapterIds.has(chapter.id) }"
@@ -1286,6 +1347,7 @@ async function handleEnrichChapterPlans() {
           <i class="i-lucide-trash-2" />
         </button>
       </div>
+      </template>
     </div>
 
     <!-- 整案通读 -->
@@ -2090,6 +2152,34 @@ async function handleEnrichChapterPlans() {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.group-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px 6px;
+  color: var(--color-text-primary);
+}
+.group-header--volume {
+  margin-top: 14px;
+  font-size: 15px;
+  font-weight: 700;
+  border-bottom: 2px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+}
+.group-header--volume:first-child { margin-top: 0; }
+.group-header--case {
+  margin-left: 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary);
+  border-left: 3px solid color-mix(in srgb, var(--color-primary) 45%, transparent);
+}
+.group-header__meta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-muted);
 }
 
 .chapter-row {
