@@ -528,3 +528,327 @@ public static class MysteryPressureChecklist
         return new Report(items, items.Count(i => i.Passed), applicable);
     }
 }
+
+/// <summary>2026-12-30 round3 修复③计数/身份硬校验（确定性，阻断级）：
+/// 枚举人数与明示总数不符、已死者被写成生还者。否定/梦境语境不报，防误伤。</summary>
+public static class CountIdentityDetector
+{
+public sealed record Finding(string Kind, string Detail, string Sentence);
+
+private static readonly string[] SurvivorWords =
+["生还者", "幸存者", "活了下来", "活下来了", "活着回来", "活着走出", "生还"];
+private static readonly string[] GuardWords =
+["不是", "并非", "没有", "没能", "未能", "梦里", "梦中", "幻觉", "以为", "好像", "假装", "冒充"];
+
+private static readonly System.Collections.Generic.Dictionary<char, int> CnNum = new()
+{
+['零'] = 0, ['一'] = 1, ['二'] = 2, ['两'] = 2, ['三'] = 3, ['四'] = 4,
+['五'] = 5, ['六'] = 6, ['七'] = 7, ['八'] = 8, ['九'] = 9, ['十'] = 10
+};
+
+private static int? ParseCount(string raw)
+{
+if (int.TryParse(raw, out var n)) return n;
+if (raw.Length == 1 && CnNum.TryGetValue(raw[0], out var v)) return v;
+if (raw.Length == 2 && raw[0] == '十' && CnNum.TryGetValue(raw[1], out var ones)) return 10 + ones;
+if (raw.Length == 2 && raw[1] == '十' && CnNum.TryGetValue(raw[0], out var tens)) return tens * 10;
+if (raw.Length == 3 && raw[1] == '十'
+&& CnNum.TryGetValue(raw[0], out var t) && CnNum.TryGetValue(raw[2], out var o)) return t * 10 + o;
+return null;
+}
+
+public static List<Finding> Detect(
+IReadOnlyList<(string Name, string? IdentityType, string? LifeStatus)> identityRows,
+string draftText)
+{
+var findings = new List<Finding>();
+if (string.IsNullOrWhiteSpace(draftText) || identityRows.Count == 0) return findings;
+var names = identityRows.Select(r => r.Name)
+.Where(n =>!string.IsNullOrWhiteSpace(n) && n.Length >= 2).Distinct().ToList();
+var deadNames = identityRows
+.Where(r => string.Equals(r.LifeStatus, "Dead", StringComparison.OrdinalIgnoreCase))
+.Select(r => r.Name).Where(n => n.Length >= 2).Distinct().ToList();
+var sentences = draftText.Split(['。', '！', '？', '\n'], StringSplitOptions.RemoveEmptyEntries);
+foreach (var raw in sentences)
+{
+var s = raw.Trim();
+if (s.Length == 0) continue;
+var snippet = s.Length > 100? s[..100]: s;
+// 已死者被写成生还者（身份漂移硬伤）
+foreach (var dead in deadNames)
+{
+if (!s.Contains(dead, StringComparison.Ordinal)) continue;
+var hit = SurvivorWords.FirstOrDefault(w => s.Contains(w, StringComparison.Ordinal));
+if (hit is not null &&!GuardWords.Any(g => s.Contains(g, StringComparison.Ordinal)))
+findings.Add(new("dead_as_survivor",
+$"身份表标记{dead}已死亡，正文却称其「{hit}」，生死计数漂移", snippet));
+}
+// 枚举人数与明示总数不符：同句列出≥2名已知人物并明示「共/一共/总共N人」
+var present = names.Where(n => s.Contains(n, StringComparison.Ordinal)).ToList();
+if (present.Count >= 2)
+{
+var m = System.Text.RegularExpressions.Regex.Match(s,
+@"(?:共|一共|总共|合计)\s*([0-9]+|[零一二两三四五六七八九十]{1,3})\s*(?:个)?人");
+if (m.Success && ParseCount(m.Groups[1].Value) is int stated && stated < present.Count)
+findings.Add(new("enumeration_count_mismatch",
+$"同句枚举{present.Count}人（{string.Join("、", present)}）却明示共{stated}人，计数不符",
+snippet));
+}
+}
+return findings.GroupBy(f => (f.Kind, f.Detail)).Select(g => g.First()).ToList();
+}
+}
+
+/// <summary>2026-12-30 round3 修复④大纲摘要句进正文检测（确定性）：
+/// 章计划/概要原句整句抄进正文=硬命中；大纲腔套话多处出现=硬命中，单处仅提示。</summary>
+public static class SummaryLeakDetector
+{
+public sealed record Finding(string Kind, string Detail, string Sentence, bool Hard);
+
+private static readonly string[] OutlinePhrases =
+[
+"本章讲述", "这一章讲述", "本章主要", "故事讲的是", "他不知道的是", "她不知道的是",
+"命运的齿轮", "从此以后", "多年以后", "这意味着", "这标志着", "埋下伏笔",
+"更大的阴谋", "更大的危机", "正在悄然逼近", "一场风暴即将", "殊不知",
+"谁也没有想到", "接下来发生的事", "将彻底改变"
+];
+
+private static string Normalize(string text) =>
+System.Text.RegularExpressions.Regex.Replace(text?? "", @"[\s，。！？；：、,.!?;:""“”‘’《》（）()\-—…]", "");
+
+public static List<Finding> Detect(string draftText, IReadOnlyList<string?> planTexts, IReadOnlyList<string>? exemptTexts = null)
+{
+var findings = new List<Finding>();
+if (string.IsNullOrWhiteSpace(draftText)) return findings;
+var planNormalized = planTexts.Where(p =>!string.IsNullOrWhiteSpace(p))
+.Select(p => Normalize(p!)).Where(p => p.Length >= 12).ToList();
+var exemptNormalized = (exemptTexts ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize).Where(p => p.Length >= 8).ToList();
+var sentences = draftText.Split(['。', '！', '？', '\n'], StringSplitOptions.RemoveEmptyEntries);
+var phraseHits = new List<Finding>();
+foreach (var raw in sentences)
+{
+var s = raw.Trim();
+if (s.Length < 8) continue;
+var snippet = s.Length > 100? s[..100]: s;
+var normalized = Normalize(s);
+// 章计划原句整句进正文（去标点后整句被计划文本包含）
+if (normalized.Length >= 12 && !exemptNormalized.Any(p => p.Contains(normalized, StringComparison.Ordinal) || normalized.Contains(p, StringComparison.Ordinal)) && planNormalized.Any(p => p.Contains(normalized, StringComparison.Ordinal)))
+findings.Add(new("plan_sentence_copied",
+"章计划/概要原句整句抄进正文，属大纲摘要泄漏，须改写为场景动作与对白", snippet, true));
+var phrase = OutlinePhrases.FirstOrDefault(p => s.Contains(p, StringComparison.Ordinal));
+if (phrase is not null)
+phraseHits.Add(new("outline_phrase",
+$"大纲腔摘要句式「{phrase}」，剧透/上帝视角，须改写为当下场景呈现", snippet, false));
+}
+// 大纲腔多处出现升级为硬命中；单处保留提示级
+if (phraseHits.Count >= 2)
+findings.AddRange(phraseHits.Select(f => f with { Hard = true}));
+else
+findings.AddRange(phraseHits);
+return findings.GroupBy(f => (f.Kind, f.Sentence)).Select(g => g.First()).ToList();
+}
+}
+
+/// <summary>round3 盲读反馈修复：章首整段复读前章结尾检测（确定性，硬命中）。
+/// 新章开头与前章定稿结尾大段重合=注水复读，须改写为新动作承接。</summary>
+public static class OpeningRepeatDetector
+{
+    public sealed record Finding(string Detail, string Sentence);
+    public static List<Finding> Detect(string draftText, IReadOnlyList<(int Number, string Text)> priorFinals)
+    {
+        var findings = new List<Finding>();
+        if (string.IsNullOrWhiteSpace(draftText) || priorFinals.Count == 0) return findings;
+        var prior = priorFinals.OrderBy(p => p.Number).Last();
+        static string Norm(string t) => System.Text.RegularExpressions.Regex.Replace(t ?? "", @"[\s，。！？；：、,.!?;:""“”‘’]", "");
+        var priorNorm = Norm(prior.Text);
+        var opening = draftText.Length > 600 ? draftText[..600] : draftText;
+        foreach (var raw in opening.Split(['。','！','？','\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var s = raw.Trim(); var n = Norm(s);
+            if (n.Length >= 20 && priorNorm.Contains(n, StringComparison.Ordinal))
+                findings.Add(new($"章首复读第{prior.Number}章结尾原句，须改为新动作承接而非整段重复", s.Length > 100 ? s[..100] : s));
+        }
+        return findings.GroupBy(f => f.Sentence).Select(g => g.First()).ToList();
+    }
+}
+
+/// <summary>round3 根因修复：人物专属记忆串户硬检测。
+/// 台账中A的专属事实独特片段（≥8字）出现在只提B、不提A的句子里=记忆串户，阻断。</summary>
+public static class MemoryMisattributionDetector
+{
+    public sealed record Finding(string Detail, string Sentence);
+    public static List<Finding> Detect(
+        IReadOnlyList<(string CharacterName, string Fact)> ledgerFacts,
+        IReadOnlyList<string> characterNames, string draftText)
+    {
+        var findings = new List<Finding>();
+        if (string.IsNullOrWhiteSpace(draftText) || ledgerFacts.Count == 0) return findings;
+        static string Norm(string t) => System.Text.RegularExpressions.Regex.Replace(t ?? "", @"[\s，。！？；：、,.!?;:""“”‘’]", "");
+        var sentences = draftText.Split(['。','！','？','\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var raw in sentences)
+        {
+            var s = raw.Trim(); var ns = Norm(s);
+            if (ns.Length < 10) continue;
+            var mentioned = characterNames.Where(n => n.Length >= 2 && s.Contains(n, StringComparison.Ordinal)).ToList();
+            if (mentioned.Count == 0) continue;
+            foreach (var (owner, fact) in ledgerFacts)
+            {
+                if (owner.Length < 2 || mentioned.Contains(owner)) continue;
+                var nf = Norm(fact);
+                // 取事实的独特片段：滑动8字窗口命中且该片段不含他人名
+                var hit = false;
+                for (var i = 0; i + 8 <= nf.Length && !hit; i += 4)
+                {
+                    var frag = nf.Substring(i, 8);
+                    if (characterNames.Any(n => frag.Contains(n, StringComparison.Ordinal))) continue;
+                    if (ns.Contains(frag, StringComparison.Ordinal)) hit = true;
+                }
+                if (hit)
+                    findings.Add(new($"记忆串户：{owner}的专属台账事实出现在{string.Join("、", mentioned)}的句子里",
+                        s.Length > 100 ? s[..100] : s));
+            }
+        }
+        return findings.GroupBy(f => (f.Detail, f.Sentence)).Select(g => g.First()).ToList();
+    }
+}
+
+/// <summary>2026-12-31 round4 修复①元话语/剧透旁白硬拦截（确定性，阻断级）。
+/// 创作术语（爽点/压迫三源/体温账本/灯亮X/12分数格式/本章/台账等幕后词）进正文即硬命中；
+/// 体温数值、灯数等故事内事实不一刀切：仅同一数值在叙述中复述&gt;3次（对白内提及不计）
+/// 判注入回声。逐字要求原句先剔除再扫描，作者明确要求不拦截。
+/// 校准：旧版《月底》8.5二十章爽点0次、三十四度八单章最高3次；round3新版单章最高7/19次。
+/// 对照 Sudowrite Story Bible / Novelcrafter Codex：设定进上下文，不进正文。</summary>
+public static class MetaDiscourseDetector
+{
+    public sealed record Finding(string Kind, string Detail, string Sentence);
+
+    private static readonly string[] CraftTerms =
+    [
+        "爽点", "压迫三源", "压迫感三源", "体温账本", "解释改动作", "必中要点",
+        "目标字数", "字数下限", "知识台账", "提示词", "本章讲述", "这一章",
+        "埋下伏笔", "伏笔回收", "让读者", "读者会", "追读", "付费意愿",
+        "盲读", "大纲腔", "注入上下文", "信息差规则反转"
+    ];
+
+    private static readonly System.Text.RegularExpressions.Regex FractionLedger =
+        new(@"灯亮\s*[0-9一二三四五六七八九十]+\s*/\s*[0-9]+|[0-9]+\s*/\s*12\s*盏",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex TemperatureLiteral =
+        new(@"[零一二三四五六七八九十]{2,4}度[零一二三四五六七八九]|[0-9]{2}\.[0-9]\s*(?:℃|度)",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex DialogueSpan =
+        new(@"[“「『][^”」』]*[”」』]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static List<Finding> Detect(string draftText, IReadOnlyList<string>? mustIncludePoints = null)
+    {
+        var findings = new List<Finding>();
+        if (string.IsNullOrWhiteSpace(draftText)) return findings;
+        var text = draftText;
+        // 逐字要求豁免：作者明确要求的原句不拦截
+        foreach (var point in mustIncludePoints ?? [])
+            if (AuthorRequirement.Parse(point) is { Phrase.Length: > 0 } req)
+                text = text.Replace(req.Phrase, "", StringComparison.Ordinal);
+
+        var sentences = text.Split(['。', '！', '？', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var raw in sentences)
+        {
+            var s = raw.Trim();
+            if (s.Length == 0) continue;
+            var snippet = s.Length > 100 ? s[..100] : s;
+            var term = CraftTerms.FirstOrDefault(t => s.Contains(t, StringComparison.Ordinal));
+            if (term is not null)
+                findings.Add(new("meta_term",
+                    $"创作元话语「{term}」进入正文，须删除并改写为场景动作/对白/物象呈现", snippet));
+            else if (FractionLedger.IsMatch(s))
+                findings.Add(new("meta_ledger_fraction",
+                    "灯数账目分数格式（灯亮X/12）进入正文，须改写为具体灯火物象，不报账", snippet));
+            else if (s.Contains("本章", StringComparison.Ordinal))
+                findings.Add(new("meta_chapter_ref",
+                    "叙述中出现「本章」章节自指，须删除或改写为故事内时间表述", snippet));
+        }
+
+        // 故事内事实回声：同一体温数值在叙述中复述>3次（对白内合理提及不计）
+        var narration = DialogueSpan.Replace(text, "");
+        foreach (var group in TemperatureLiteral.Matches(narration)
+                     .Select(m => m.Value.Replace(" ", "")).GroupBy(v => v))
+        {
+            var count = group.Count();
+            if (count > 3)
+                findings.Add(new("fact_echo",
+                    $"体温数值「{group.Key}」在叙述中复述{count}次（上限3次），属台账注入回声，" +
+                    "只保留剧情转折处一次，其余改写为身体感受/动作，不报数", group.Key));
+        }
+        return findings.GroupBy(f => (f.Kind, f.Detail)).Select(g => g.First()).Take(8).ToList();
+    }
+}
+
+/// <summary>2026-12-31 round4 修复②章内段落级同义/近重复检测（确定性，阻断级）。
+/// 归一化（去标点空白）后字符2-gram Jaccard+包含率双阈值：J≥0.40且包含率≥0.65。
+/// 校准依据：旧版《月底》8.5二十章最大J=0.33、命中0对（真阴）；
+/// round3新版后段章节大量命中J 0.45–1.0（真阳）。段长&lt;30不查（短对白/口头禅不误伤），
+/// 纯对白段（引号占比&gt;70%）不查（复沓对白可为有意修辞）。
+/// 命中触发删重修复优先于续写凑字；冗余字数供字数下限协调（有效字数=总长-冗余）。</summary>
+public static class IntraChapterRepeatDetector
+{
+    public sealed record Finding(int FirstParagraph, int SecondParagraph, double Jaccard,
+        double Containment, int RedundantChars, string Detail, string Sentence);
+    public sealed record Report(IReadOnlyList<Finding> Findings, int RedundantChars);
+
+    public const double JaccardThreshold = 0.40;
+    public const double ContainmentThreshold = 0.65;
+    public const int MinParagraphChars = 30;
+
+    private static string Normalize(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text ?? "",
+            @"[\s，。！？；：、,.!?;:""“”‘’《》（）()\-—…·]", "");
+
+    private static HashSet<string> Bigrams(string normalized)
+    {
+        var set = new HashSet<string>();
+        for (var i = 0; i + 1 < normalized.Length; i++) set.Add(normalized.Substring(i, 2));
+        return set;
+    }
+
+    public static Report Detect(string draftText)
+    {
+        var findings = new List<Finding>();
+        if (string.IsNullOrWhiteSpace(draftText)) return new(findings, 0);
+        var paragraphs = System.Text.RegularExpressions.Regex
+            .Split(draftText, @"\n\s*\n|\n").Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+        var candidates = new List<(int Index, string Raw, string Norm, HashSet<string> Grams)>();
+        for (var i = 0; i < paragraphs.Count; i++)
+        {
+            var norm = Normalize(paragraphs[i]);
+            if (norm.Length < MinParagraphChars) continue;
+            var quoted = System.Text.RegularExpressions.Regex
+                .Matches(paragraphs[i], @"[“「『][^”」』]*[”」』]")
+                .Sum(m => m.Value.Length);
+            if (quoted > paragraphs[i].Length * 0.7) continue; // 纯对白段不查
+            candidates.Add((i + 1, paragraphs[i], norm, Bigrams(norm)));
+        }
+        var redundantParagraphs = new HashSet<int>();
+        var redundantChars = 0;
+        for (var a = 0; a < candidates.Count; a++)
+        for (var b = a + 1; b < candidates.Count; b++)
+        {
+            var (ia, _, na, ga) = candidates[a];
+            var (ib, rawB, nb, gb) = candidates[b];
+            if (ga.Count == 0 || gb.Count == 0) continue;
+            var inter = ga.Count(g => gb.Contains(g));
+            var jaccard = (double)inter / (ga.Count + gb.Count - inter);
+            var containment = (double)inter / Math.Min(ga.Count, gb.Count);
+            if (jaccard < JaccardThreshold || containment < ContainmentThreshold) continue;
+            var redundant = Math.Min(na.Length, nb.Length);
+            if (redundantParagraphs.Add(ib)) redundantChars += redundant;
+            findings.Add(new(ia, ib, Math.Round(jaccard, 2), Math.Round(containment, 2), redundant,
+                $"第{ib}段与第{ia}段同义复述（Jaccard {jaccard:0.00}、包含率 {containment:0.00}），" +
+                "须删除后段复述或改写为新动作/新信息，不得靠复读凑字",
+                rawB.Length > 100 ? rawB[..100] : rawB));
+        }
+        // 每段只保留最强一对，避免同一冗余段多条 finding 放大修复指令
+        var deduped = findings.GroupBy(f => f.SecondParagraph)
+            .Select(g => g.OrderByDescending(f => f.Jaccard).First())
+            .OrderBy(f => f.SecondParagraph).Take(8).ToList();
+        return new(deduped, redundantChars);
+    }
+}

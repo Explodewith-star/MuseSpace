@@ -48,7 +48,12 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
         {
             if (contract.GenerationMode != Domain.Enums.GenerationMode.Original && contract.Disclosures is null) return raw;
             // Reviewer prose can reproduce hidden answers. Only pass known dimension names, never raw evidence.
-            var issues = blockers.Select(dimension => dimension switch
+            // round4 排序：删重/删元话语优先于续写凑字；命中复读时本轮不下达续写指令，
+            // 删重后字数仍不足由下一轮 length_adequacy 单独触发，避免注水循环。
+            var ordered = blockers
+                .Where(d => !(d == "length_adequacy" && blockers.Contains("intra_repeat")))
+                .OrderBy(d => d switch { "intra_repeat" => 0, "meta_discourse" => 1, "length_adequacy" => 9, _ => 5 });
+            var issues = ordered.Select(dimension => dimension switch
             {
                 "goal_adherence" => "核对场景目标和动作结果",
                 "character_fidelity" => "核对行为主体与角色限制",
@@ -56,7 +61,13 @@ public sealed class TargetedRepairStep : IDraftPipelineStep
                 "continuity" => "核对前章衔接",
                 "reveal_compliance" => "删除超出读者上限的解释",
                 "must_include_points" => "核对必写要点",
-                "length_adequacy" => $"正文篇幅不足，续写扩充场景细节至 {contract.TargetWordCountMin}-{contract.TargetWordCountMax} 字（增补动作对话环境，不新增人物不改变结局）",
+                "count_identity" => "修正人数计数与生死身份：枚举人数与明示总数一致，已死者不得写成生还者",
+                "summary_leak" => "删除大纲摘要句/剧透式上帝视角句，改写为当下场景的动作、对白与物象呈现",
+                "opening_repeat" => "删除章首复读前章结尾的段落，从前章结束后的下一个新动作或回应起笔",
+                "memory_misattribution" => "修正记忆串户：人物专属记忆只能归其本人，改写为该人物自己的独有细节",
+                "meta_discourse" => "删除正文中的创作元话语与账目报数（爽点/压迫三源/体温账本/灯亮X/12/本章等幕后术语、同一体温数值反复报数），改写为当下场景的动作、对白与物象呈现；设定只进上下文不进正文",
+                "intra_repeat" => "优先删重：删除章内同义复述的后段（保留首次出现），或改写为新动作/新信息；本轮不得靠续写复述凑字，删重后字数不足下一轮再扩充新场景细节",
+                "length_adequacy" => $"正文篇幅不足，续写扩充场景细节至 {contract.TargetWordCountMin}-{contract.TargetWordCountMax} 字（增补新的动作对话环境，不复述已有段落、不新增人物不改变结局）",
                 _ => null
             }).OfType<string>();
             return "对照作者允许的言行，限于原稿中的局部偏差。" + string.Join("。", issues);

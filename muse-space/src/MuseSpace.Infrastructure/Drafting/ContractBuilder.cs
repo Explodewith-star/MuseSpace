@@ -49,14 +49,15 @@ public static class ContractBuilder
             ChapterNumber = chapter.Number,
             ChapterTitle = chapter.Title,
 
-            SceneGoal = chapter.TargetWordCountMin is null ? chapter.Goal : $"{chapter.Goal}（目标字数 {chapter.TargetWordCountMin}-{chapter.TargetWordCountMax} 字，写满区间下限，不要满足要点即收尾）",
+            SceneGoal = $"{chapter.Goal}（目标字数 {chapter.TargetWordCountMin ?? 2000}-{chapter.TargetWordCountMax ?? 3000} 字，写满区间下限，不要满足要点即收尾）",
             Conflict = chapter.Conflict,
             EmotionCurve = chapter.EmotionCurve,
             IdentityPolicy = ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson),
             MustIncludePoints = (chapter.MustIncludePoints?.Where(p => !string.IsNullOrWhiteSpace(p)) ?? Enumerable.Empty<string>()).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredActions ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredIdentityChecks() ?? []).Concat(ChapterIdentityPolicy.Read(chapter.IdentityPolicyJson)?.RequiredRoleActionChecks() ?? []).ToList(),
             PlanSummary = chapter.Summary,
-            TargetWordCountMin = chapter.TargetWordCountMin,
-            TargetWordCountMax = chapter.TargetWordCountMax,
+            // round3: 存量章节未设区间时契约兜底默认区间，保证下限续写修复能触发
+            TargetWordCountMin = chapter.TargetWordCountMin ?? 2000,
+            TargetWordCountMax = chapter.TargetWordCountMax ?? 3000,
 
             RequiredCharacterIds = chapter.KeyCharacterIds ?? [],
 

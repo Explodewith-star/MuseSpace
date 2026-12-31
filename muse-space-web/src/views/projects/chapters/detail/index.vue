@@ -508,8 +508,7 @@ const validationLabels: Record<string, string> = {
           </div>
           <div class="field-block">
             <span class="field-label">目标字数区间（低于下限触发续写修复）</span>
-            <label>下限 <input v-model.number="planForm.targetWordCountMin" type="number" placeholder="如 2200" /></label>
-            <label>上限 <input v-model.number="planForm.targetWordCountMax" type="number" placeholder="如 2800" /></label>
+            <p class="field-value">{{ chapter.targetWordCountMin ?? 2000 }}–{{ chapter.targetWordCountMax ?? 3000 }} 字（点「编辑章节计划」修改）</p>
           </div>
           <div class="field-block">
             <span class="field-label">揭示等级</span>
@@ -605,6 +604,11 @@ const validationLabels: Record<string, string> = {
               />
               <AppButton size="sm" variant="secondary" @click="addPlanPoint">添加</AppButton>
             </div>
+          </div>
+          <div class="field-block">
+            <span class="field-label">目标字数区间（低于下限触发续写修复，保存后落库）</span>
+            <label>下限 <input v-model.number="planForm.targetWordCountMin" type="number" min="1" placeholder="如 3500" aria-label="目标字数下限" /></label>
+            <label>上限 <input v-model.number="planForm.targetWordCountMax" type="number" min="1" placeholder="如 4000" aria-label="目标字数上限" /></label>
           </div>
           <div class="field-block">
             <span class="field-label">揭示等级</span>

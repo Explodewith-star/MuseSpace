@@ -363,6 +363,10 @@ public class ChaptersController : ControllerBase
         if ((request.DraftText is not null || request.FinalText is not null || request.Status.HasValue) &&
             (PrivatePublicationHost || await NativeFirstCaseScope.IsProjectAsync(HttpContext,CurrentUserId,projectId,cancellationToken) || await IsStagedChapter(projectId, chapterId, cancellationToken)))
             return Conflict(ApiResponse<ChapterResponse>.Fail("受控草稿只能由当前版本的正常采用发布"));
+        // round4 字数区间校验：无效区间返回400而非静默落库/500
+        if (request.TargetWordCountMin is < 1 || request.TargetWordCountMax is < 1
+            || (request.TargetWordCountMin is { } wMin && request.TargetWordCountMax is { } wMax && wMin > wMax))
+            return BadRequest(ApiResponse<ChapterResponse>.Fail("目标字数区间无效：下限须为正数且不大于上限"));
         var result = await _service.UpdateAsync(projectId, chapterId, request, cancellationToken);
         if (result is null) return NotFound(ApiResponse<ChapterResponse>.Fail("Chapter not found"));
         result.RolePrototypeConfigurable=await CanConfigureRolePrototype(projectId,chapterId,cancellationToken);

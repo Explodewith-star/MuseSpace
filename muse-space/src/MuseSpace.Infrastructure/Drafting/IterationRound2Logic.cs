@@ -16,28 +16,63 @@ public static class IterationRound2Logic
     public static string Hash(string text) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text ?? ""))).ToLowerInvariant();
 
-    // ── ① 知识台账：关键词触发注入 ─────────────────────────────
-    public sealed record TriggerHit(KnowledgeEntry Entry, string MatchedKeyword);
+    // ── ① 知识台账：增量去重触发注入（round4）─────────────────────
+    /// <param name="IsIncrement">本章新生效条目（ValidFromChapter==本章），属本章增量必注入；
+    /// 旧条目仅显式关键词命中本章计划才注入，不再因人名/FactKey 每章全量复述。</param>
+    public sealed record TriggerHit(KnowledgeEntry Entry, string MatchedKeyword, bool IsIncrement = false);
 
-    /// <summary>仅 Confirmed + WriterVisible + 章号在有效区间内，且触发词命中上下文文本才注入。</summary>
+    /// <summary>仅 Confirmed + WriterVisible + 章号在有效区间内注入（真相永不注入）。
+    /// round4 增量去重：同 FactKey 只保留最新生效版（旧版被演变覆盖，不重复注入）；
+    /// 本章新生效=增量必注入；旧条目须显式 Keywords 命中本章计划文本才注入
+    /// （调用方只传计划文本，不传人物卡等全量上下文，避免人名触发全量回声）。
+    /// 对照 NovelAI Lorebook 触发注入 / Novelcrafter Codex 演变只给当前态。</summary>
     public static List<TriggerHit> TriggeredKnowledge(
         IEnumerable<KnowledgeEntry> entries, int chapterNumber, string contextText)
     {
+        var eligible = entries
+            .Where(e => e.Status == "Confirmed" && e.WriterVisible
+                        && chapterNumber >= e.ValidFromChapter
+                        && (e.ValidToChapter is not int to || chapterNumber <= to))
+            .GroupBy(e => e.FactKey)
+            .Select(g => g.OrderByDescending(e => e.ValidFromChapter)
+                          .ThenByDescending(e => e.CreatedAt).First())
+            .ToList();
         var hits = new List<TriggerHit>();
-        foreach (var e in entries)
+        foreach (var e in eligible)
         {
-            if (e.Status != "Confirmed" || !e.WriterVisible) continue;
-            if (chapterNumber < e.ValidFromChapter) continue;
-            if (e.ValidToChapter is int to && chapterNumber > to) continue;
+            if (e.ValidFromChapter == chapterNumber)
+            {
+                hits.Add(new TriggerHit(e, "本章增量", IsIncrement: true));
+                continue;
+            }
             var keywords = (e.Keywords ?? "")
                 .Split([',', '，', '、', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Append(e.FactKey).Append(e.CharacterName)
                 .Where(k => k.Length >= 2).Distinct();
             var matched = keywords.FirstOrDefault(k =>
                 contextText.Contains(k, StringComparison.Ordinal));
             if (matched is not null) hits.Add(new TriggerHit(e, matched));
         }
-        return hits.OrderBy(h => h.Entry.ValidFromChapter).ToList();
+        return hits.OrderByDescending(h => h.IsIncrement)
+            .ThenByDescending(h => h.Entry.ValidFromChapter).ToList();
+    }
+
+    /// <summary>台账格式化为写手提示词段落（round4：增量优先、预算收紧、禁止复述）。
+    /// 只含 TriggeredKnowledge 已过滤的 Confirmed+WriterVisible 条目；WriterVisible=false（真相）永不进入。
+    /// 预算默认 8 条/1200 字、单条事实截断 120 字；头部明确幕后约束禁止复述进正文
+    /// （Sudowrite Story Bible：设定进上下文不进正文），防注入回声。</summary>
+    public static string FormatKnowledgeLedger(IReadOnlyList<TriggerHit> hits, int budgetChars = 1200)
+    {
+        if (hits.Count == 0) return "";
+        var lines = hits.Take(8).Select(h =>
+        {
+            var fact = h.Entry.Fact.Length > 120 ? h.Entry.Fact[..120] + "…" : h.Entry.Fact;
+            var tag = h.IsIncrement ? "本章新增" : $"触发词「{h.MatchedKeyword}」";
+            return $"- 【{h.Entry.CharacterName}·{h.Entry.FactKey}】{fact}（第{h.Entry.ValidFromChapter}章起，{tag}）";
+        }).ToList();
+        var text = "以下为幕后知识台账（谁在何时知道了什么），只用于保持一致，禁止把条目原文、术语或数字账目复述进正文；"
+            + "体温、灯数等只在剧情转折时以身体感受/物象呈现，不要报数。角色只能使用其已知信息，未列出的真相不得自行补全。\n"
+            + string.Join("\n", lines);
+        return text.Length > budgetChars ? text[..budgetChars] : text;
     }
 
     /// <summary>设定演变时间线：同 FactKey 按生效章排序。</summary>

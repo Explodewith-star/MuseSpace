@@ -14,7 +14,7 @@ Rules:
 - Write ONLY the current chapter described in Scene Goal. Do not write previous chapters, later chapters, recaps, previews, or plot beats from other chapter outlines.
 - Chapter Boundary and Future Reserved Beats are hard constraints. They define what this chapter must stop before.
 - Treat any original-novel/reference material as background only. Never copy, paraphrase, rewrite, continue, or transplant its concrete scenes, sentences, or plot sequence unless the current Scene Goal explicitly asks for that exact event.
-- Write at least 1500 Chinese characters of story content (scene_text). If the Scene Goal describes a scene that naturally runs longer, aim for 2000–3000 characters. Do not produce a short outline, summary, or acknowledgement in place of actual prose.
+- Write scene_text to the target word-count range stated in Scene Goal if one is given (meet its lower bound; do not stop once plot points are covered). If no range is given, aim for 2000–3000 Chinese characters. Do not produce a short outline, summary, or acknowledgement in place of actual prose. Empty sections below mean no such material for this chapter; do not invent it.
 
 PRIORITY ORDER (highest → lowest):
 1. Established facts + Chapter Boundary + Reveal Level → what must remain true and what may be revealed
@@ -50,6 +50,9 @@ Write a scene draft based on the following information.
 
 **World Rules:**
 {{world_rules}}
+
+**知识台账（谁知道什么，作者确认）：**
+{{knowledge_ledger}}
 
 ## 创作模式声明
 {{generation_mode_header}}

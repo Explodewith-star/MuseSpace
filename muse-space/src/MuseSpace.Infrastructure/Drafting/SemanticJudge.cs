@@ -432,14 +432,38 @@ public sealed partial class SemanticJudge
                     blockers.Add(dim.Name);
             }
 
-            // 篇幅维度（确定性计算，不靠模型估）：低于章计划下限为 blocker，触发续写修复
+            // round4 修复②章内复读（确定性，阻断级）：先于篇幅判定，供字数下限协调
+            var intraRepeat = IntraChapterRepeatDetector.Detect(draftText);
+            // 篇幅维度（确定性计算，不靠模型估）：低于章计划下限为 blocker，触发续写修复。
+            // round4 协调：命中章内复读时不单独以字数不足阻断（先删重、删后不足下一轮才续写），
+            // 避免续写奖励注水；证据给出有效字数（总长-冗余）。
             if (contract.TargetWordCountMin is { } minWords)
             {
                 var len = draftText.Length;
+                var effective = len - intraRepeat.RedundantChars;
                 var lengthScore = len >= minWords ? 1.0 : Math.Round((double)len / minWords, 2);
-                scores.Add(new DimensionScore("length_adequacy", lengthScore, len < minWords,
-                    $"正文 {len} 字，目标区间 {minWords}-{contract.TargetWordCountMax}"));
-                if (len < minWords && !blockers.Contains("length_adequacy")) blockers.Add("length_adequacy");
+                var lengthBlocking = len < minWords && intraRepeat.Findings.Count == 0;
+                scores.Add(new DimensionScore("length_adequacy", lengthScore, lengthBlocking,
+                    intraRepeat.Findings.Count > 0
+                        ? $"正文 {len} 字（有效字数 {effective}，冗余复述 {intraRepeat.RedundantChars} 字），目标区间 {minWords}-{contract.TargetWordCountMax}；先删重，删后不足再续写"
+                        : $"正文 {len} 字，目标区间 {minWords}-{contract.TargetWordCountMax}"));
+                if (lengthBlocking && !blockers.Contains("length_adequacy")) blockers.Add("length_adequacy");
+            }
+            if (intraRepeat.Findings.Count > 0)
+            {
+                scores.Add(new DimensionScore("intra_repeat", 0.0, true,
+                    string.Join("；", intraRepeat.Findings.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                blockers.Add("intra_repeat");
+            }
+            // round4 修复①元话语/剧透旁白硬拦截（确定性，阻断级；逐字要求豁免）
+            {
+                var meta = MetaDiscourseDetector.Detect(draftText, contract.MustIncludePoints.ToList());
+                if (meta.Count > 0)
+                {
+                    scores.Add(new DimensionScore("meta_discourse", 0.0, true,
+                        string.Join("；", meta.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                    blockers.Add("meta_discourse");
+                }
             }
             // 规则锁表维度（确定性）：锁定规则硬违规短语命中即 blocker，指出规则名与原文句
             var productionNotes = new List<string>();
@@ -482,6 +506,55 @@ public sealed partial class SemanticJudge
                 }
                 foreach (var change in findings.Where(f => f.IsStateChange))
                     productionNotes.Add($"【状态变更待确认】{change.Explanation}");
+            }
+            // round3 修复③计数/身份硬校验（确定性，阻断级）：枚举计数不可能/已死写成生还
+            if (draftContext is { IdentityRows.Count: > 0 })
+            {
+                var countFindings = CountIdentityDetector.Detect(draftContext.IdentityRows, draftText);
+                if (countFindings.Count > 0)
+                {
+                    scores.Add(new DimensionScore("count_identity", 0.0, true,
+                        string.Join("；", countFindings.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                    blockers.Add("count_identity");
+                }
+            }
+            // round3 修复④大纲摘要句进正文（确定性）：硬命中阻断，单处大纲腔仅提示
+            {
+                var leaks = SummaryLeakDetector.Detect(draftText,
+                    new string?[] { contract.PlanSummary, contract.SceneGoal },
+                    contract.MustIncludePoints.ToList());
+                var hardLeaks = leaks.Where(f => f.Hard).ToList();
+                if (hardLeaks.Count > 0)
+                {
+                    scores.Add(new DimensionScore("summary_leak", 0.0, true,
+                        string.Join("；", hardLeaks.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                    blockers.Add("summary_leak");
+                }
+                foreach (var soft in leaks.Where(f => !f.Hard).Take(3))
+                    productionNotes.Add($"【摘要句】{soft.Detail}：「{soft.Sentence}」");
+            }
+            // round3 盲读反馈：章首复读前章结尾（确定性，阻断级）
+            if (draftContext is { PriorFinals.Count: > 0 })
+            {
+                var repeats = OpeningRepeatDetector.Detect(draftText, draftContext.PriorFinals);
+                if (repeats.Count > 0)
+                {
+                    scores.Add(new DimensionScore("opening_repeat", 0.0, true,
+                        string.Join("；", repeats.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                    blockers.Add("opening_repeat");
+                }
+            }
+            // round3 根因修复：人物专属记忆串户（确定性，阻断级）
+            if (draftContext is { LedgerFacts.Count: > 0, IdentityRows.Count: > 0 })
+            {
+                var mis = MemoryMisattributionDetector.Detect(draftContext.LedgerFacts,
+                    draftContext.IdentityRows.Select(r => r.Name).ToList(), draftText);
+                if (mis.Count > 0)
+                {
+                    scores.Add(new DimensionScore("memory_misattribution", 0.0, true,
+                        string.Join("；", mis.Select(f => $"{f.Detail}（{f.Sentence}）"))));
+                    blockers.Add("memory_misattribution");
+                }
             }
             // P0-1 跨章复用/标志动作（确定性，建议级）：前章定稿+本章草稿一起统计
             if (draftContext is { PriorFinals.Count: >= 2 })
