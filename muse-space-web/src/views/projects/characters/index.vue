@@ -155,6 +155,7 @@ watch(
 // ── 搜索 & 视图切换 ──
 const searchQuery = ref('')
 const viewMode = ref<'card' | 'list'>('card')
+const showRelationshipGraph = ref(true)
 
 const filteredCharacters = computed(() => {
   if (!searchQuery.value.trim()) return characters.value
@@ -211,6 +212,10 @@ function toggleExpand(id: string) {
             <i class="i-lucide-list" />
           </button>
         </div>
+        <AppButton :variant="showRelationshipGraph ? 'primary' : 'secondary'" @click="showRelationshipGraph = !showRelationshipGraph">
+          <i class="i-lucide-share-2" />
+          人物关系图
+        </AppButton>
         <AppButton variant="secondary" @click="openProjectPool">
           <i class="i-lucide-users" />
           角色池
@@ -222,7 +227,8 @@ function toggleExpand(id: string) {
       </div>
     </div>
 
-    <RelationshipGraph v-if="characters.length" :characters="characters" />
+    <RelationshipGraph v-if="showRelationshipGraph && characters.length" :characters="characters" />
+    <p v-else-if="showRelationshipGraph" class="page__guide">暂无角色，添加角色后这里显示人物关系图。</p>
 
     <!-- 引导文案 -->
     <p class="page__guide">当前列表显示大纲内角色。可从本项目的角色池批量加入角色。</p>

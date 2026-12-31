@@ -43,6 +43,8 @@ const toast = useToast()
 const projectStore = useProjectStore()
 const projectId = route.params.id as string
 const creativeDrawerOpen = ref(false)
+const toolbarMenu = ref<'ai'|'more'|null>(null)
+function toggleToolbarMenu(m:'ai'|'more'){toolbarMenu.value=toolbarMenu.value===m?null:m}
 
 const outlines = ref<StoryOutlineResponse[]>([])
 const outlinesLoading = ref(false)
@@ -932,95 +934,34 @@ async function handleEnrichChapterPlans() {
         </button>
       </div>
       <div class="batch-nav__actions">
-        <AppButton
-          size="sm"
-          :disabled="!hasSelectedOutline"
-          @click="exportModalOpen = true"
-        >
-          <i class="i-lucide-download" />
-          导出章节
+        <!-- 主操作 -->
+        <AppButton v-if="!roleProtectedOutline" :disabled="!hasSelectedOutline || roleOrdinaryMutationBlocked" :title="hasSelectedOutline ? undefined : '请先新建或选择大纲'" @click="openCreate">
+          <i class="i-lucide-plus" />添加章节
         </AppButton>
-        <AppButton
-          v-if="chapters.length > 0 && !roleOrdinaryMutationBlocked"
-          variant="ghost"
-          size="sm"
-          :loading="reorderLoading"
-          title="按当前顺序重排所有章节编号为 1..N"
-          @click="reorderAll"
-        >
-          <i class="i-lucide-list-ordered" />
-          重排编号
+        <AppButton v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && hasSelectedOutline" variant="secondary" size="sm" :title="planActionTitle" @click="openPlanModal">
+          <i class="i-lucide-sparkles" />{{ planActionLabel }}
         </AppButton>
-        <AppButton
-          v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && chapters.length > 0"
-          variant="ghost"
-          size="sm"
-          :disabled="isBatchRunning"
-          :title="isBatchRunning ? '当前已有进行中的批量任务' : '一次最多生成 10 章草稿'"
-          @click="openBatchModal"
-        >
-          <i class="i-lucide-layers" />
-          批量生成草稿
+        <AppButton v-if="hasSelectedOutline && !roleOrdinaryMutationBlocked" variant="secondary" size="sm" title="通过多轮对话梳理创作方向，再确认生成大纲" @click="creativeDrawerOpen = true">
+          <i class="i-lucide-message-circle" />创作引导
         </AppButton>
-        <AppButton
-          v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && hasSelectedOutline"
-          variant="ghost"
-          size="sm"
-          :title="planActionTitle"
-          @click="openPlanModal"
-        >
-          <i class="i-lucide-sparkles" />
-          {{ planActionLabel }}
-        </AppButton>
-        <AppButton
-          v-if="!roleOrdinaryMutationBlocked && modeOutlines.length > 0"
-          variant="ghost"
-          size="sm"
-          title="AI 分析当前模式已有大纲，辅助规划下一段故事"
-          @click="openChainPlanModal"
-        >
-          <i class="i-lucide-brain" />
-          AI 续规建议
-        </AppButton>
-        <AppButton
-          v-if="!roleOrdinaryMutationBlocked && hasSelectedOutline && chapters.length > 0"
-          variant="ghost"
-          size="sm"
-          :disabled="isEnrichingPlan"
-          title="为缺失计划字段的章节批量补充 冲突/情感曲线/必中要点"
-          @click="handleEnrichChapterPlans"
-        >
-          <i class="i-lucide-wand" />
-          {{ isEnrichingPlan ? '提交中…' : '补充章节计划' }}
-        </AppButton>
-        <AppButton
-          v-if="hasSelectedOutline && !roleOrdinaryMutationBlocked"
-          variant="secondary"
-          size="sm"
-          title="通过多轮对话梳理创作方向，再确认生成大纲"
-          @click="creativeDrawerOpen = true"
-        >
-          <i class="i-lucide-message-circle" />
-          创作引导
-        </AppButton>
-        <AppButton
-          v-if="!roleProtectedOutline"
-          :disabled="!hasSelectedOutline || roleOrdinaryMutationBlocked"
-          :title="hasSelectedOutline ? undefined : '请先新建或选择大纲'"
-          @click="openCreate"
-        >
-          <i class="i-lucide-plus" />
-          添加章节
-        </AppButton>
-        <AppButton
-          v-if="!roleOrdinaryMutationBlocked"
-          :variant="editMode ? 'primary' : 'ghost'"
-          size="sm"
-          @click="toggleEditMode"
-        >
-          <i :class="editMode ? 'i-lucide-check' : 'i-lucide-edit-3'" />
-          {{ editMode ? '完成' : '编辑' }}
-        </AppButton>
+        <!-- AI 工具（低频收进菜单） -->
+        <div class="toolbar-menu">
+          <AppButton variant="ghost" size="sm" @click="toggleToolbarMenu('ai')"><i class="i-lucide-wand" />AI 工具<i class="i-lucide-chevron-down" /></AppButton>
+          <div v-if="toolbarMenu==='ai'" class="toolbar-menu__panel">
+            <button v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && chapters.length > 0" type="button" :disabled="isBatchRunning" @click="toolbarMenu=null;openBatchModal()"><i class="i-lucide-layers" />批量生成草稿</button>
+            <button v-if="!roleOrdinaryMutationBlocked && modeOutlines.length > 0" type="button" @click="toolbarMenu=null;openChainPlanModal()"><i class="i-lucide-brain" />AI 续规建议</button>
+            <button v-if="!roleOrdinaryMutationBlocked && hasSelectedOutline && chapters.length > 0" type="button" :disabled="isEnrichingPlan" @click="toolbarMenu=null;handleEnrichChapterPlans()"><i class="i-lucide-wand" />{{ isEnrichingPlan ? '提交中…' : '补充章节计划' }}</button>
+          </div>
+        </div>
+        <!-- 更多（导出/整理/编辑） -->
+        <div class="toolbar-menu">
+          <AppButton variant="ghost" size="sm" @click="toggleToolbarMenu('more')"><i class="i-lucide-more-horizontal" />更多</AppButton>
+          <div v-if="toolbarMenu==='more'" class="toolbar-menu__panel">
+            <button type="button" :disabled="!hasSelectedOutline" @click="toolbarMenu=null;exportModalOpen=true"><i class="i-lucide-download" />导出章节</button>
+            <button v-if="chapters.length > 0 && !roleOrdinaryMutationBlocked" type="button" :disabled="reorderLoading" @click="toolbarMenu=null;reorderAll()"><i class="i-lucide-list-ordered" />重排编号</button>
+            <button v-if="!roleOrdinaryMutationBlocked" type="button" @click="toolbarMenu=null;toggleEditMode()"><i class="i-lucide-edit-3" />{{ editMode ? '完成编辑' : '编辑章节' }}</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1895,11 +1836,12 @@ async function handleEnrichChapterPlans() {
   background: color-mix(in srgb, var(--color-primary) 5%, transparent);
 }
 
-.batch-nav__actions {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
-}
+.batch-nav__actions { display:flex; gap:6px; flex-shrink:0; align-items:center; flex-wrap:wrap; }
+.toolbar-menu { position:relative; }
+.toolbar-menu__panel { position:absolute; right:0; top:calc(100% + 6px); z-index:40; min-width:190px; padding:6px; background:var(--color-bg-surface,#fff); border:1px solid var(--color-border,#e5e7eb); border-radius:10px; box-shadow:0 12px 32px rgba(0,0,0,.14); display:flex; flex-direction:column; }
+.toolbar-menu__panel button { display:flex; align-items:center; gap:8px; padding:8px 10px; border:0; background:transparent; border-radius:7px; cursor:pointer; text-align:left; font-size:13px; color:inherit; }
+.toolbar-menu__panel button:hover:not(:disabled){ background:rgba(124,92,255,.09); }
+.toolbar-menu__panel button:disabled{ opacity:.45; cursor:not-allowed; }
 
 /* ── 批次概览 ─────────────────────────────────────────── */
 .batch-info {
