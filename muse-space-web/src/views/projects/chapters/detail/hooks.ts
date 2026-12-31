@@ -494,6 +494,15 @@ export function initChapterDetailState() {
         (editingSection.value === 'draft' || editingSection.value === 'final')) return
     if (rolePrototype.value && (editingSection.value !== 'meta' || rolePrototypeLocked.value || !roleIdentityPrototypeEligible(chapter.value))) return
     if (editingSection.value === 'plan' && !addPlanPoint()) return
+    if (editingSection.value === 'plan') {
+      const { targetWordCountMin: wMin, targetWordCountMax: wMax } = planForm
+      if ((wMin != null && (!Number.isFinite(wMin) || wMin < 1)) ||
+          (wMax != null && (!Number.isFinite(wMax) || wMax < 1)) ||
+          (wMin != null && wMax != null && wMin > wMax)) {
+        toast.error('目标字数区间无效：下限须为正数且不大于上限。')
+        return
+      }
+    }
     const pid = projectId.value
     const cid = chapterId.value
     const isPrototypeMeta = rolePrototype.value && editingSection.value === 'meta'
@@ -522,6 +531,14 @@ export function initChapterDetailState() {
     try {
       const updated = await updateChapter(pid, cid, payload)
       if (pid !== projectId.value || cid !== chapterId.value) return
+      // round4 字数落库回读校验：回读值与输入不一致不假报成功（曾输入3500/4000仍显示2000–3000）
+      if (editingSection.value === 'plan' &&
+          ((payload.targetWordCountMin != null && updated.targetWordCountMin !== payload.targetWordCountMin) ||
+           (payload.targetWordCountMax != null && updated.targetWordCountMax !== payload.targetWordCountMax))) {
+        chapter.value = updated
+        toast.error(`字数区间未落库：输入 ${payload.targetWordCountMin}–${payload.targetWordCountMax}，回读 ${updated.targetWordCountMin ?? '未设'}–${updated.targetWordCountMax ?? '未设'}，请重试。`)
+        return
+      }
       chapter.value = updated
       editingSection.value = null
       if (isPrototypeMeta) await load() // Fresh GET also refreshes the scoped, default-off configuration allowance.

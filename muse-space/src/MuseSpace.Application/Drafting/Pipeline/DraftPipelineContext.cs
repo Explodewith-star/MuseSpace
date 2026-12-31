@@ -92,6 +92,8 @@ public sealed class DraftPipelineContext
     public List<(string Name, string SignatureActions)> SignatureOwners { get; } = [];
     /// <summary>身份表行（姓名/身份类型/生死），供评审身份硬冲突阻断检测。</summary>
     public List<(string Name, string? IdentityType, string? LifeStatus)> IdentityRows { get; } = [];
+    /// <summary>已确认写手可见台账事实（人物/事实），供评审记忆串户硬检测。真相条目不入。</summary>
+    public List<(string CharacterName, string Fact)> LedgerFacts { get; } = [];
 
     public int WriterInputTokens { get; set; }
     public int WriterOutputTokens { get; set; }
@@ -119,7 +121,7 @@ public sealed class DraftPipelineContext
     public int RepairRounds { get; set; }
 
     /// <summary>最大修复轮次</summary>
-    public int MaxRepairRounds { get; set; } = 1;
+    public int MaxRepairRounds { get; set; } = 2; // round3: 多blocker一轮修不完，默认2轮仍有界
 
     // ── 诊断 ──
 

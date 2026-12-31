@@ -39,6 +39,9 @@ public sealed class ChapterAppService
         if (request.AllowedRevealLevel.HasValue)
             chapter.AllowedRevealLevel = (ChapterRevealLevel)request.AllowedRevealLevel.Value;
         // Mapster 可能把可空集合映射为 null，需确保非空
+        // round3: 目标字数区间落库默认值，低于下限触发续写修复；作者可在章计划改
+        chapter.TargetWordCountMin ??= 2000;
+        chapter.TargetWordCountMax ??= 3000;
         chapter.KeyCharacterIds ??= new List<Guid>();
         chapter.MustIncludePoints ??= new List<string>();
         await _repository.SaveAsync(projectId, chapter, cancellationToken);
@@ -175,6 +178,10 @@ public sealed class ChapterAppService
         if (request.EventMechanism is not null) existing.EventMechanism = request.EventMechanism;
         if (request.TargetWordCountMin.HasValue) existing.TargetWordCountMin = request.TargetWordCountMin;
         if (request.TargetWordCountMax.HasValue) existing.TargetWordCountMax = request.TargetWordCountMax;
+        // round4 字数区间落库校验：正数且下限不大于上限，无效区间拒绝保存而非静默落库
+        if (existing.TargetWordCountMin is < 1 || existing.TargetWordCountMax is < 1
+            || (existing.TargetWordCountMin is { } wMin && existing.TargetWordCountMax is { } wMax && wMin > wMax))
+            throw new InvalidOperationException("目标字数区间无效：下限须为正数且不大于上限");
 
         await _repository.SaveAsync(projectId, existing, cancellationToken);
         if (manualFinalChanged) await QueueManualFinalExtractionAsync(projectId, existing, cancellationToken);

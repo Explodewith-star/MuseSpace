@@ -375,7 +375,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             "character_states", "recent_soft_states", "immutable_facts",
             "generation_mode_header", "novel_ending", "novel_character_end_states",
             "novel_style_summary", "branch_context", "divergence_policy",
-            "active_plot_threads", "previous_chapter_tail"
+            "active_plot_threads", "previous_chapter_tail", "knowledge_ledger"
         ];
         foreach (var key in allKeys)
             vars.TryAdd(key, string.Empty);
@@ -433,6 +433,9 @@ public sealed class PromptCompileStep : IDraftPipelineStep
         var expressions = string.Join("\n", limits.Select((r, index) =>
             $"{index + 1}. 【{r.Actor}】允许的言行及限制：{r.Expression}；读者最多可知：{r.ReaderLimit}"));
         variables["character_cards"] = $"第 {contract.ChapterNumber} 章作者确认的边界，未授权的因果和身份不得补全。\n{expressions}";
+        // round3: 台账触发命中在信息边界模式下同样注入写手（仅Confirmed+WriterVisible）
+        if (context.OriginalEvidence.TryGetValue("knowledge_ledger", out var ledger) && !string.IsNullOrWhiteSpace(ledger))
+            variables["knowledge_ledger"] = ledger;
         var knowledge = string.Join("\n", limits.Select((r, index) =>
             $"{index + 1}. 【{r.Actor}】知情情况：{r.Knowledge}"));
         context.RepairContext = BuildReviewContext(variables);
@@ -477,6 +480,7 @@ public sealed class PromptCompileStep : IDraftPipelineStep
             ("character_cards", "角色"),
             ("world_rules", "世界规则"),
             ("active_plot_threads", "伏笔及回收边界"),
+            ("knowledge_ledger", "知识台账（谁知道什么）"),
             ("narrative_perspective", "叙述视角"),
             ("style_requirement", "文风要求"),
             ("novel_ending", "原著承接依据"),

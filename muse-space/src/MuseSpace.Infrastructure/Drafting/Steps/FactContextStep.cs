@@ -136,6 +136,9 @@ public sealed class FactContextStep : IDraftPipelineStep
             // Canon 默认仅评审；作者显式标记写手可见的事实才注入写手。
             var writerFacts = activeFacts.Where(f => f.WriterVisible).Take(20)
                 .Select(f => $"[作者标记写手可见][{f.FactType}] {f.FactKey} = {f.FactValue}").ToList();
+            // round3 注入预算：写手可见Canon事实总长≤3000字，防约束挤占创作空间
+            while (writerFacts.Count > 0 && string.Join("\n", writerFacts).Length > 3000)
+                writerFacts.RemoveAt(writerFacts.Count - 1);
             if (writerFacts.Count > 0)
             {
                 context.OriginalEvidence["character_states"] = string.Join("\n",
