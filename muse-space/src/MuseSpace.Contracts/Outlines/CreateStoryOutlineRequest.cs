@@ -14,6 +14,7 @@ public sealed class CreateStoryOutlineRequest
     public string? DivergencePolicy { get; init; }
     public int? TargetChapterCount { get; init; }
     public string? OutlineSummary { get; init; }
-    public bool WriterVisible { get; init; } = true;
+    // 默认仅供评审；作者显式传 true 才把大纲概要注入写手（背景≠本章许可）。
+    public bool WriterVisible { get; init; }
     public List<OutlineVolumeDto>? Volumes { get; init; }
 }

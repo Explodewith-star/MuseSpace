@@ -13,8 +13,9 @@ public class WorldRule
     public string? Description { get; set; }
     public int Priority { get; set; }
     public bool IsHardConstraint { get; set; }
-    /// <summary>作者标记写手可见：生成时注入写手提示词；未标记仅供评审（防真相泄露）。新录入默认可见，存量默认不可见待作者确认。</summary>
-    public bool WriterVisible { get; set; } = true;
+    /// <summary>作者标记写手可见：生成时注入写手提示词；未标记仅供评审（防真相泄露）。
+    /// 默认不可见，须作者显式标记——背景规则不等于本章许可（与 DB 默认 false 一致）。</summary>
+    public bool WriterVisible { get; set; }
     /// <summary>规则类型：World=世界规则（可写手可见）/ Truth=真相规则（仅供评审，强制不可见）。</summary>
     public string? RuleKind { get; set; }
     /// <summary>规则边界：适用范围与不可逾越的界限。</summary>

@@ -9,8 +9,8 @@ public sealed class CreateCharacterRequest
     public string? Motivation { get; init; }
     public string? SpeakingStyle { get; init; }
     public string? ForbiddenBehaviors { get; init; }
-    /// <summary>写手可见（默认 true；含秘密的角色卡请设 false）。</summary>
-    public bool WriterVisible { get; init; } = true;
+    /// <summary>写手可见（默认 false 仅供评审；作者显式设 true 才注入写手）。</summary>
+    public bool WriterVisible { get; init; }
     public string? IdentityType { get; init; }
     public string? LifeStatus { get; init; }
     public string? CurrentLocation { get; init; }
