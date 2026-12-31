@@ -505,12 +505,21 @@ export interface StoryOutlineResponse {
   volumes?: OutlineVolumeDto[]
 }
 
+export interface OutlineCaseDto {
+  number: number
+  title: string
+  theme: string
+  chapterStart?: number | null
+  chapterEnd?: number | null
+}
+
 export interface OutlineVolumeDto {
   number: number
   title: string
   theme: string
   chapterStart?: number | null
   chapterEnd?: number | null
+  cases?: OutlineCaseDto[]
 }
 
 export interface CreateStoryOutlineRequest {
@@ -557,6 +566,7 @@ export interface UpdateStoryOutlineRequest {
   targetChapterCount?: number
   outlineSummary?: string
   writerVisible?: boolean
+  volumes?: OutlineVolumeDto[]
 }
 
 export interface ImportFromPoolRequest {
