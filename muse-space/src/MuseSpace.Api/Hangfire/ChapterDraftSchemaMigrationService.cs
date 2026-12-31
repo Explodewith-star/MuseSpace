@@ -45,6 +45,9 @@ public sealed class ChapterDraftSchemaMigrationService(
         await runner.RunOnceAsync(IterationRound2Schema.Version,
             (context, ct) => context.Database.ExecuteSqlRawAsync(IterationRound2Schema.UpSql, ct),
             cancellationToken, IterationRound2Schema.LockSql);
+        await runner.RunOnceAsync(ChapterIdentityPolicySchema.Version,
+            (context, ct) => context.Database.ExecuteSqlRawAsync(ChapterIdentityPolicySchema.UpSql, ct),
+            cancellationToken, ChapterIdentityPolicySchema.LockSql);
         await runner.RunOnceAsync(DraftOutputSchema.Version,
             (context, ct) => context.Database.ExecuteSqlRawAsync(DraftOutputSchema.UpSql, ct),
             cancellationToken, DraftOutputSchema.LockSql);
