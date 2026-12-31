@@ -240,6 +240,34 @@ watch(selectedOutlineId, async (id) => {
   if (id && selectedOutlineId.value === id) void refreshPendingOutline()
 })
 
+// ── 工具栏按钮菜单：空菜单不渲染，点击外部 / Esc 关闭 ──
+const hasAiMenuItems = computed(() =>
+  (!firstCaseNativeOutline.value && !roleOrdinaryMutationBlocked.value && chapters.value.length > 0) ||
+  (!roleOrdinaryMutationBlocked.value && modeOutlines.value.length > 0) ||
+  (!roleOrdinaryMutationBlocked.value && hasSelectedOutline.value && chapters.value.length > 0))
+// 「更多」含常驻的导出章节（无大纲时仅禁用），恒非空；保留守卫与 AI 菜单对称
+const hasMoreMenuItems = computed(() => true)
+watch([hasAiMenuItems, hasMoreMenuItems], ([ai, more]) => {
+  if ((toolbarMenu.value === 'ai' && !ai) || (toolbarMenu.value === 'more' && !more)) {
+    toolbarMenu.value = null
+  }
+})
+function onToolbarMenuDocumentClick(event: MouseEvent) {
+  if (!toolbarMenu.value) return
+  if (!(event.target as HTMLElement | null)?.closest('.toolbar-menu')) toolbarMenu.value = null
+}
+function onToolbarMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') toolbarMenu.value = null
+}
+onMounted(() => {
+  document.addEventListener('click', onToolbarMenuDocumentClick)
+  document.addEventListener('keydown', onToolbarMenuKeydown)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onToolbarMenuDocumentClick)
+  document.removeEventListener('keydown', onToolbarMenuKeydown)
+})
+
 const STATUS_VARIANTS: Record<number, string> = {
   0: 'muted',
   1: 'accent',
@@ -945,7 +973,7 @@ async function handleEnrichChapterPlans() {
           <i class="i-lucide-message-circle" />创作引导
         </AppButton>
         <!-- AI 工具（低频收进菜单） -->
-        <div class="toolbar-menu">
+        <div v-if="hasAiMenuItems" class="toolbar-menu">
           <AppButton variant="ghost" size="sm" @click="toggleToolbarMenu('ai')"><i class="i-lucide-wand" />AI 工具<i class="i-lucide-chevron-down" /></AppButton>
           <div v-if="toolbarMenu==='ai'" class="toolbar-menu__panel">
             <button v-if="!firstCaseNativeOutline && !roleOrdinaryMutationBlocked && chapters.length > 0" type="button" :disabled="isBatchRunning" @click="toolbarMenu=null;openBatchModal()"><i class="i-lucide-layers" />批量生成草稿</button>
@@ -954,7 +982,7 @@ async function handleEnrichChapterPlans() {
           </div>
         </div>
         <!-- 更多（导出/整理/编辑） -->
-        <div class="toolbar-menu">
+        <div v-if="hasMoreMenuItems" class="toolbar-menu">
           <AppButton variant="ghost" size="sm" @click="toggleToolbarMenu('more')"><i class="i-lucide-more-horizontal" />更多</AppButton>
           <div v-if="toolbarMenu==='more'" class="toolbar-menu__panel">
             <button type="button" :disabled="!hasSelectedOutline" @click="toolbarMenu=null;exportModalOpen=true"><i class="i-lucide-download" />导出章节</button>
@@ -1297,6 +1325,18 @@ async function handleEnrichChapterPlans() {
           label="章节目标 *"
           placeholder="必填：本章希望达成的叙事目的，如：立规并完成第一次问答"
           :rows="3"
+        />
+        <AppInput
+          v-model="createForm.targetWordCountMin"
+          label="目标字数下限"
+          placeholder="留空默认 2000，如：3500"
+          type="number"
+        />
+        <AppInput
+          v-model="createForm.targetWordCountMax"
+          label="目标字数上限"
+          placeholder="留空默认 3000，如：4000"
+          type="number"
         />
       </div>
       <template #footer>

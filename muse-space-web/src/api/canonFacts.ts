@@ -170,3 +170,23 @@ export function patchCanonFact(
 export function deleteCanonFact(projectId: string, id: string): Promise<void> {
   return request.delete(`/projects/${projectId}/canon-facts/${id}`)
 }
+
+export interface BackfillCanonFactsResponse {
+  scannedChapters: number
+  createdSuggestions: number
+  skippedChapters: number
+  eventCandidates: number
+  factCandidates: number
+  threadCandidates: number
+  message: string
+}
+
+/** 遍历定稿章生成待确认抽取建议（建议页确认后才落 Canon 表）。 */
+export function backfillCanonFacts(
+  projectId: string,
+  storyOutlineId?: string,
+): Promise<BackfillCanonFactsResponse> {
+  return request.post(`/projects/${projectId}/canon-facts/backfill`, {
+    storyOutlineId: storyOutlineId || undefined,
+  })
+}

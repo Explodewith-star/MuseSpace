@@ -323,7 +323,7 @@ function toggleExpand(id: string) {
     />
 
     <!-- 骨架屏 -->
-    <div v-if="loading" class="char-grid">
+    <div v-if="loading || outlinesLoading" class="char-grid">
       <div v-for="i in 4" :key="i" class="char-skeleton">
         <AppSkeleton width="50%" height="18px" style="margin-bottom: 8px" />
         <AppSkeleton width="30%" height="13px" style="margin-bottom: 10px" />
@@ -333,7 +333,7 @@ function toggleExpand(id: string) {
 
     <!-- 空状态 -->
     <AppEmpty
-      v-else-if="!characters.length"
+      v-else-if="!loading && !outlinesLoading && !outlinesError && !characters.length"
       icon="i-lucide-users"
       title="还没有角色"
       description="添加第一个角色，丰富你的故事世界"
@@ -577,7 +577,6 @@ function toggleExpand(id: string) {
         </div>
         <!-- 身份定位快捷选择 -->
         <div class="form-field">
-          <label class="form-label">身份定位</label>
           <div class="category-options">
             <button
               v-for="r in ['', '主角', '配角', '反派', '龙套', '其他']"
@@ -680,7 +679,6 @@ function toggleExpand(id: string) {
         </div>
         <!-- 身份定位快捷选择 -->
         <div class="form-field">
-          <label class="form-label">身份定位</label>
           <div class="category-options">
             <button
               v-for="r in ['', '主角', '配角', '反派', '龙套', '其他']"

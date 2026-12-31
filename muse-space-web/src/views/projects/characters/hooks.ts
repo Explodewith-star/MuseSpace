@@ -70,13 +70,14 @@ export function initCharactersState() {
     projectStore.setActiveOutline(outlineId)
     if (!outlineId) {
       characters.value = []
+      loading.value = false
       return
     }
     await loadCharacters()
   }
 
   const characters = ref<CharacterResponse[]>([])
-  const loading = ref(false)
+  const loading = ref(true)
 
   const drawerOpen = ref(false)
   const createLoading = ref(false)
@@ -129,7 +130,10 @@ export function initCharactersState() {
   const deleteLoading = ref(false)
 
   async function loadCharacters(): Promise<void> {
-    if (!currentOutlineId.value) return
+    if (!currentOutlineId.value) {
+      loading.value = false
+      return
+    }
     loading.value = true
     try {
       characters.value = await getCharacters(projectId, currentOutlineId.value)
