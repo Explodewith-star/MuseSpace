@@ -83,12 +83,17 @@ public static class IdentityConflictDetector
 
     /// <summary>
     /// 身份词须构成对该角色的归属表述才算翻转：同句共现（如「唐果记：村民对尸体无反应」）
-    /// 不是称其为村民。归属句式：姓名+是/为/成了+身份词、身份词+(的)+姓名、
+    /// 不是称其为村民。归属句式：姓名+是/为/成了+身份词、姓名+作为/身为+身份词、
+    /// 姓名+以+身份词+身份、作为+身份词+的+姓名、身份词+(的)+姓名、
     /// 姓名同句内「她/他是+身份词」、姓名，身份词，/姓名（身份词）同位语。
     /// </summary>
     private static bool IsIdentityAttribution(string sentence, string name, string identityWord)
     {
         if (!sentence.Contains(identityWord, StringComparison.Ordinal)) return false;
+        if (sentence.Contains($"{name}作为{identityWord}", StringComparison.Ordinal)) return true;
+        if (sentence.Contains($"{name}身为{identityWord}", StringComparison.Ordinal)) return true;
+        if (sentence.Contains($"{name}以{identityWord}身份", StringComparison.Ordinal)) return true;
+        if (sentence.Contains($"作为{identityWord}的{name}", StringComparison.Ordinal)) return true;
         foreach (var copula in new[] { "是", "为", "成了", "就是", "乃是" })
         {
             if (sentence.Contains($"{name}{copula}{identityWord}", StringComparison.Ordinal)) return true;

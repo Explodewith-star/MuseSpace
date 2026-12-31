@@ -26,8 +26,9 @@ public class StoryOutline
     public DivergencePolicy DivergencePolicy { get; set; } = DivergencePolicy.SoftCanon;
     public int? TargetChapterCount { get; set; }
     public string? OutlineSummary { get; set; }
-    /// <summary>大纲概要是否注入写手。新大纲默认可见，存量待作者确认（概要可能含后文真相）。</summary>
-    public bool WriterVisible { get; set; } = true;
+    /// <summary>大纲概要是否注入写手。默认仅供评审，作者显式标记后才注入：
+    /// 概要是背景资料而非本章许可，可能含后文真相，未标记不得泄漏进写手/修复提示词。</summary>
+    public bool WriterVisible { get; set; }
 
     /// <summary>创作引导会话产出的完整结构化摘要（故事立意/欲望障碍/核心转折/章节方向）。</summary>
     public string? CreativeSessionSummary { get; set; }

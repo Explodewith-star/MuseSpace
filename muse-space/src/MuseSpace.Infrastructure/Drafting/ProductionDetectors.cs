@@ -755,14 +755,17 @@ public static class MetaDiscourseDetector
             var s = raw.Trim();
             if (s.Length == 0) continue;
             var snippet = s.Length > 100 ? s[..100] : s;
+            // 各类命中相互独立：同句既有创作术语又有账目分数时两条都要报，
+            // 互斥 else-if 会吞掉后者，修复指令便漏掉分数格式。
             var term = CraftTerms.FirstOrDefault(t => s.Contains(t, StringComparison.Ordinal));
             if (term is not null)
                 findings.Add(new("meta_term",
                     $"创作元话语「{term}」进入正文，须删除并改写为场景动作/对白/物象呈现", snippet));
-            else if (FractionLedger.IsMatch(s))
+            if (FractionLedger.IsMatch(s))
                 findings.Add(new("meta_ledger_fraction",
                     "灯数账目分数格式（灯亮X/12）进入正文，须改写为具体灯火物象，不报账", snippet));
-            else if (s.Contains("本章", StringComparison.Ordinal))
+            if (s.Contains("本章", StringComparison.Ordinal) &&
+                term?.Contains("本章", StringComparison.Ordinal) != true)
                 findings.Add(new("meta_chapter_ref",
                     "叙述中出现「本章」章节自指，须删除或改写为故事内时间表述", snippet));
         }

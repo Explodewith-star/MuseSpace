@@ -25,8 +25,9 @@ public class Character
     public string? Motivation { get; set; }
     public string? SpeakingStyle { get; set; }
     public string? ForbiddenBehaviors { get; set; }
-    /// <summary>作者标记写手可见（角色卡注入写手）；未标记仅供评审。新录入默认可见，存量待作者确认。</summary>
-    public bool WriterVisible { get; set; } = true;
+    /// <summary>作者标记写手可见（角色卡注入写手）；未标记仅供评审。
+    /// 默认不可见，须作者显式标记——背景角色卡不等于本章许可（与 DB 默认 false 一致）。</summary>
+    public bool WriterVisible { get; set; }
     /// <summary>身份类型（自由标签，如 入梦者/村民/其他）；身份表权威字段。</summary>
     public string? IdentityType { get; set; }
     /// <summary>生死状态：Alive/Dead/Unknown。</summary>

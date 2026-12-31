@@ -117,7 +117,7 @@ public sealed class IterationRound2Tests
     {
         var lines = IterationRound2Logic.DiffParagraphs(
             "第一段。\n\n第二段旧。\n\n第三段。", "第一段。\n\n第二段新。\n\n第三段。\n\n第四段。");
-        Assert.Equal(3, lines.Count(l => l.Kind == "same") - 1); // 第一/三段相同
+        Assert.Equal(2, lines.Count(l => l.Kind == "same")); // 第一/三段相同
         Assert.Contains(lines, l => l.Kind == "removed" && l.Text.Contains("旧"));
         Assert.Contains(lines, l => l.Kind == "added" && l.Text.Contains("第四段"));
     }
